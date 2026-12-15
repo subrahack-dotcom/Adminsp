@@ -1,0 +1,45 @@
+// Telegram Bot API calls for one hosted bot. Errors never contain the bot token.
+export class TelegramError extends Error {
+  constructor(method, status, description) { super(`Telegram ${method} failed: ${description || status || 'no answer'}`); this.status = status; this.description = description ?? ''; }
+}
+
+// Removes button colours and icons, for Telegram versions that reject them.
+export function stripStyles(body) {
+  const rows = body?.reply_markup?.inline_keyboard;
+  if (!rows || !rows.some(row => row.some(b => b.style || b.icon_custom_emoji_id))) return null;
+  return { ...body, reply_markup: { ...body.reply_markup, inline_keyboard: rows.map(row => row.map(({ style, icon_custom_emoji_id, ...rest }) => rest)) } };
+}
+
+// A picture given as bytes (`photo`) is uploaded as a form; everything else goes as JSON.
+function payload(body) {
+  if (!(body?.photo instanceof Uint8Array)) return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const form = new FormData();
+  for (const [key, value] of Object.entries(body)) {
+    if (key === 'photo') form.append(key, new Blob([value], { type: 'image/png' }), 'qr.png');
+    else form.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+  }
+  return { body: form };
+}
+
+async function call(fetcher, token, method, body) {
+  let response;
+  try {
+    response = await fetcher(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', ...payload(body), signal: AbortSignal.timeout(10000) });
+  } catch { throw new TelegramError(method, 0, 'could not reach Telegram'); }
+  const data = await response.json().catch(() => null);
+  return { ok: Boolean(data?.ok), status: Number(data?.error_code ?? response.status ?? 0), description: String(data?.description ?? ''), result: data?.result ?? null };
+}
+
+// Calls a Bot API method and returns its result. Returns null when an edit changed nothing.
+export async function tg(fetcher, token, method, body = {}) {
+  let res = await call(fetcher, token, method, body);
+  if (!res.ok && res.status === 400 && !res.description.includes('message is not modified')) {
+    const plain = stripStyles(body);
+    if (plain) res = await call(fetcher, token, method, plain);
+  }
+  if (!res.ok) {
+    if (res.description.includes('message is not modified')) return null;
+    throw new TelegramError(method, res.status, res.description);
+  }
+  return res.result;
+}

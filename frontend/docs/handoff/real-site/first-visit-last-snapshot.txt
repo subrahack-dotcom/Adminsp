@@ -1,0 +1,39 @@
+Skipping host requirements validation logic because `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS` env variable is set.
+signed in; url path: /
+=== PRODUCT GROUP ===
+- group:
+  - text: ZREX NONROOT 3 plans · 3 live ▾
+  - textbox "Emoji ID (numbers) or an emoji": 👻
+  - button "Save emoji"
+  - button "🛠 Maintenance off"
+  - button "In stock"
+  - text: PLAN USER ₹ RESELLER ₹ 1 day LIVE cost ₹2.5 · sold 1
+  - spinbutton: "3.25"
+  - spinbutton: "2.88"
+  - text: 3 day LIVE cost ₹5 · sold 0
+  - spinbutton: "6.5"
+  - spinbutton: "5.75"
+  - text: 7 day LIVE cost ₹10 · sold 0
+  - spinbutton: "13"
+  - spinbutton: "11.5"
+  - button "Save prices"
+=== LOGS ===
+- main:
+  - text: 🤖 Bot Hosting Get your own shop bot, running on our server. Send your bot token, admin ID and shop name — your bot starts instantly. Products and durations are added automatically; open your bot and send /admin to set your prices. The hosting fee and the keys your bot sells are paid from your wallet balance. MEDDY-X PANEL SHOP @maddy685_bot · admin ID 8233863506 RUNNING 24d 8h left Valid till 07/01/27 04:22 pm
+  - button "🛠 MANAGE MY SHOP"
+  - button "Renew"
+  - button "Restart"
+  - button "Token"
+  - button "📄 Logs"
+  - button "Delete"
+  - heading "Host a new bot" [level=3]
+  - text: Bot token (from @BotFather)
+  - textbox "123456789:AAxxxxxxxxxxxxxxxx"
+  - text: Bot admin Telegram ID
+  - spinbutton
+  - text: Shop name
+  - textbox "My Store"
+  - text: Plan
+  - combobox:
+  - button "🚀 PAY & START BOT"
+  - text: HOSTING PAYMENTS Renewed · 30 day MEDDY-X PANEL SHOP · 08/12/26 03:50 pm $1.50 New bot · 1 Day MEDDY-X PANEL SHOP · 07/12/26 04:22 pm $0.40

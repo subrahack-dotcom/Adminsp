@@ -1,0 +1,182 @@
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { Router } from 'express';
+import { z } from 'zod';
+import { ApiError } from './errors.js';
+import { transaction } from './db/pool.js';
+import { audit, passwordSchema } from './validation.js';
+import { hashPassword, newTotpSecret, totpUri, verifyPassword, verifyTotp } from './security.js';
+import { readSettings, writeSetting } from './settings.js';
+
+const COOKIE = 'adminshops_admin';
+const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+export const PERMISSIONS = ['dashboard','users','balances','products','sales','deposits','settings','logs','api'];
+export const tokenHash = token => createHash('sha256').update(token).digest('hex');
+export const credentialDigest = password => scryptSync(password, 'adminshops-shared-admin-v1', 32);
+
+export function createAuth(pool, config) {
+  const envDigest = credentialDigest(config.adminPassword);
+  const cookieOptions = { httpOnly: true, secure: config.production, sameSite: config.production ? config.sameSite : 'lax', path: '/' };
+
+  // The main admin's password comes from the server variable until it is changed in Account & Security.
+  async function loadActor(db, username) {
+    const name = String(username).trim().toLowerCase();
+    if (name === 'admin') {
+      const s = await readSettings(db, ['admin_password_hash', 'admin_totp']);
+      return { username: 'admin', role: 'admin', permissions: PERMISSIONS, passwordHash: s.admin_password_hash,
+        version: tokenHash(s.admin_password_hash ?? envDigest.toString('hex')), totp: s.admin_totp ?? null };
+    }
+    const row = (await db.query('SELECT * FROM managers WHERE username=$1', [name])).rows[0];
+    if (!row || row.disabled) return null;
+    const permissions = typeof row.permissions === 'string' ? JSON.parse(row.permissions) : row.permissions;
+    return { username: row.username, role: 'manager', id: row.id, permissions, passwordHash: row.password_hash,
+      version: tokenHash(row.password_hash), totp: row.totp_secret ? { secret: row.totp_secret, enabled: row.totp_enabled } : null };
+  }
+  const userActor = row => row && !row.disabled && row.status !== 'banned' ? { username: row.username, role: 'user', id: row.id, permissions: [],
+    passwordHash: row.password_hash, version: tokenHash(row.password_hash ?? ''), totp: row.totp_secret ? { secret: row.totp_secret, enabled: row.totp_enabled } : null } : null;
+  // Usernames identify the login; persisted user sessions use the immutable database id instead.
+  async function loadLoginActor(db, username) {
+    const staff = await loadActor(db, username);
+    if (staff) return staff;
+    const name = String(username).trim().toLowerCase();
+    const row = (await db.query("SELECT * FROM users WHERE lower(username)=$1 AND status='active'", [name])).rows[0];
+    return userActor(row);
+  }
+  async function loadSessionActor(db, actor) {
+    if (!actor.startsWith('user:')) return loadActor(db, actor);
+    const row = (await db.query("SELECT * FROM users WHERE id=$1 AND status='active'", [actor.slice(5)])).rows[0];
+    return userActor(row);
+  }
+  const passwordMatches = (actor, password) => actor.passwordHash ? verifyPassword(password, actor.passwordHash)
+    : actor.role === 'admin' ? timingSafeEqual(credentialDigest(password), envDigest) : false;
+  async function saveTotp(db, actor, value) {
+    if (actor.role === 'admin') await writeSetting(db, 'admin_totp', value ?? undefined);
+    else await db.query('UPDATE managers SET totp_secret=$2,totp_enabled=$3 WHERE id=$1', [actor.id, value?.secret ?? null, Boolean(value?.enabled)]);
+  }
+
+  const authenticate = async (req, res, next) => {
+    const header = req.get('Authorization');
+    const bearer = header?.startsWith('Bearer ') ? header.slice(7) : undefined;
+    const token = bearer ?? req.cookies[COOKIE];
+    if (!token || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw new ApiError(401, 'Sign in required');
+    const session = (await pool.query('SELECT actor,credential_version FROM admin_sessions WHERE token_hash=$1 AND expires_at>now()', [tokenHash(token)])).rows[0];
+    const actor = session && await loadSessionActor(pool, session.actor);
+    if (!actor || actor.version !== session.credential_version) throw new ApiError(401, 'Sign in required');
+    req.admin = { ...actor, tokenHash: tokenHash(token), bearer: Boolean(bearer) };
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !bearer && !config.origins.includes(req.get('Origin'))) {
+      throw new ApiError(403, 'Untrusted request origin');
+    }
+    res.set('Cache-Control', 'private, no-store');
+    next();
+  };
+  // Managers may use only the areas the admin ticked for them; shop users never reach admin routes.
+  const allow = permission => (req, res, next) => {
+    if (req.admin.role === 'admin' || (req.admin.role === 'manager' && permission && req.admin.permissions.includes(permission))) return next();
+    throw new ApiError(403, 'You do not have access to this area');
+  };
+
+  const router = Router();
+  // Public: the sign-in page shows the maintenance notice from this. Holds no private data.
+  router.get('/status', async (req, res) => {
+    const st = await readSettings(pool, ['maintenance_on', 'maintenance_message']);
+    res.json({ maintenance: Boolean(st.maintenance_on), message: st.maintenance_message || '' });
+  });
+  router.post('/login', async (req, res) => {
+    // Server-to-server callers ask for a bearer token and get no cookie, so no browser origin is involved.
+    const bearerMode = req.get('X-Session-Mode') === 'bearer';
+    if (!bearerMode && !config.origins.includes(req.get('Origin'))) throw new ApiError(403, 'Untrusted request origin');
+    const { username, password, code, maintenance } = z.object({ username: z.string().min(1).max(80), password: z.string().min(1).max(256), code: z.string().max(10).optional(), maintenance: z.boolean().optional() }).strict().parse(req.body);
+    // During maintenance the normal sign-in is closed; only the main admin may enter, and only through the maintenance sign-in.
+    const { maintenance_on: maintenanceOn, maintenance_message: maintenanceMessage } = await readSettings(pool, ['maintenance_on', 'maintenance_message']);
+    if (maintenanceOn && !maintenance) throw new ApiError(503, maintenanceMessage || 'The shop is under maintenance');
+    if (!maintenanceOn && maintenance) throw new ApiError(404, 'Maintenance sign-in is closed');
+    // Guessing is limited per account, not only per address: the website's own servers share a few addresses.
+    const who = username.trim().toLowerCase();
+    const tries = [await hitLimit(pool, 'login-ip-user', `${req.ip ?? 'unknown'}:${who}`, 10, 15 * 60 * 1000), await hitLimit(pool, 'login-user', who, 60, 15 * 60 * 1000)];
+    const blocked = tries.find(t => t.limited);
+    if (blocked) { res.set('Retry-After', String(blocked.retryAfter)); throw new ApiError(429, 'Too many requests; try again later'); }
+    const actor = await loadLoginActor(pool, username);
+    if (!actor || !passwordMatches(actor, password)) throw new ApiError(401, 'Incorrect username or password');
+    if (maintenanceOn && actor.role !== 'admin') throw new ApiError(403, 'Only the admin can sign in during maintenance');
+    if (actor.totp?.enabled) {
+      if (!code) return res.json({ ok: false, twoFactorRequired: true });
+      if (!verifyTotp(actor.totp.secret, code)) throw new ApiError(401, 'Incorrect authentication code');
+    }
+    const token = randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + SESSION_MS);
+    req.admin = actor;
+    const sessionActor = actor.role === 'user' ? `user:${actor.id}` : actor.username;
+    await transaction(pool, async client => {
+      await client.query('DELETE FROM admin_sessions WHERE expires_at <= now()');
+      const old = req.cookies[COOKIE];
+      if (typeof old === 'string') await client.query('DELETE FROM admin_sessions WHERE token_hash=$1', [tokenHash(old)]);
+      await client.query('INSERT INTO admin_sessions(token_hash,credential_version,expires_at,actor) VALUES ($1,$2,$3,$4)', [tokenHash(token), actor.version, expiresAt, sessionActor]);
+      if (actor.role === 'manager') await client.query('UPDATE managers SET last_login_at=now() WHERE id=$1', [actor.id]);
+      await audit(client, req, actor.role === 'user' ? 'user_login' : 'admin_login', actor.role === 'user' ? 'user' : 'admin', actor.role === 'user' ? actor.id : actor.username);
+    });
+    if (!bearerMode) res.cookie(COOKIE, token, { ...cookieOptions, maxAge: SESSION_MS });
+    res.json({ ok: true, username: actor.username, role: actor.role, permissions: actor.permissions, expiresAt, ...(bearerMode ? { token } : {}) });
+  });
+  const identity = req => ({ username: req.admin.username, role: req.admin.role, permissions: req.admin.permissions, twoFactor: Boolean(req.admin.totp?.enabled) });
+  router.get('/session', authenticate, (req, res) => res.json(identity(req)));
+  router.post('/logout', authenticate, async (req, res) => {
+    await pool.query('DELETE FROM admin_sessions WHERE token_hash=$1', [req.admin.tokenHash]);
+    res.clearCookie(COOKIE, cookieOptions);
+    res.json({ ok: true });
+  });
+
+  // Each signed-in admin or manager manages only their own password and 2FA here.
+  const account = Router();
+  account.get('/', (req, res) => res.json(identity(req)));
+  account.post('/password', async (req, res) => {
+    const input = z.object({ current: z.string().min(1).max(256), next: passwordSchema.min(8) }).strict().parse(req.body);
+    if (!passwordMatches(req.admin, input.current)) throw new ApiError(400, 'Current password is incorrect');
+    const hash = hashPassword(input.next);
+    await transaction(pool, async client => {
+      if (req.admin.role === 'admin') await writeSetting(client, 'admin_password_hash', hash);
+      else await client.query('UPDATE managers SET password_hash=$2 WHERE id=$1', [req.admin.id, hash]);
+      // Other devices are signed out; this one stays signed in.
+      await client.query('DELETE FROM admin_sessions WHERE actor=$1 AND token_hash<>$2', [req.admin.username, req.admin.tokenHash]);
+      await client.query('UPDATE admin_sessions SET credential_version=$2 WHERE token_hash=$1', [req.admin.tokenHash, tokenHash(hash)]);
+      await audit(client, req, 'password_change', 'admin', req.admin.username);
+    });
+    res.json({ ok: true });
+  });
+  account.post('/2fa/setup', async (req, res) => {
+    if (req.admin.totp?.enabled) throw new ApiError(409, '2FA is already on');
+    const secret = newTotpSecret();
+    await saveTotp(pool, req.admin, { secret, enabled: false });
+    res.json({ secret, uri: totpUri(secret, req.admin.username, 'Admin Shops') });
+  });
+  account.post('/2fa/enable', async (req, res) => {
+    const { code } = z.object({ code: z.string().max(10) }).strict().parse(req.body);
+    const pending = req.admin.totp;
+    if (!pending || pending.enabled) throw new ApiError(409, 'Start 2FA setup first');
+    if (!verifyTotp(pending.secret, code)) throw new ApiError(400, 'Incorrect authentication code');
+    await transaction(pool, async client => { await saveTotp(client, req.admin, { secret: pending.secret, enabled: true }); await audit(client, req, 'twofa_on', 'admin', req.admin.username); });
+    res.json({ ok: true });
+  });
+  account.post('/2fa/disable', async (req, res) => {
+    const { password } = z.object({ password: z.string().min(1).max(256) }).strict().parse(req.body);
+    if (!passwordMatches(req.admin, password)) throw new ApiError(400, 'Password is incorrect');
+    await transaction(pool, async client => { await saveTotp(client, req.admin, null); await audit(client, req, 'twofa_off', 'admin', req.admin.username); });
+    res.json({ ok: true });
+  });
+  return { router, account, authenticate, allow };
+}
+
+// PostgreSQL-backed limits survive process restarts and work across replicas.
+export async function hitLimit(pool, namespace, subject, max, windowMs) {
+  const now = Date.now();
+  const bucket = Math.floor(now / windowMs);
+  const expiresAt = new Date((bucket + 1) * windowMs);
+  const result = await pool.query(`INSERT INTO rate_limit_buckets(bucket_key,count,expires_at) VALUES ($1,1,$2)
+    ON CONFLICT(bucket_key) DO UPDATE SET count=rate_limit_buckets.count+1 RETURNING count`, [`${namespace}:${bucket}:${tokenHash(subject)}`, expiresAt]);
+  return { limited: Number(result.rows[0].count) > max, retryAfter: Math.ceil((expiresAt.getTime() - now) / 1000) };
+}
+export function databaseRateLimit(pool, namespace, max, windowMs) {
+  return async (req, res, next) => {
+    const hit = await hitLimit(pool, namespace, req.ip ?? 'unknown', max, windowMs);
+    if (hit.limited) { res.set('Retry-After', String(hit.retryAfter)); throw new ApiError(429, 'Too many requests; try again later'); }
+    next();
+  };
+}

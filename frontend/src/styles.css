@@ -1,0 +1,429 @@
+/*
+ * Tailwind v4 entry: config lives here, with no tailwind.config.js or PostCSS plugin.
+ * - Keep every @import in this top block, above @theme and the rest of the file. Install an
+ *   npm package before @importing its CSS. Never @import a remote URL (web fonts, CDN CSS): the
+ *   build resolves @import from the filesystem. Load those with a <link> in the head() of
+ *   src/routes/__root.tsx and name the family in a --font-* token in @theme inline below.
+ */
+@import "tailwindcss" source(none);
+@source "../src";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Design system definition.
+ *
+ * The design lives in this file: oklch color tokens on the shadcn variables
+ * (--background, --foreground, --primary, --secondary, --muted, --accent, ...) plus
+ * new tokens as needed, font tokens, and custom styles and animations.
+ *
+ * The @theme inline block maps CSS custom properties to Tailwind utility
+ * classes (e.g. --color-primary -> bg-primary, text-primary).
+ *
+ * The :root and .dark blocks define the actual color values using oklch.
+ * All colors MUST use oklch format.
+ *
+ * To add a new semantic color:
+ * 1. Add the variable to :root (light value) and .dark (dark value)
+ * 2. Register it in @theme inline as --color-<name>: var(--<name>)
+ */
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-ring-offset-background: var(--background);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.129 0.042 264.695);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.129 0.042 264.695);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.129 0.042 264.695);
+  --primary: oklch(0.208 0.042 265.755);
+  --primary-foreground: oklch(0.984 0.003 247.858);
+  --secondary: oklch(0.968 0.007 247.896);
+  --secondary-foreground: oklch(0.208 0.042 265.755);
+  --muted: oklch(0.968 0.007 247.896);
+  --muted-foreground: oklch(0.554 0.046 257.417);
+  --accent: oklch(0.968 0.007 247.896);
+  --accent-foreground: oklch(0.208 0.042 265.755);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.984 0.003 247.858);
+  --border: oklch(0.929 0.013 255.508);
+  --input: oklch(0.929 0.013 255.508);
+  --ring: oklch(0.704 0.04 256.788);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.984 0.003 247.858);
+  --sidebar-foreground: oklch(0.129 0.042 264.695);
+  --sidebar-primary: oklch(0.208 0.042 265.755);
+  --sidebar-primary-foreground: oklch(0.984 0.003 247.858);
+  --sidebar-accent: oklch(0.968 0.007 247.896);
+  --sidebar-accent-foreground: oklch(0.208 0.042 265.755);
+  --sidebar-border: oklch(0.929 0.013 255.508);
+  --sidebar-ring: oklch(0.704 0.04 256.788);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.129 0.042 264.695);
+  --foreground: oklch(0.984 0.003 247.858);
+  --card: oklch(0.208 0.042 265.755);
+  --card-foreground: oklch(0.984 0.003 247.858);
+  --popover: oklch(0.208 0.042 265.755);
+  --popover-foreground: oklch(0.984 0.003 247.858);
+  --primary: oklch(0.929 0.013 255.508);
+  --primary-foreground: oklch(0.208 0.042 265.755);
+  --secondary: oklch(0.279 0.041 260.031);
+  --secondary-foreground: oklch(0.984 0.003 247.858);
+  --muted: oklch(0.279 0.041 260.031);
+  --muted-foreground: oklch(0.704 0.04 256.788);
+  --accent: oklch(0.279 0.041 260.031);
+  --accent-foreground: oklch(0.984 0.003 247.858);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.984 0.003 247.858);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.551 0.027 264.364);
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: oklch(0.208 0.042 265.755);
+  --sidebar-foreground: oklch(0.984 0.003 247.858);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.984 0.003 247.858);
+  --sidebar-accent: oklch(0.279 0.041 260.031);
+  --sidebar-accent-foreground: oklch(0.984 0.003 247.858);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.551 0.027 264.364);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+  }
+}
+
+/* site-import tokens: begin (generated; re-import replaces this block) */
+/* Imported clone roles use prefixed Tailwind utilities
+   (bg-site-import-primary, text-site-import-foreground, …); edit the
+   --site-import-* variables to restyle the clone. Unprefixed roles theme new UI. */
+:root {
+  --background: oklch(0.10118 0.0085 54.77);
+  --site-import-background: oklch(0.10118 0.0085 54.77);
+  --foreground: oklch(0.93021 0.02896 77.54);
+  --site-import-foreground: oklch(0.93021 0.02896 77.54);
+  --primary: oklch(0.78491 0.10367 69.57);
+  --site-import-primary: oklch(0.78491 0.10367 69.57);
+  --primary-foreground: oklch(0.145 0 0);
+  --site-import-primary-foreground: oklch(0.145 0 0);
+  --accent: oklch(0.45729 0.08248 55.69);
+  --site-import-accent: oklch(0.45729 0.08248 55.69);
+  --border: oklch(0.96026 0.03775 81.52);
+  --site-import-border: oklch(0.96026 0.03775 81.52);
+}
+/* Design tokens captured from the imported site, registered as Tailwind
+   utilities (bg-<name>, text-<name>, font-<name>). var() values live in
+   the imported stylesheet's :root. */
+@theme inline {
+  --font-sans: Roboto, "Segoe UI", system-ui, sans-serif;
+  --color-site-import-background: var(--site-import-background);
+  --color-site-import-foreground: var(--site-import-foreground);
+  --color-site-import-primary: var(--site-import-primary);
+  --color-site-import-primary-foreground: var(--site-import-primary-foreground);
+  --color-site-import-accent: var(--site-import-accent);
+  --color-site-import-border: var(--site-import-border);
+  --color-acc: var(--acc);
+  --color-acc2: var(--acc2);
+  --color-bad: var(--bad);
+  --color-bg: var(--bg);
+  --color-card: var(--card);
+  --color-card2: var(--card2);
+  --color-line: var(--line);
+  --color-line2: var(--line2);
+  --color-mut: var(--mut);
+  --color-ok: var(--ok);
+  --color-pink: var(--pink);
+  --color-txt: var(--txt);
+  --color-warn: var(--warn);
+}
+/* site-import tokens: end */
+
+@layer components {
+  .admin-shell {
+    min-height: 100vh;
+    background: radial-gradient(1000px 500px at 50% -10%, color-mix(in oklab, var(--acc) 18%, transparent), transparent 62%), var(--bg);
+    color: var(--txt);
+  }
+
+  .admin-action,
+  .admin-secondary-button,
+  .admin-icon-button,
+  .admin-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border: 1px solid var(--acc);
+    border-radius: 0.85rem;
+    min-height: 2.75rem;
+    padding: 0.65rem 1rem;
+    color: var(--txt);
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+  }
+
+  .admin-action {
+    background: var(--grad);
+    box-shadow: 0 0 18px color-mix(in oklab, var(--acc) 30%, transparent);
+  }
+
+  .admin-secondary-button,
+  .admin-icon-button,
+  .admin-chip {
+    background: var(--card2);
+    border-color: var(--line);
+    color: var(--acc2);
+  }
+
+  .admin-icon-button {
+    width: 2.75rem;
+    padding: 0;
+  }
+
+  .admin-chip {
+    min-height: 2.35rem;
+    padding: 0.45rem 0.85rem;
+    font-size: 0.8rem;
+  }
+
+  .admin-chip.on {
+    border-color: var(--acc2);
+    background: color-mix(in oklab, var(--acc) 22%, var(--card));
+    box-shadow: 0 0 12px color-mix(in oklab, var(--acc) 22%, transparent);
+  }
+
+  .admin-action:hover,
+  .admin-secondary-button:hover,
+  .admin-icon-button:hover,
+  .admin-chip:hover {
+    transform: translateY(-1px);
+    border-color: var(--acc2);
+  }
+
+  .admin-action:disabled,
+  .admin-secondary-button:disabled,
+  .admin-icon-button:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+    transform: none;
+  }
+
+  .admin-nav-link {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    width: 100%;
+    border: 1px solid transparent;
+    border-radius: 0.9rem;
+    padding: 0.8rem 0.9rem;
+    color: var(--mut);
+    font-weight: 650;
+    transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+  }
+
+  .admin-nav-link:hover,
+  .admin-nav-link.on {
+    color: var(--acc2);
+    background: color-mix(in oklab, var(--acc) 13%, var(--card));
+    border-color: var(--line);
+  }
+
+  .admin-bottom-nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 30;
+    display: flex;
+    gap: 0.15rem;
+    padding: 0.45rem 0.35rem calc(0.45rem + env(safe-area-inset-bottom, 0px));
+    background: color-mix(in oklab, var(--bg) 94%, transparent);
+    border-top: 2px solid var(--acc);
+    backdrop-filter: blur(12px);
+  }
+
+  .admin-bottom-link {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.2rem;
+    border-radius: 0.75rem;
+    padding: 0.4rem 0.1rem;
+    color: var(--mut);
+    font-size: 0.65rem;
+  }
+
+  .admin-bottom-link.on {
+    color: var(--acc2);
+    background: color-mix(in oklab, var(--acc) 13%, transparent);
+  }
+
+  .admin-drawer-veil {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: color-mix(in oklab, var(--bg) 70%, transparent);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 180ms ease, visibility 180ms ease;
+  }
+
+  .admin-drawer-veil.on {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .admin-drawer {
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: 41;
+    display: flex;
+    width: min(82vw, 310px);
+    flex-direction: column;
+    overflow-y: auto;
+    padding: 1rem 0.85rem;
+    background: linear-gradient(var(--card2), var(--bg));
+    border-left: 2px solid var(--acc);
+    transform: translateX(105%);
+    visibility: hidden;
+    transition: transform 200ms ease, visibility 200ms ease;
+  }
+
+  .admin-drawer.on {
+    transform: translateX(0);
+    visibility: visible;
+  }
+
+  .admin-badge {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 0.25rem 0.6rem;
+    background: var(--card2);
+    color: var(--mut);
+    font-size: 0.72rem;
+    font-weight: 750;
+    white-space: nowrap;
+  }
+
+  .admin-badge.success {
+    color: var(--ok);
+    border-color: color-mix(in oklab, var(--ok) 45%, var(--line));
+  }
+
+  .admin-badge.warning {
+    color: var(--warn);
+    border-color: color-mix(in oklab, var(--warn) 45%, var(--line));
+  }
+
+  .admin-badge.danger {
+    color: var(--bad);
+    border-color: color-mix(in oklab, var(--bad) 45%, var(--line));
+  }
+
+  .admin-chart-bar {
+    height: var(--bar-height);
+    min-height: 0.35rem;
+    width: 100%;
+    border-radius: 0.45rem 0.45rem 0.15rem 0.15rem;
+    background: var(--grad);
+    box-shadow: 0 0 12px color-mix(in oklab, var(--acc) 22%, transparent);
+  }
+
+  .admin-dialog {
+    max-height: 88vh;
+    overflow-y: auto;
+    border-radius: 1.5rem;
+    box-shadow: 0 0 30px color-mix(in oklab, var(--acc) 26%, transparent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .admin-action,
+    .admin-secondary-button,
+    .admin-icon-button,
+    .admin-chip,
+    .admin-nav-link,
+    .admin-drawer,
+    .admin-drawer-veil {
+      transition: none;
+    }
+  }
+}
+
+.parent-shop-card { min-width: 0; }
+.parent-shop-card .h2 { flex-wrap: wrap; }
+.parent-shop-card .h2 h3 { min-width: 0; overflow-wrap: anywhere; }
+.parent-shop-card .inp { min-width: 0; width: 100%; box-sizing: border-box; }
+.source-margin-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.source-margin-fields > label { min-width: 0; }
+.source-margin-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.source-margin-row > div { min-width: 0; overflow-wrap: anywhere; }
+.source-margin-row .ib { white-space: normal; }
+.source-individual { margin-top: 14px; }
+.source-individual summary { cursor: pointer; font-weight: 700; margin-bottom: 8px; }
+.parent-shop-card .acts .btn { white-space: normal; max-width: 100%; }
+@media (max-width: 480px) { .source-margin-fields { grid-template-columns: minmax(0, 1fr); } .parent-shop-card .acts { display: grid; grid-template-columns: minmax(0, 1fr); } }

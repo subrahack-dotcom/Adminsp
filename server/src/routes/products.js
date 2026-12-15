@@ -1,0 +1,128 @@
+import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { transaction } from '../db/pool.js';
+import { ApiError } from '../errors.js';
+import { audit, idSchema, money, one, paged, pagination, text, toCents } from '../validation.js';
+
+export const SOURCE_IDS = ['stock','upstream','haxxcker','license','apex','seller','elitehaxx','dolphin'];
+const planSchema = z.object({ id: idSchema.optional(), label: z.string().trim().min(1).max(60), price: money,
+  resellerPrice: money.nullable().optional(), sourcePlanId: z.string().trim().max(100).default('') }).strict();
+const fields = { name: text, badge: z.string().trim().max(60), source: z.enum(SOURCE_IDS), sourceRef: z.string().trim().max(100),
+  active: z.boolean(), resetEnabled: z.boolean(), plans: z.array(planSchema).min(1).max(30) };
+
+// Supplier details (cost, ids) are for the main admin only; managers get the product without them.
+async function withPlans(db, products, owner = true) {
+  if (!products.length) return [];
+  const plans = await db.query(`SELECT pl.*,(SELECT count(*) FROM stock_keys s WHERE s.plan_id=pl.id AND s.sale_id IS NULL) AS stock
+    FROM product_plans pl WHERE pl.product_id = ANY($1) ORDER BY pl.position,pl.created_at`, [products.map(p => p.id)]);
+  const plansOf = id => plans.rows.filter(pl => pl.product_id === id).map(pl => { if (owner) return pl; const { cost_cents, source_plan_id, ...rest } = pl; return rest; });
+  return products.map(p => ({ id: p.id, name: p.name, badge: p.badge, source: p.source, ...(owner ? { source_ref: p.source_ref } : {}), active: p.active,
+    reset_enabled: p.reset_enabled, created_at: p.created_at, plans: plansOf(p.id) }));
+}
+async function savePlans(client, productId, plans) {
+  const keep = plans.filter(p => p.id).map(p => p.id);
+  const existing = (await client.query('SELECT id FROM product_plans WHERE product_id=$1', [productId])).rows.map(r => r.id);
+  if (keep.some(id => !existing.includes(id))) throw new ApiError(400, 'A plan does not belong to this product');
+  for (const id of existing.filter(id => !keep.includes(id))) await client.query('DELETE FROM product_plans WHERE id=$1', [id]);
+  let position = 0;
+  for (const plan of plans) {
+    const values = [plan.label, toCents(plan.price), plan.resellerPrice ? toCents(plan.resellerPrice) : null, plan.sourcePlanId, position++];
+    if (plan.id) await client.query('UPDATE product_plans SET label=$2,price_cents=$3,reseller_price_cents=$4,source_plan_id=$5,position=$6 WHERE id=$1', [plan.id, ...values]);
+    else await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,reseller_price_cents,source_plan_id,position) VALUES ($1,$2,$3,$4,$5,$6,$7)', [randomUUID(), productId, ...values]);
+  }
+}
+
+export function productsRouter(pool) {
+  const router = Router();
+  const getProduct = async id => (await withPlans(pool, [one(await pool.query('SELECT * FROM products WHERE id=$1', [id]))]))[0];
+  router.get('/', async (req, res) => {
+    const p = pagination(req.query);
+    const filter = 'WHERE strpos(lower(name),$1)>0 OR strpos(lower(badge),$1)>0';
+    const count = await pool.query(`SELECT count(*) AS total FROM products ${filter}`, [p.q.toLowerCase()]);
+    const result = await pool.query(`SELECT * FROM products ${filter} ORDER BY created_at DESC,id LIMIT $2 OFFSET $3`, [p.q.toLowerCase(), p.limit, p.offset]);
+    res.json(paged(await withPlans(pool, result.rows, req.admin.role === 'admin'), count, p));
+  });
+  router.get('/:id', async (req, res) => res.json(await getProduct(idSchema.parse(req.params.id))));
+  router.post('/', async (req, res) => {
+    const input = z.object({ ...fields, badge: fields.badge.default(''), source: fields.source.default('stock'), sourceRef: fields.sourceRef.default(''),
+      active: fields.active.default(true), resetEnabled: fields.resetEnabled.default(false) }).strict().parse(req.body);
+    const id = randomUUID();
+    await transaction(pool, async client => {
+      await client.query('INSERT INTO products(id,name,sku,badge,source,source_ref,active,reset_enabled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+        [id, input.name, id, input.badge, input.source, input.sourceRef, input.active, input.resetEnabled]);
+      await savePlans(client, id, input.plans);
+      await audit(client, req, 'product_create', 'product', id, { name: input.name });
+    });
+    res.status(201).json(await getProduct(id));
+  });
+  router.patch('/:id', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const input = z.object(fields).partial().strict().refine(v => Object.keys(v).length > 0).parse(req.body);
+    await transaction(pool, async client => {
+      const old = one(await client.query('SELECT * FROM products WHERE id=$1 FOR UPDATE', [id]));
+      await client.query('UPDATE products SET name=$2,badge=$3,source=$4,source_ref=$5,active=$6,reset_enabled=$7,updated_at=now() WHERE id=$1',
+        [id, input.name ?? old.name, input.badge ?? old.badge, input.source ?? old.source, input.sourceRef ?? old.source_ref, input.active ?? old.active, input.resetEnabled ?? old.reset_enabled]);
+      if (input.plans) await savePlans(client, id, input.plans);
+      const action = input.active !== undefined && Object.keys(input).length === 1 ? (input.active ? 'product_enable' : 'product_disable')
+        : input.resetEnabled !== undefined && Object.keys(input).length === 1 ? 'reset_control' : 'product_update';
+      await audit(client, req, action, 'product', id, { name: input.name ?? old.name });
+    });
+    res.json(await getProduct(id));
+  });
+  router.delete('/:id', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    await transaction(pool, async client => {
+      const row = one(await client.query('DELETE FROM products WHERE id=$1 RETURNING name', [id]));
+      await audit(client, req, 'product_delete', 'product', id, { name: row.name });
+    });
+    res.status(204).end();
+  });
+  // Sellers who pay a special price for any plan of this product.
+  router.get('/:id/custom-prices', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const result = await pool.query(`SELECT u.id AS user_id,u.username,pl.id AS plan_id,pl.label,pl.price_cents,cp.price_cents AS custom_price_cents
+      FROM custom_prices cp JOIN product_plans pl ON pl.id=cp.plan_id JOIN users u ON u.id=cp.user_id WHERE pl.product_id=$1 ORDER BY u.username,pl.position`, [id]);
+    res.json({ data: result.rows });
+  });
+  return router;
+}
+
+// Keys the owner adds by hand; each is sold once.
+export function stockRouter(pool) {
+  const router = Router();
+  router.get('/summary', async (req, res) => {
+    const result = await pool.query('SELECT count(*) AS total FROM stock_keys WHERE sale_id IS NULL');
+    res.json({ left: Number(result.rows[0].total) });
+  });
+  router.get('/', async (req, res) => {
+    const p = pagination(req.query); const planId = idSchema.parse(req.query.planId);
+    const count = await pool.query('SELECT count(*) AS total FROM stock_keys WHERE plan_id=$1 AND sale_id IS NULL', [planId]);
+    const result = await pool.query('SELECT id,key_text,created_at FROM stock_keys WHERE plan_id=$1 AND sale_id IS NULL ORDER BY created_at,id LIMIT $2 OFFSET $3', [planId, p.limit, p.offset]);
+    res.json(paged(result.rows, count, p));
+  });
+  router.post('/', async (req, res) => {
+    const input = z.object({ planId: idSchema, keys: z.array(z.string().trim().min(1).max(500)).min(1).max(500) }).strict().parse(req.body);
+    const keys = [...new Set(input.keys)];
+    const added = await transaction(pool, async client => {
+      one(await client.query('SELECT id FROM product_plans WHERE id=$1 FOR UPDATE', [input.planId]));
+      const existing = new Set((await client.query('SELECT key_text FROM stock_keys WHERE plan_id=$1 AND key_text = ANY($2)', [input.planId, keys])).rows.map(r => r.key_text));
+      const fresh = keys.filter(k => !existing.has(k));
+      // Keys sell in the order they were pasted, so each gets its own timestamp.
+      const started = Date.now();
+      for (const [index, key] of fresh.entries()) await client.query('INSERT INTO stock_keys(id,plan_id,key_text,created_at) VALUES ($1,$2,$3,$4)', [randomUUID(), input.planId, key, new Date(started + index)]);
+      await audit(client, req, 'stock_add', 'plan', input.planId, { added: fresh.length });
+      return fresh.length;
+    });
+    res.status(201).json({ added, skipped: keys.length - added });
+  });
+  router.delete('/:id', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    await transaction(pool, async client => {
+      const row = one(await client.query('DELETE FROM stock_keys WHERE id=$1 AND sale_id IS NULL RETURNING plan_id', [id]));
+      await audit(client, req, 'stock_remove', 'plan', row.plan_id);
+    });
+    res.status(204).end();
+  });
+  return router;
+}

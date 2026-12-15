@@ -1,0 +1,184 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import { useEffect, useState, type MouseEvent } from "react";
+import capturedCSS from "../../.site-import/captured.css?raw";
+import { lockAdmin } from "@/lib/admin-auth.functions";
+import { AdminProvider, PageHead, type IconName, type PageId } from "@/components/admin/core";
+import { UsersPage } from "@/components/admin/users";
+import { AccountPage, ApiMonitorPage, DepositsPage, HomeStats, HostingPage, LogsPage, ManagersPage, SalesPage, SettingsPage } from "@/components/admin/more";
+import { CustomPricesPage, ProductsPage, ResetPage, SourcesPage } from "@/components/admin/products";
+import { OrderHistory } from "./order-history";
+
+const PAGES: PageId[] = ["a-home", "a-users", "a-prod", "a-keys", "a-dep", "a-host", "a-mgr", "a-api", "a-src", "a-reset", "a-set", "a-log", "a-acct", "a-cp"];
+
+// Screens show only real data from the owner's server; a screen that is not wired yet says so instead of showing samples.
+function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: string }) {
+  if (page === "a-home") {
+    return (
+      <>
+        <div className="hero"><div><span className="mut">Welcome back</span><b>{name}</b></div></div>
+        <div className="sec">CONTROL CENTER</div>
+        <HomeStats />
+        <OrderHistory admin />
+        <div dangerouslySetInnerHTML={{ __html: tiles }} />
+      </>
+    );
+  }
+  if (page === "a-users") return <UsersPage />;
+  if (page === "a-prod") return <ProductsPage />;
+  if (page === "a-src") return <SourcesPage />;
+  if (page === "a-reset") return <ResetPage />;
+  if (page === "a-cp") return <CustomPricesPage />;
+  if (page === "a-keys") return <SalesPage />;
+  if (page === "a-dep") return <DepositsPage />;
+  if (page === "a-host") return <HostingPage />;
+  if (page === "a-mgr") return <ManagersPage />;
+  if (page === "a-api") return <ApiMonitorPage />;
+  if (page === "a-set") return <SettingsPage />;
+  if (page === "a-log") return <LogsPage />;
+  if (page === "a-acct") return <AccountPage />;
+  return <PageHead page={page} />;
+}
+
+const dashboardRoute = getRouteApi("/dashboard");
+
+export function AdminDashboardLayout() {
+  const data = dashboardRoute.useLoaderData();
+  const [current, setCurrent] = useState<PageId>("a-home");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const lock = useServerFn(lockAdmin);
+
+  useEffect(() => {
+    document.body.classList.add("sa");
+    return () => document.body.classList.remove("sa");
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--wm-main", data.wmMain);
+    root.setProperty("--wm-price", data.wmPrice);
+    return () => {
+      root.removeProperty("--wm-main");
+      root.removeProperty("--wm-price");
+    };
+  }, [data.wmMain, data.wmPrice]);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [drawerOpen]);
+
+  function openPage(id: string) {
+    const page = PAGES.find((candidate) => candidate === id) ?? "a-home";
+    setCurrent(page);
+    setDrawerOpen(false);
+    window.scrollTo(0, 0);
+  }
+
+  function handleViewClick(event: MouseEvent<HTMLElement>) {
+    const target = event.target as HTMLElement;
+    const destination = target.closest<HTMLElement>("[data-go]")?.dataset["go"];
+    if (destination) openPage(destination);
+  }
+
+  function handleDrawerClick(event: MouseEvent<HTMLElement>) {
+    const target = event.target as HTMLElement;
+    const destination = target.closest<HTMLElement>("[data-p]")?.dataset["p"];
+    if (!destination) return;
+    if (destination === "logout") {
+      void handleSignOut();
+      return;
+    }
+    openPage(destination);
+  }
+
+  function handleBottomClick(event: MouseEvent<HTMLElement>) {
+    const target = event.target as HTMLElement;
+    const destination = target.closest<HTMLElement>("[data-b]")?.dataset["b"];
+    if (!destination) return;
+    if (destination === "menu") setDrawerOpen(true);
+    else openPage(destination);
+  }
+
+  async function handleSignOut() {
+    setSignOutError("");
+    try {
+      await lock();
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      await navigate({ to: "/", replace: true });
+    } catch {
+      setSignOutError("Unable to sign out. Check your connection and try Logout again.");
+    }
+  }
+
+  return (
+    <>
+      <style>{capturedCSS + "\nhtml, body { line-height: normal; }"}</style>
+      <AdminProvider connected={data.connected} role={data.role} icons={data.icons as Record<IconName, string>} titles={data.titles} go={openPage}>
+      <div id="app">
+        <header className="top">
+          <div className="crown">
+            <span className="ei p">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z" /></svg>
+            </span>
+          </div>
+          <div className="ttl" id="t-title">{data.title}</div>
+          <div className="pill">
+            <span className="ei">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h12v4" /><path d="M4 7v11a2 2 0 0 0 2 2h14V9H6a2 2 0 0 1-2-2z" /><path d="M16 14.5h.01" /></svg>
+            </span>{" "}
+            <span id="t-bal">{data.connected ? "Online" : "Offline"}</span>
+          </div>
+          <button className="burger" id="burger" aria-label="menu" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}>
+            <span className="ei p">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+            </span>
+          </button>
+        </header>
+        <main
+          id="view"
+          data-pg={current}
+          onClick={handleViewClick}
+        >
+          <PageView page={current} name={data.name} tiles={data.tiles} />
+        </main>
+      </div>
+
+      <nav
+        className="bnav"
+        id="bnav"
+        aria-label="Primary navigation"
+        onClick={handleBottomClick}
+        dangerouslySetInnerHTML={{ __html: data.bottomNavigation[current] }}
+      />
+      <div id="veil" className={drawerOpen ? "on" : ""} onClick={() => setDrawerOpen(false)} />
+      <aside id="drawer" className={drawerOpen ? "on" : ""} aria-label="Admin menu" aria-hidden={!drawerOpen}>
+        <div className="me">
+          <div className="av" id="d-av">{data.avatar}</div>
+          <div><b id="d-name">{data.name}</b><span id="d-bal">{data.title}</span></div>
+          <button className="x" id="d-x" aria-label="Close menu" onClick={() => setDrawerOpen(false)}>
+            <span className="ei p">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+            </span>
+          </button>
+        </div>
+        <nav
+          id="d-nav"
+          onClick={handleDrawerClick}
+          dangerouslySetInnerHTML={{ __html: data.navigation[current] }}
+        />
+        {signOutError && <p role="alert">{signOutError}</p>}
+      </aside>
+      </AdminProvider>
+    </>
+  );
+}

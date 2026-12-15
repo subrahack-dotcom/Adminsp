@@ -1,0 +1,143 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { transaction } from './db/pool.js';
+import { ApiError } from './errors.js';
+import { pricing } from './pricing.js';
+import { upstreamCall, upstreamConfig } from './upstream.js';
+import { audit, balanceAfter, idSchema, one } from './validation.js';
+
+export const orderInput = z.object({
+  planId: idSchema.optional(),
+  product_id: z.union([z.coerce.number().int().positive(), idSchema]).optional(),
+  quantity: z.literal(1).optional(),
+  idempotency_key: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/).optional(),
+  guild_id: z.string().regex(/^\d{1,30}$/).optional(),
+}).strict().refine(v => Boolean(v.planId) !== Boolean(v.product_id), 'Choose exactly one product reference');
+
+export function orderResult(row, balance) {
+  const delivery = row.delivery ?? {};
+  return { saleId: row.id, order_id: row.id, status: row.status, product: row.product_name, plan: row.plan_label,
+    price_cents: Number(row.price_cents), balance_cents: String(balance), key: delivery.key ?? '',
+    // The launch is shown under this shop's own order id; the supplier's id never leaves the server.
+    ...(delivery.launch ? { launch: { id: row.id, state: delivery.launch.state, guild_id: delivery.launch.guild_id, refunded: Boolean(delivery.launch.refunded) } } : {}),
+    message: row.status === 'pending' ? 'Order pending admin review. Do not place a new order or expect an automatic refund.' : '' };
+}
+
+// Reserve/debit durably BEFORE any upstream call. A crash or an ambiguous reply cannot undo the local order.
+// `guard(db)` runs inside the reservation, before anything is charged; it throws to stop an order that is no longer wanted.
+export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) {
+  const input = orderInput.parse(raw);
+  const idem = input.idempotency_key ?? randomUUID();
+  const reserved = await transaction(pool, async db => {
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${req.user.id}:${idem}`]);
+    const old = (await db.query('SELECT * FROM purchase_orders WHERE user_id=$1 AND idempotency_key=$2', [req.user.id, idem])).rows[0];
+    const ref = input.planId ?? input.product_id;
+    if (old) {
+      const match = one(await db.query(`SELECT id FROM product_plans WHERE ${typeof ref === 'number' ? 'number' : 'id'}=$1`, [ref]));
+      if (match.id !== old.plan_id || (input.guild_id ?? null) !== old.guild_id) throw new ApiError(409, 'Idempotency key belongs to a different order');
+      return { row: old, fresh: false };
+    }
+    if (guard) await guard(db);
+    const plan = one(await db.query(`SELECT * FROM product_plans WHERE ${typeof ref === 'number' ? 'number' : 'id'}=$1 FOR UPDATE`, [ref]));
+    const product = one(await db.query('SELECT * FROM products WHERE id=$1', [plan.product_id]));
+    // A product hidden from a seller is hidden from that seller's sub-sellers too.
+    const hidden = await db.query('SELECT 1 FROM hidden_products WHERE product_id=$1 AND user_id IN (SELECT $2::uuid UNION SELECT parent_id FROM users WHERE id=$2 AND parent_id IS NOT NULL)', [product.id, req.user.id]);
+    if (!product.active || hidden.rows[0]) throw new ApiError(404, 'Record not found');
+    if (product.disabled || plan.disabled) throw new ApiError(409, 'This product is disabled');
+    const ownStock = product.source === 'stock';
+    if (!ownStock && (product.source !== 'upstream' || !/^\d+$/.test(plan.source_plan_id))) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
+    if (!ownStock && plan.needs_guild_id && !input.guild_id) throw new ApiError(400, 'Guild ID is required');
+    if ((ownStock || !plan.needs_guild_id) && input.guild_id) throw new ApiError(400, 'This product does not use a Guild ID');
+    const stock = ownStock ? (await db.query('SELECT * FROM stock_keys WHERE plan_id=$1 AND sale_id IS NULL ORDER BY created_at,id LIMIT 1 FOR UPDATE', [plan.id])).rows[0] : null;
+    if (ownStock && !stock) throw new ApiError(409, 'Out of stock. Ask the admin to add more stock.');
+    const cfg = ownStock ? null : await upstreamConfig(db);
+    if (!ownStock && (!cfg.url || !cfg.token)) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
+    const user = one(await db.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [req.user.id]));
+    const { parent, quote } = await pricing(db, user);
+    const { price, bonus } = quote(plan);
+    // Never sell below what the supplier charges the owner (a custom or reseller price can fall behind after a cost rise).
+    if (!ownStock && Number(plan.cost_cents) > 0 && price - bonus < Number(plan.cost_cents)) throw new ApiError(409, 'This product is temporarily unavailable at your price. Ask the admin.');
+    const after = balanceAfter(user.balance_cents, price, 'debit');
+    const id = randomUUID();
+    const row = one(await db.query(`INSERT INTO purchase_orders(id,user_id,product_id,plan_id,product_name,plan_label,upstream_product_id,guild_id,price_cents,bonus_user_id,bonus_cents,via,idempotency_key)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+    [id, user.id, product.id, plan.id, product.name, plan.label, ownStock ? '' : plan.source_plan_id, input.guild_id ?? null, price, parent?.id ?? null, bonus, req.portal ? 'dashboard' : 'api', idem]));
+    await db.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [user.id, after]);
+    if (price) await db.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)',
+      [randomUUID(), user.id, -price, after, `Order reserved: ${id} · ${product.name} ${plan.label}`]);
+    if (stock) {
+      const completed = await settleOrderInTransaction(db, row.id, { action: 'complete', key: stock.key_text }, null);
+      await db.query('UPDATE stock_keys SET sale_id=$2 WHERE id=$1', [stock.id, row.id]);
+      return { row: completed, fresh: false };
+    }
+    return { row, fresh: true, cfg };
+  });
+  let row = reserved.row;
+  if (reserved.fresh) {
+    try {
+      const data = await upstreamCall(reserved.cfg, 'POST', '/generate', { product_id: Number(row.upstream_product_id), quantity: 1, idempotency_key: row.id,
+        ...(row.guild_id ? { guild_id: row.guild_id } : {}) }, fetcher);
+      const key = !row.guild_id && Array.isArray(data?.keys) && typeof data.keys[0] === 'string' ? data.keys[0] : null;
+      if (key) {
+        // The key is paid for at the supplier: save it first, so it survives even if finishing the order fails.
+        await pool.query("UPDATE purchase_orders SET delivery=$2,upstream_state='delivered',updated_at=now() WHERE id=$1 AND status='pending'", [row.id, JSON.stringify({ key })]);
+        row = await settleOrder(pool, row.id, { action: 'complete', key }, null);
+      }
+      else {
+        // Glory remains pending even for upstream done/failed/refunded until the owner reviews it.
+        const launch = data?.launch;
+        await pool.query(`UPDATE purchase_orders SET delivery=$2,upstream_state=$3,upstream_launch_id=$4,updated_at=now() WHERE id=$1 AND status='pending'`,
+          [row.id, JSON.stringify(launch ? { launch: { id: launch.id, state: launch.state, guild_id: row.guild_id, refunded: Boolean(launch.refunded), ...(typeof launch.detail === 'string' ? { detail: launch.detail.slice(0, 200) } : {}) } } : {}),
+          String(launch?.state ?? 'uncertain').slice(0,30), launch?.id == null ? null : String(launch.id).slice(0,100)]);
+      }
+    } catch {
+      // No rollback, auto-refund or automatic upstream retry. Do not persist raw provider errors/tokens. A saved key ('delivered') is kept.
+      await pool.query("UPDATE purchase_orders SET upstream_state='uncertain',updated_at=now() WHERE id=$1 AND status='pending' AND upstream_state<>'delivered'", [row.id]).catch(() => {});
+    }
+    row = one(await pool.query('SELECT * FROM purchase_orders WHERE id=$1', [row.id]));
+  }
+  const user = one(await pool.query('SELECT balance_cents FROM users WHERE id=$1', [row.user_id]));
+  return orderResult(row, user.balance_cents);
+}
+
+// Only explicit owner actions refund. Locks make repeat reviews safe; settled rows are immutable.
+export async function settleOrder(pool, id, input, req) {
+  return transaction(pool, db => settleOrderInTransaction(db, id, input, req));
+}
+
+// Local inventory consumption, wallet debit and settlement share the same transaction.
+async function settleOrderInTransaction(db, id, input, req) {
+    const row = one(await db.query('SELECT * FROM purchase_orders WHERE id=$1 FOR UPDATE', [id]));
+    if (row.status !== 'pending') throw new ApiError(409, 'This order is already settled');
+    if (req && !row.upstream_state && Date.now() - new Date(row.created_at).getTime() < 30000) throw new ApiError(409, 'The API request may still be in flight. Wait before reviewing it.');
+    if (input.action === 'pending') {
+      const updated = one(await db.query('UPDATE purchase_orders SET review_note=$2,updated_at=now() WHERE id=$1 RETURNING *',[id,input.note ?? '']));
+      if(req) await audit(db,req,'order_pending','order',id,{note:input.note});
+      return updated;
+    }
+    // A key already generated for this order is delivered, never refunded: the owner has paid for it.
+    const savedKey = row.upstream_state === 'delivered' && typeof row.delivery?.key === 'string' ? row.delivery.key : '';
+    if (savedKey && !input.key?.trim()) input = { ...input, key: savedKey };
+    if (input.action === 'refund') {
+      if (savedKey) throw new ApiError(409, 'A key was already generated for this order. Complete it instead of refunding.');
+      const user = one(await db.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [row.user_id]));
+      const after = balanceAfter(user.balance_cents, Number(row.price_cents), 'credit');
+      await db.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [user.id, after]);
+      if (Number(row.price_cents)) await db.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)',
+        [randomUUID(), user.id, Number(row.price_cents), after, `Manual order refund: ${row.id}`]);
+    } else {
+      if (!row.guild_id && !input.key?.trim()) throw new ApiError(400, 'Delivered key is required');
+      if (!row.guild_id) await db.query(`INSERT INTO key_sales(id,user_id,product_id,plan_id,product_name,plan_label,key_text,price_cents,via,bonus_user_id,bonus_cents)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [row.id,row.user_id,row.product_id,row.plan_id,row.product_name,row.plan_label,input.key.trim(),row.price_cents,row.via,row.bonus_user_id,row.bonus_cents]);
+      if (row.bonus_user_id && Number(row.bonus_cents)>0) {
+        const earner = one(await db.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [row.bonus_user_id]));
+        const after = balanceAfter(earner.balance_cents, Number(row.bonus_cents), 'credit');
+        await db.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [earner.id,after]);
+        await db.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)', [randomUUID(),earner.id,Number(row.bonus_cents),after,`Sub-seller bonus: ${row.id}`]);
+      }
+    }
+    const updated = one(await db.query(`UPDATE purchase_orders SET status=$2,delivery=$3,review_note=$4,updated_at=now() WHERE id=$1 RETURNING *`,
+      [id, input.action === 'refund' ? 'refunded' : 'completed', JSON.stringify(input.key ? { key: input.key.trim() } : row.delivery), input.note ?? '']));
+    if (req) await audit(db, req, `order_${input.action}`, 'order', id, { note: input.note });
+    return updated;
+}

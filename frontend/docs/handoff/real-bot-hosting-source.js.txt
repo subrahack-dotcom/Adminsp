@@ -1,0 +1,541 @@
+  const list = await api('/api/admin/bots');
+  $('view').innerHTML = `${back()}${title('🤖', 'My Bots')}
+    <div class="note" style="margin-bottom:10px">Bots created from "My Bot" in the Telegram bot. Tap a bot to control its dashboard, prices, users and payment settings.</div>
+    <div id="bt-l">${list.length ? list.map(b => `<button class="tile" data-id="${b.id}" style="width:100%;margin-bottom:10px;flex-direction:row;align-items:center;gap:12px"><i>🤖</i><div style="min-width:0"><b>${esc(b.shop_name || '-')}</b><br><span>@${esc(b.bot_username || '-')} · ${usd(b.balance)}</span></div><span style="margin-left:auto;font-size:20px">›</span></button>`).join('') : empty('No bots yet', 'When someone creates a bot from the Telegram bot, it appears here.')}</div>`;
+  $('bt-l').onclick = e => { const b = e.target.closest('[data-id]'); if (!b) return; cache.bot = {id: +b.dataset.id, tab: 'dash'}; go('a-bot'); };
+};
+
+/* A bot's own admin works in rupees (their users pay in rupees); only the website admin sees dollars here. */
+const G = {usd, toInr};
+const rupee = (v, d = 2) => '₹' + Number(Math.round(Number(v || 0) * 100) / 100).toLocaleString('en-IN', {maximumFractionDigits: d});
+const botPanel = async admin => {
+  const usd = admin ? G.usd : rupee, toInr = admin ? G.toInr : (v => v);
+  const bs = admin ? cache.bot : cache.hbot, home = admin ? ['a-bots', 'My Bots'] : ['host', 'Bot Hosting'];
+  if (!bs) { go(home[0]); return; }
+  const id = bs.id, A = (admin ? '/api/admin/bots/' : '/api/hosting/bots/') + id, C = A + '/ctl/';
+  let info; try { info = await api(admin ? A : A + '/info'); } catch (e) { toast(e.message, 'bad'); go(home[0]); return; }
+  if (!admin) info.live = {running: info.running};
+  const TABS = admin ? [['dash', '📊 Dashboard'], ['cost', '💲 Cost'], ['prod', '📦 Products'], ['cat', '🗂 Categories'], ['users', '👥 Users'], ['pay', '💳 Payment'], ['ctl', '🛠 Control']]
+    : [['dash', '📊 Sales'], ['prod', '📦 Products'], ['cat', '🗂 Categories'], ['users', '👥 Users'], ['pay', '💳 Payment'], ['bc', '📣 Broadcast'], ['ctl', '🛠 Control']];
+  const inr2 = v => usd(v);
+  $('view').innerHTML = `${back(home[0], home[1])}
+    <div class="bh"><div class="bh-av">🤖</div><div class="bh-m"><b>${esc(info.shop_name || 'Bot')}</b><span>@${esc(info.bot_username || '-')}</span></div>
+      ${info.live ? `<span class="tag ${info.live.running ? 'g' : 'r'}">${info.live.running ? 'RUNNING' : 'OFFLINE'}</span>` : ''}</div>
+    <div class="bh-meta">${admin ? `<span>👤 Owner <b>${esc(info.owner_name || '-')}</b></span><span>🆔 ${info.owner_tg_id}</span>` : ''}<span>🛡 Bot admin <b>${info.admin_tg_id}</b></span></div>
+    ${info.live ? '' : `<div class="note" style="color:#fca5a5;margin-bottom:10px">⚠ ${esc(info.live_error || 'Bot server not reachable')}</div>`}
+    <div class="bt-tabs" id="bt-tabs">${TABS.map(t => `<button class="chip${t[0] === bs.tab ? ' on' : ''}" data-k="${t[0]}">${t[1]}</button>`).join('')}</div>
+    <div id="bt-body"><div class="empty">Loading…</div></div>`;
+  $('bt-tabs').onclick = e => { const b = e.target.closest('[data-k]'); if (!b) return; bs.tab = b.dataset.k; document.querySelectorAll('#bt-tabs .chip').forEach(x => x.classList.toggle('on', x === b)); const tb = $('bt-tabs'); tb.scrollTo({left: b.offsetLeft - (tb.clientWidth - b.offsetWidth) / 2, behavior: 'smooth'}); draw(); };
+  { const on = document.querySelector('#bt-tabs .chip.on'), tb = $('bt-tabs'); if (on) tb.scrollLeft = on.offsetLeft - (tb.clientWidth - on.offsetWidth) / 2; }
+  const body = $('bt-body');
+  const num = v => admin ? Number(v) / rate : Number(v);       // owners type and see rupees, the website admin sees dollars
+  const money = v => { const x = num(v); return x ? String(+x.toFixed(4)) : ''; };
+
+  async function draw() {
+    body.onclick = body.onchange = null;
+    body.innerHTML = '<div class="empty">Loading…</div>';
+    try { await TABFN[bs.tab](); } catch (e) { body.innerHTML = `<div class="note" style="color:#fca5a5">${esc(e.message)}</div>`; }
+  }
+
+  const TABFN = {
+    async dash() {
+      const d = await api(C + 'dashboard');
+      const st = (a, b) => `<div class="stc"><div class="note">${a}</div><b>${b}</b></div>`;
+      const hl = (a, b2) => `<div class="stc hl"><div class="note">${a}</div><b>${b2}</b></div>`;
+      const grp = (t, h) => `<div class="sec">${t}</div><div class="grid2">${h}</div>`;
+      body.innerHTML = `${grp('SALES', hl('💰 Total revenue', inr2(d.revenue_inr)) + st('📅 Revenue today', inr2(d.revenue_today_inr)) + st('🛒 Orders today', d.orders_today) +
+          (d.orders_month != null ? st('🗓 Revenue this month', inr2(d.revenue_month_inr)) + st('🗓 Orders this month', d.orders_month) : '') + st('🛒 Total orders', d.orders).replace('class="stc"', 'class="stc wide"'))}${grp('CUSTOMERS', st('👥 Users', d.users) + st('👑 Resellers', d.resellers) + st('🚫 Banned', d.banned) + st('👛 Users wallet', inr2(d.wallet_inr)))}${grp('CATALOG', st('📦 Plans (live / total)', d.plans_live + ' / ' + d.plans_total) + (admin ? st('💵 Bot account balance', usd(info.balance)) : ''))}
+        ${!admin && d.top ? `<div class="card"><h3>🔥 Best sellers</h3>${d.top.map(t => `<div class="sw"><div style="min-width:0"><b style="font-size:13px">${esc(t.item)}</b></div><span class="note">${t.orders} sold · ${inr2(t.revenue_inr)}</span></div>`).join('') || '<div class="note">No sales yet.</div>'}</div>
+        <div class="card"><h3>🧾 Recent orders</h3>${d.recent.map(o => `<div class="sw"><div style="min-width:0"><b style="font-size:13px">${esc(o.item)}</b><div class="note">user ${o.user_id} · ${esc(String(o.date || '').slice(0, 16))}</div></div><b>${inr2(o.price_inr)}</b></div>`).join('') || '<div class="note">No orders yet.</div>'}</div>
+        <div class="note">The bot buys keys from your website wallet, so keep it topped up.</div>` : ''}
+        ${admin ? `<div class="card"><h3>💵 Bot's website balance</h3><div class="note">The bot buys keys from this balance at the cost prices set in the Cost tab.</div>
+        <div class="row" style="margin-top:8px"><input class="tx" id="bb-a" type="number" min="0" step="any" inputmode="decimal" placeholder="Amount ($)"><button class="ib g" id="bb-add" style="flex:none;height:44px">＋ Add</button><button class="ib r" id="bb-ded" style="flex:none;height:44px">− Deduct</button></div></div>` : ''}`;
+      const adj = sign => async () => {
+        const v = parseFloat($('bb-a').value); if (!(v > 0)) return toast('Enter an amount', 'bad');
+        try { await post('/api/admin/users/' + info.user_id + '/balance', {amount: sign * toInr(v)}); info.balance += sign * toInr(v); toast('Balance updated', 'ok'); draw(); }
+        catch (e) { toast(e.message, 'bad'); }
+      };
+      if (admin) { $('bb-add').onclick = adj(1); $('bb-ded').onclick = adj(-1); }
+    },
+
+    async cost() {
+      const d = await api(A + '/durations');
+      body.innerHTML = `<div class="note" style="margin-bottom:10px">Switch durations ON/OFF for this bot and set the <b>cost price</b> the bot pays you per key. Leave the price empty to use the normal price. Prices are in $.</div>` +
+        (d.products.map(p => `<div class="card"><h3>${esc(p.product_name)}</h3>${p.durations.map(x => `<div class="sw" data-d="${x.duration_id}">
+          <div style="min-width:0"><b style="font-size:13px">${esc(x.label)}</b><div class="note">normal ${usd(x.base_price)}</div></div>
+          <input class="tx" type="number" min="0" step="any" inputmode="decimal" style="width:82px;height:38px" placeholder="${money(x.base_price)}" value="${x.custom_price == null ? '' : money(x.custom_price)}" data-v="${x.custom_price == null ? '' : x.custom_price}">
+          <button class="tog${x.enabled ? ' on' : ''}"></button></div>`).join('')}</div>`).join('') || empty('No products'));
+      body.onclick = async e => {
+        const t = e.target.closest('.tog'); if (!t) return;
+        const row = t.closest('[data-d]'), on = !t.classList.contains('on');
+        try { await post(A + '/duration', {duration_id: +row.dataset.d, enabled: on}); t.classList.toggle('on', on); } catch (er) { toast(er.message, 'bad'); }
+      };
+      body.onchange = async e => {
+        const inp = e.target.closest('input.tx'); if (!inp) return;
+        const row = inp.closest('[data-d]'), v = inp.value.trim();
+        try {
+          if (v === '') await post(A + '/duration', {duration_id: +row.dataset.d, clear_price: true});
+          else await post(A + '/duration', {duration_id: +row.dataset.d, price: toInr(parseFloat(v))});
+          toast('Saved', 'ok');
+        } catch (er) { toast(er.message, 'bad'); }
+      };
+    },
+
+    async prod() {
+      const d = await api(C + 'products');
+      let gl = []; try { gl = (await api(C + 'glory')).plans || []; } catch (er) { gl = []; }
+      const note = `<div class="note" style="margin-bottom:10px">Selling prices in your bot (in ${admin ? '$' : '₹'}). A plan stays <b>hidden</b> from customers until a price above 0 is set. “cost” is what the bot pays you.</div>`;
+      const openP = new Set(), norm = v => String(v || '').toLowerCase();
+      const draft = {}, draftG = {};      // typed but not yet saved prices (kept while searching)
+      const pCard = (p, forceOpen) => {
+        const live = p.plans.filter(x => x.visible).length;
+        return `<details class="card pcard" data-pk="${esc(p.pid)}" style="padding:0"${forceOpen || openP.has(String(p.pid)) ? ' open' : ''}>
+          <summary style="list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px">
+            <span style="min-width:0"><b style="font-size:15px">${esc(p.name)}</b><span class="note" style="display:block">${p.plans.length} plan${p.plans.length === 1 ? '' : 's'} · ${live} live${p.plans.length - live ? ' · ' + (p.plans.length - live) + ' hidden' : ''}${p.maintenance ? ' · 🛠 maintenance' : ''}${p.stock_out ? ' · 📭 out of stock' : ''}</span></span>
+            <span class="note">▾</span></summary>
+          <div style="padding:0 16px 14px"><div class="row" style="margin-bottom:8px;gap:6px" data-pe="${esc(p.pid)}"><input class="tx" data-ev placeholder="Emoji ID (numbers) or an emoji" value="${esc(String(p.emoji_id || '').replace(/^unicode:/, ''))}" style="height:38px" autocomplete="off"><button class="ib" data-es style="height:38px;flex:none;padding:0 12px">Save emoji</button></div>${admin ? '' : `<div class="row" style="margin-bottom:8px;gap:6px" data-pf="${esc(p.pid)}"><button class="ib ${p.maintenance ? 'r' : ''}" data-f="maintenance" data-on="${p.maintenance ? 1 : 0}" style="height:34px">${p.maintenance ? '🛠 Maintenance ON' : '🛠 Maintenance off'}</button><button class="ib ${p.stock_out ? 'r' : ''}" data-f="stock_out" data-on="${p.stock_out ? 1 : 0}" style="height:34px">${p.stock_out ? '📭 Out of stock' : '📦 In stock'}</button></div>`}<div class="ph"><span>PLAN</span><span>USER ${admin ? '$' : '₹'}</span><span>RESELLER ${admin ? '$' : '₹'}</span></div>${p.plans.map(x => { const o1 = x.price ? money(x.price) : '', o2 = x.reseller_price ? money(x.reseller_price) : '', dv = draft[x.id]; return `<div class="sw" data-p="${x.id}" data-o="${o1}|${o2}">
+          <div style="min-width:0"><b style="font-size:13px">${esc(x.duration)}</b> <span class="tag ${x.visible ? 'g' : 'r'}">${x.visible ? 'LIVE' : 'HIDDEN'}</span><div class="note">cost ${usd(x.cost)}${x.sold != null ? ' · sold ' + x.sold : ''}</div></div>
+          <input class="tx" type="number" min="0" step="any" inputmode="decimal" style="width:76px;height:38px" placeholder="user" value="${dv ? dv[0] : o1}" data-f="p">
+          <input class="tx" type="number" min="0" step="any" inputmode="decimal" style="width:76px;height:38px" placeholder="reseller" value="${dv ? dv[1] : o2}" data-f="r"></div>`; }).join('')}<button class="btn" data-sp style="margin-top:12px">💾 Save prices</button></div></details>`;
+      };
+      body.innerHTML = note + `<div class="inp" style="margin-bottom:12px"><input id="bp-q" placeholder="🔍 Search product or plan…" autocomplete="off"></div><div id="bp-l"></div><div id="bp-g"></div>`;
+      const drawG = () => {
+        const q = norm($('bp-q').value).trim();
+        const rows = q ? gl.filter(x => norm(x.name + ' ' + x.duration).includes(q)) : gl;
+        $('bp-g').innerHTML = rows.length ? `<div class="card" style="padding:14px 16px"><b style="font-size:15px">🚀 Launch Bot plans</b>
+          <div class="note" style="margin:4px 0 8px">Price your customers pay for each launch plan (in ${admin ? '$' : '₹'}). A plan stays <b>hidden</b> until a price above 0 is set. The starting price comes from the website; type the new prices, then tap <b>Save launch prices</b>.</div>
+          <div class="ph"><span>PLAN</span><span>USER ${admin ? '$' : '₹'}</span><span>RESELLER ${admin ? '$' : '₹'}</span></div>${rows.map(x => { const o1 = x.price ? money(x.price) : '', o2 = x.reseller_price ? money(x.reseller_price) : '', dv = draftG[x.id]; return `<div class="sw" data-g="${x.id}" data-o="${o1}|${o2}">
+          <div style="min-width:0"><b style="font-size:13px">${esc(x.name)} · ${esc(x.duration)}</b> <span class="tag ${x.visible ? 'g' : 'r'}">${x.visible ? 'LIVE' : 'HIDDEN'}</span><div class="note">cost ${usd(x.cost)}</div></div>
+          <input class="tx" type="number" min="0" step="any" inputmode="decimal" style="width:76px;height:38px" placeholder="user" value="${dv ? dv[0] : o1}" data-f="gp">
+          <input class="tx" type="number" min="0" step="any" inputmode="decimal" style="width:76px;height:38px" placeholder="reseller" value="${dv ? dv[1] : o2}" data-f="gr"></div>`; }).join('')}<button class="btn" data-sg style="margin-top:12px">💾 Save launch prices</button></div>` : '';
+      };
+      const drawPL = () => {
+        const q = norm($('bp-q').value).trim();
+        const rows = q ? d.products.filter(p => norm(p.name).includes(q) || p.plans.some(x => norm(x.duration).includes(q))) : d.products;
+        $('bp-l').innerHTML = rows.length ? rows.map(p => pCard(p, !!q)).join('')
+          : (d.products.length ? empty('No product found', 'Try a different word.') : empty('No products synced yet', 'The bot syncs products when it starts. Use Control → Sync now.'));
+      };
+      $('bp-q').oninput = () => { drawPL(); drawG(); }; drawPL(); drawG();
+      $('bp-l').addEventListener('toggle', e => { const k = e.target && e.target.dataset && e.target.dataset.pk; if (k == null) return; e.target.open ? openP.add(k) : openP.delete(k); }, true);
+      body.onclick = async e => {
+        const sp = e.target.closest('[data-sp]');
+        if (sp) {                                   // 💾 Save prices: every changed plan of this product in one go
+          let n = 0; busy(sp, true);
+          try {
+            for (const row of sp.closest('.pcard').querySelectorAll('[data-p]')) {
+              const pi = row.querySelector('[data-f=p]').value, ri = row.querySelector('[data-f=r]').value;
+              if (pi + '|' + ri === row.dataset.o) continue;
+              const pv = parseFloat(pi) || 0, rv = parseFloat(ri) || 0;
+              await post(C + 'plans/' + row.dataset.p, {price: toInr(pv), reseller_price: toInr(rv)});
+              const pl = d.products.flatMap(q => q.plans).find(z => String(z.id) === row.dataset.p);
+              if (pl) { pl.price = toInr(pv); pl.reseller_price = toInr(rv); pl.visible = pl.price > 0; }
+              row.dataset.o = pi + '|' + ri; delete draft[row.dataset.p]; n++;
+            }
+            toast(n ? n + ' price' + (n > 1 ? 's' : '') + ' saved' : 'No changes to save', 'ok');
+          } catch (er) { toast(er.message, 'bad'); }
+          busy(sp, false); sp.innerHTML = '💾 Save prices'; if (n) drawPL(); return;
+        }
+        const sg = e.target.closest('[data-sg]');
+        if (sg) {                                   // 💾 Save launch prices
+          let n = 0; busy(sg, true);
+          try {
+            for (const row of sg.closest('.card').querySelectorAll('[data-g]')) {
+              const gi = row.querySelector('[data-f=gp]').value, ri = row.querySelector('[data-f=gr]').value;
+              if (gi + '|' + ri === row.dataset.o) continue;
+              const gu = parseFloat(gi) || 0, gr = parseFloat(ri) || 0;
+              await post(C + 'glory/' + row.dataset.g, {price: toInr(gu), reseller_price: toInr(gr)});
+              const it = gl.find(x => String(x.id) === row.dataset.g);
+              if (it) { it.price = toInr(gu); it.reseller_price = toInr(gr || gu); it.visible = it.price > 0; }
+              delete draftG[row.dataset.g]; n++;
+            }
+            toast(n ? n + ' launch price' + (n > 1 ? 's' : '') + ' saved' : 'No changes to save', 'ok');
+          } catch (er) { toast(er.message, 'bad'); }
+          busy(sg, false); sg.innerHTML = '💾 Save launch prices'; if (n) drawG(); return;
+        }
+        const sv = e.target.closest('[data-pe] [data-es]');
+        if (sv) {
+          const wrap = sv.closest('[data-pe]'); busy(sv, true, '');
+          try { await post(C + 'products/' + encodeURIComponent(wrap.dataset.pe) + '/emoji', {emoji_id: wrap.querySelector('[data-ev]').value.trim()}); toast('Emoji saved', 'ok'); }
+          catch (er) { toast(er.message, 'bad'); }
+          busy(sv, false); return;
+        }
+        const b = e.target.closest('[data-pf] [data-f]'); if (!b) return;
+        const on = b.dataset.on !== '1';
+        try { await post(C + 'products/' + encodeURIComponent(b.closest('[data-pf]').dataset.pf) + '/flags', {[b.dataset.f]: on}); toast('Saved', 'ok'); draw(); } catch (er) { toast(er.message, 'bad'); }
+      };
+      // Typing only marks the prices as "not saved yet"; the Save button of that product (or of the launch plans) sends them.
+      body.oninput = e => {
+        const row = e.target.closest('[data-p],[data-g]'); if (!row) return;
+        const isG = row.dataset.g != null, id = isG ? row.dataset.g : row.dataset.p;
+        (isG ? draftG : draft)[id] = [row.querySelector(isG ? '[data-f=gp]' : '[data-f=p]').value, row.querySelector(isG ? '[data-f=gr]' : '[data-f=r]').value];
+        const bt = (isG ? row.closest('.card') : row.closest('.pcard')).querySelector(isG ? '[data-sg]' : '[data-sp]');
+        if (bt && !bt.disabled) bt.innerHTML = isG ? '💾 Save launch prices <b>•</b>' : '💾 Save prices <b>•</b>';
+      };
+    },
+
+    async users() {
+      let filter = 'all';
+      body.innerHTML = `<div class="row" style="margin-bottom:8px"><input class="tx" id="bu-q" placeholder="Search id / username / name"><button class="ib" id="bu-go" style="flex:none;height:44px">🔍</button></div>
+        <div class="row" id="bu-f" style="margin-bottom:10px"><button class="chip on" data-f="all">All</button><button class="chip" data-f="reseller">Resellers</button><button class="chip" data-f="banned">Banned</button></div><div id="bu-l"></div>`;
+      const load = async () => {
+        const d = await api(C + 'users?q=' + encodeURIComponent($('bu-q').value.trim()) + '&filter=' + filter);
+        $('bu-l').innerHTML = d.users.length ? d.users.map(u => `<div class="sub" data-u="${u.user_id}" data-n="${esc(u.name || u.username || u.user_id)}" data-w="${u.wallet_inr}">
+          <div class="h">👤 ${esc(u.name || u.username || u.user_id)} ${u.is_reseller ? '<span class="tag p">RESELLER</span>' : ''}${u.is_banned ? '<span class="tag r">BANNED</span>' : ''}</div>
+          <div class="st"><span>🆔 ${u.user_id}</span><span>👛 ${usd(u.wallet_inr)}</span>${u.username ? `<span>@${esc(u.username)}</span>` : ''}</div>
+          <div class="acts"><button class="ib g" data-a="bal">💲 Balance</button><button class="ib" data-a="price">🏷 Prices</button><button class="ib" data-a="res">${u.is_reseller ? 'Remove reseller' : 'Make reseller'}</button><button class="ib ${u.is_banned ? 'g' : 'r'}" data-a="ban">${u.is_banned ? 'Unban' : 'Ban'}</button></div></div>`).join('') : empty('No users');
+      };
+      $('bu-go').onclick = load; $('bu-q').onkeydown = e => { if (e.key === 'Enter') load(); };
+      $('bu-f').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; filter = b.dataset.f; document.querySelectorAll('#bu-f .chip').forEach(x => x.classList.toggle('on', x === b)); load(); };
+      $('bu-l').onclick = async e => {
+        const b = e.target.closest('[data-a]'); if (!b) return;
+        const row = b.closest('[data-u]'), uid = row.dataset.u, name = row.dataset.n, a = b.dataset.a;
+        if (a === 'ban' || a === 'res') {
+          const isOn = (a === 'ban' ? b.textContent === 'Unban' : b.textContent === 'Remove reseller');
+          try { await post(C + 'users/' + uid + '/flags', a === 'ban' ? {is_banned: !isOn} : {is_reseller: !isOn}); toast('Saved', 'ok'); load(); } catch (er) { toast(er.message, 'bad'); }
+        } else if (a === 'bal') {
+          let mode = 1;
+          modal(`<h3>Balance - ${esc(name)}</h3><div class="note">Wallet: <b>${usd(+row.dataset.w)}</b></div>
+            <div class="row" style="margin:10px 0"><button class="ib g" id="m-ta" style="height:40px">＋ Add</button><button class="ib" id="m-td" style="height:40px">− Deduct</button></div>
+            <input class="tx" id="m-a" type="number" min="0" step="any" inputmode="decimal" placeholder="Amount (${admin ? '$' : '₹'})">
+            <div class="row" style="margin-top:12px"><button class="btn ghost" id="m-no" style="margin:0">Cancel</button><button class="btn" id="m-ok" style="margin:0">Save</button></div>`);
+          const sm = m => { mode = m; $('m-ta').className = 'ib' + (m > 0 ? ' g' : ''); $('m-td').className = 'ib' + (m < 0 ? ' r' : ''); };
+          sm(1); $('m-ta').onclick = () => sm(1); $('m-td').onclick = () => sm(-1); $('m-no').onclick = closeModal;
+          $('m-ok').onclick = async () => {
+            const v = parseFloat($('m-a').value); if (!(v > 0)) return toast('Enter an amount', 'bad');
+            const bt = $('m-ok'); busy(bt, true);
+            try { await post(C + 'users/' + uid + '/balance', {amount_inr: mode * toInr(v)}); closeModal(); toast('Balance updated', 'ok'); load(); }
+            catch (er) { toast(er.message, 'bad'); busy(bt, false); }
+          };
+        } else if (a === 'price') {
+          const [pd, cp] = await Promise.all([api(C + 'products'), api(C + 'users/' + uid + '/prices')]);
+          const cur = {}; cp.prices.forEach(x => { cur[x.plan_id] = x.price; });
+          const rows = []; pd.products.forEach(p => p.plans.forEach(x => rows.push({id: x.id, pn: p.name, d: x.duration, base: x.price})));
+          modal(`<h3>Prices - ${esc(name)}</h3><div class="note">Custom price for this user only (${admin ? '$' : '₹'}). Empty = normal bot price.</div>
+            <div style="max-height:52vh;overflow-y:auto;margin:10px 0">${rows.map(r => `<div class="sw"><div style="min-width:0"><b style="font-size:13px">${esc(r.pn)}</b><div class="note">${esc(r.d)} · normal ${r.base ? usd(r.base) : 'hidden'}</div></div>
+              <input class="tx" data-pl="${r.id}" type="number" min="0" step="any" inputmode="decimal" style="width:92px;height:38px" value="${cur[r.id] == null ? '' : money(cur[r.id])}"></div>`).join('')}</div>
+            <div class="row"><button class="btn ghost" id="m-no" style="margin:0">Close</button><button class="btn" id="m-ok" style="margin:0">Save all</button></div>`);
+          $('m-no').onclick = closeModal;
+          $('m-ok').onclick = async () => {
+            const bt = $('m-ok'); busy(bt, true, 'SAVING');
+            try {
+              for (const inp of document.querySelectorAll('#modal input[data-pl]')) {
+                const pl = +inp.dataset.pl, v = inp.value.trim(), had = cur[pl] != null;
+                if (v === '' && had) await del(C + 'users/' + uid + '/prices/' + pl);
+                else if (v !== '' && (!had || Math.abs(toInr(parseFloat(v)) - cur[pl]) > 0.001)) await post(C + 'users/' + uid + '/prices', {plan_id: pl, price: toInr(parseFloat(v))});
+              }
+              closeModal(); toast('Prices saved', 'ok');
+            } catch (er) { toast(er.message, 'bad'); busy(bt, false); }
+          };
+        }
+      };
+      load();
+    },
+
+    async pay() {
+      const r = await api(C + 'settings'), d = r.settings;
+      let prov = d.payment_provider === 'paytm' ? 'paytm' : 'fampay';
+      const inp = (k, label, ph, hint) => `<span class="lbl">${label}</span><input class="tx" data-s="${k}" value="${esc(d[k] || '')}" placeholder="${esc(ph || 'Not set')}" autocomplete="off" autocapitalize="off">${hint ? `<div class="note" style="margin-top:4px">${hint}</div>` : ''}`;
+      const T = [['bot_maintenance', 'Bot maintenance'], ['payment_maintenance', 'Payment maintenance'], ['reseller_enabled', 'Reseller system']];
+      body.innerHTML = `<div class="card" data-grp="pay"><h3>💳 Payment method</h3>
+          <div class="note" style="margin-bottom:8px">Only the <b>ACTIVE</b> method is used when your users add balance. The money goes to the account connected to the API key you enter below. Get the keys from <b>gateway.adminshops.com → Connect App</b> (FamPay and Paytm each have their own key).</div>
+          ${['fampay', 'paytm'].map(k => `<div class="sw" style="margin-bottom:6px"><div style="min-width:0"><b>${k === 'fampay' ? 'FamPay' : 'Paytm'}</b><div class="note" data-pvn="${k}"></div></div><div style="display:flex;gap:8px;align-items:center;flex:none"><span class="tag" data-pvt="${k}"></span><button class="ib" data-pv="${k}" style="height:34px;flex:none;padding:0 12px"></button></div></div>`).join('')}
+          <div id="pg-fampay">${inp('fampay_api_key', 'FamPay API key', 'Paste your FamPay key')}</div>
+          <div id="pg-paytm">${inp('paytm_gateway_api_key', 'Paytm API key', 'Paste your Paytm key')}</div><button class="btn" data-sv style="margin-top:12px">💾 Save payment</button></div>
+        <div class="card" data-grp="shop"><h3>🏪 Shop details</h3>${inp('store_display_name', 'Shop name', 'Your shop name')}${inp('support_username', 'Support username', '@yourusername', 'Shown to your users on the Support button.')}
+          ${inp('usdt_rate', 'USDT rate (₹ per $)', '83')}${inp('reseller_upgrade_price', 'Reseller upgrade price', '83')}<button class="btn" data-sv style="margin-top:12px">💾 Save shop details</button></div>
+        <div class="card" data-grp="sw"><h3>⚙️ Switches</h3>${T.map(t => `<div class="sw"><div><b>${t[1]}</b></div><button class="tog${d[t[0]] === '1' ? ' on' : ''}" data-t="${t[0]}"></button></div>`).join('')}<button class="btn" data-sv style="margin-top:12px">💾 Save switches</button></div>
+        ${admin ? '' : `<div class="card" data-grp="conn"><h3>🔑 AdminShops connection</h3>
+          <div class="note" style="margin-bottom:6px">${r.api_auto ? '✅ Connected automatically. You do not need to enter anything.' : '✅ Using your own API key.'} Paste your own API key below only if you want the bot to use it instead. It connects straight away and loads all products.</div>
+          ${inp('store_api_key', 'API key', 'Paste your AdminShops API key', 'Empty and saved = back to the automatic connection.')}<button class="btn" data-sv style="margin-top:12px">💾 Save API key</button></div>`}`;
+      const val = k => { const i = body.querySelector('[data-s="' + k + '"]'); return i ? i.value.trim() : ''; };
+      const need = {fampay: ['fampay_api_key'], paytm: ['paytm_gateway_api_key']};
+      const showProv = () => {
+        $('pg-fampay').classList.toggle('hide', prov !== 'fampay'); $('pg-paytm').classList.toggle('hide', prov !== 'paytm');
+        ['fampay', 'paytm'].forEach(k => {
+          const on = prov === k, ready = need[k].every(x => val(x));
+          const t = body.querySelector('[data-pvt="' + k + '"]'); t.className = 'tag ' + (on ? 'g' : 'r'); t.textContent = on ? '✅ ACTIVE' : '⛔ OFF';
+          const b = body.querySelector('[data-pv="' + k + '"]'); b.textContent = on ? 'Selected' : 'Activate'; b.disabled = on;
+          body.querySelector('[data-pvn="' + k + '"]').textContent = ready ? 'Details added' : '⚠ Details missing' + (on ? ' - users cannot pay yet' : '');
+        });
+      };
+      showProv();
+      body.addEventListener('input', showProv);
+      body.querySelectorAll('[data-pv]').forEach(b => { b.onclick = async () => {
+        const was = prov; prov = b.dataset.pv; showProv();
+        try { await post(C + 'settings', {values: {payment_provider: prov}}); toast((prov === 'fampay' ? 'FamPay' : 'Paytm') + ' is now active', 'ok'); }
+        catch (er) { prov = was; showProv(); toast(er.message, 'bad'); }
+      }; });
+      body.querySelectorAll('.tog').forEach(t => { t.onclick = () => t.classList.toggle('on'); });
+      body.querySelectorAll('[data-sv]').forEach(b => { b.onclick = async () => {       // each card saves only its own fields
+        const card = b.closest('[data-grp]'), vals = {};
+        if (card.dataset.grp === 'pay') vals.payment_provider = prov;
+        card.querySelectorAll('input[data-s]').forEach(i => { vals[i.dataset.s] = i.value.trim(); });
+        card.querySelectorAll('.tog[data-t]').forEach(t => { vals[t.dataset.t] = t.classList.contains('on') ? '1' : '0'; });
+        busy(b, true);
+        try { await post(C + 'settings', {values: vals}); toast('Saved', 'ok'); } catch (er) { toast(er.message, 'bad'); }
+        busy(b, false);
+      }; });
+    },
+
+    async cat() {
+      const d = await api(C + 'categories');
+      const showE = v => String(v || '').replace(/^unicode:/, '');
+      const emo = (val, ph) => `<input class="tx" data-f="emoji" placeholder="${ph || 'Emoji ID'}" value="${esc(showE(val))}" autocomplete="off" style="flex:0 0 38%">`;
+      const othersNames = () => {
+        const used = new Set(d.categories.flatMap(c => c.pids));
+        return d.products.filter(p => !used.has(p.pid)).map(p => p.name);
+      };
+      const othersTxt = () => { const n = othersNames(); return `${n.length} product${n.length === 1 ? '' : 's'}: ` + (n.length ? n.map(esc).join(', ') : 'none'); };
+      const emo2 = (val, ph) => `<input class="tx em" data-f="emoji" placeholder="${ph || 'Emoji'}" value="${esc(showE(val))}" autocomplete="off">`;
+      const nOther = () => othersNames().length;
+      body.innerHTML = `<div class="cmode"><div class="t"><b>🗂 Category mode</b><span>${d.mode ? 'ON - customers pick a category first, then see its products.' : 'OFF - customers see all products in one list.'}</span></div><button class="tog${d.mode ? ' on' : ''}" id="cm-t"></button></div>
+        ${d.mode ? `<div class="cstats"><span>📂 Categories <b>${d.categories.length}/${d.max}</b></span><span>📦 Products <b>${d.products.length}</b></span><span>🗃 In "${esc(d.other.name)}" <b id="cs-other">${nOther()}</b></span></div>
+        <div class="sec">YOUR CATEGORIES</div>
+        ${d.categories.map(c => `<div class="cbox" data-c="${c.id}"><div class="r1">${emo2(c.emoji_id)}<input class="tx" data-f="name" value="${esc(c.name)}" maxlength="30" placeholder="Category name"></div>
+          <div class="r2"><div class="cnt">📦 <b data-cnt>${c.count}</b> products</div><button class="ib" data-a="open">Choose products</button><button class="ib g" data-a="save">Save</button><button class="ib r" data-a="del">Delete</button></div></div>`).join('') || '<div class="note" style="margin:0 4px 10px">No categories yet. Add your first one below.</div>'}
+        <div class="sec">ADD NEW CATEGORY</div>
+        <div class="cbox" data-add><div class="r1">${emo2('', 'Emoji')}<input class="tx" id="ca-n" data-nm placeholder="Category name" maxlength="30"></div>
+          <div class="chint" style="margin:6px 2px 0">Emoji is optional: a Telegram custom emoji ID (numbers) or a normal emoji.</div>
+          <button class="btn" id="ca-add" style="margin:10px 0 0;height:42px">＋ ADD CATEGORY</button></div>
+        <div class="sec">DEFAULT GROUP</div>
+        <div class="cbox"><div class="note" style="margin:0 0 8px">Products in no category appear here:</div>
+          <div class="note" id="co-txt" style="margin:0 0 10px;color:var(--txt)">${othersTxt()}</div>
+          <div class="r1" id="co-r">${emo2(d.other.emoji_id)}<input class="tx" data-f="name" value="${esc(d.other.name)}" maxlength="30" placeholder="Group name"></div>
+          <div class="r2" style="justify-content:flex-end"><button class="ib g" id="co-save" style="padding:0 18px">Save</button></div></div>` : `<div class="chint" style="margin-top:12px">Turn category mode ON to group your products into categories. A product can be in more than one category.</div>`}`;
+      $('cm-t').onclick = async () => {
+        const on = !$('cm-t').classList.contains('on'); busy($('cm-t'), true, '');
+        try { await post(C + 'categories/mode', {on}); toast(on ? 'Category mode ON' : 'Category mode OFF', 'ok'); } catch (er) { toast(er.message, 'bad'); }
+        draw();
+      };
+      const addBtn = $('ca-add');
+      if (addBtn) addBtn.onclick = async () => {
+        const nm = $('ca-n').value.trim(); if (!nm) return toast('Write a category name', 'bad');
+        busy(addBtn, true, 'ADDING');
+        try { await post(C + 'categories', {name: nm, emoji_id: addBtn.closest('[data-add]').querySelector('[data-f=emoji]').value.trim()}); toast('Category added', 'ok'); draw(); }
+        catch (er) { toast(er.message, 'bad'); busy(addBtn, false); }
+      };
+      const oSave = $('co-save');
+      if (oSave) oSave.onclick = async () => {
+        const r = $('co-r'); busy(oSave, true, '');
+        try { await post(C + 'categories/other', {name: r.querySelector('[data-f=name]').value.trim(), emoji_id: r.querySelector('[data-f=emoji]').value.trim()}); toast('Saved', 'ok'); draw(); }
+        catch (er) { toast(er.message, 'bad'); busy(oSave, false); }
+      };
+      // Popup with EVERY product of the shop; the owner switches each one on / off for this category.
+      const openPicker = async cid => {
+        try { const f = await api(C + 'categories'); d.products = f.products; d.categories = f.categories; }   // always the current, full list
+        catch (er) { return toast(er.message, 'bad'); }
+        const cat = d.categories.find(x => x.id === cid); if (!cat) return;
+        const rows = () => d.products.map(p => `<div class="sw" data-pp="${esc(p.pid)}" data-nm="${esc(p.name.toLowerCase())}" style="margin-bottom:4px"><div style="min-width:0"><b style="font-size:13px">${esc(p.name)}</b>${p.visible ? '' : '<div class="note">No price yet - customers do not see it</div>'}</div><button class="tog${cat.pids.includes(p.pid) ? ' on' : ''}" data-tp></button></div>`).join('') || '<div class="note">You have no products yet.</div>';
+        modal(`<h3>📦 ${esc(cat.name)}</h3><input class="tx" id="pk-q" placeholder="Search products" autocomplete="off">
+          <div class="note" id="pk-info" style="margin:6px 0"></div>
+          <div id="pk-list" style="max-height:52vh;overflow:auto">${rows()}</div>
+          <button class="btn" id="pk-done" style="margin:10px 0 0">DONE</button>`);
+        const box = $('modal').querySelector('.box');
+        const info = () => {
+          const all = box.querySelectorAll('[data-pp]'); let shown = 0; all.forEach(r => { if (r.style.display !== 'none') shown++; });
+          $('pk-info').textContent = `${cat.pids.length} selected · showing ${shown} of ${d.products.length} products`;
+        };
+        info();
+        $('pk-q').oninput = () => {
+          const q = $('pk-q').value.trim().toLowerCase();
+          box.querySelectorAll('[data-pp]').forEach(r => { r.style.display = !q || r.dataset.nm.includes(q) ? '' : 'none'; });
+          info();
+        };
+        $('pk-done').onclick = closeModal;
+        box.onclick = async e => {
+          const tp = e.target.closest('[data-tp]'); if (!tp) return;
+          const pid = tp.closest('[data-pp]').dataset.pp, on = !tp.classList.contains('on');
+          tp.disabled = true;
+          try {
+            await post(C + 'categories/' + cid + '/products', {pid, on});
+            tp.classList.toggle('on', on);
+            cat.pids = on ? cat.pids.concat(pid) : cat.pids.filter(x => x !== pid); cat.count = cat.pids.length;
+            const cnt = body.querySelector(`[data-c="${cid}"] [data-cnt]`); if (cnt) cnt.textContent = cat.count;
+            const ot = $('co-txt'); if (ot) ot.innerHTML = othersTxt(); const so = $('cs-other'); if (so) so.textContent = nOther();
+            info();
+          } catch (er) { toast(er.message, 'bad'); }
+          tp.disabled = false;
+        };
+      };
+      body.onclick = async e => {
+        const b = e.target.closest('[data-c] [data-a]'); if (!b) return;
+        const row = b.closest('[data-c]'), id = row.dataset.c;
+        if (b.dataset.a === 'open') { openPicker(+id); return; }
+        if (b.dataset.a === 'del') {
+          if (!confirm('Delete this category? Its products are not deleted.')) return;
+          try { await del(C + 'categories/' + id); toast('Deleted', 'ok'); draw(); } catch (er) { toast(er.message, 'bad'); }
+        } else {
+          busy(b, true, '');
+          try { await post(C + 'categories/' + id, {name: row.querySelector('[data-f=name]').value.trim(), emoji_id: row.querySelector('[data-f=emoji]').value.trim()}); toast('Saved', 'ok'); draw(); }
+          catch (er) { toast(er.message, 'bad'); busy(b, false); }
+        }
+      };
+    },
+
+    async bc() {
+      const dsh = await api(C + 'dashboard');
+      body.innerHTML = `<div class="card"><h3>📣 Broadcast</h3>
+        <div class="note" style="margin-bottom:8px">Your message goes to all <b>${dsh.users}</b> users of your bot, as a normal message from your bot.</div>
+        <textarea class="tx" id="bc-t" maxlength="3500" placeholder="Write your message…" style="min-height:150px"></textarea>
+        <div class="note" id="bc-n" style="text-align:right;margin:4px 0 8px">0 / 3500</div>
+        <button class="btn" id="bc-go">📣 SEND TO ALL USERS</button><div id="bc-s" style="margin-top:12px"></div></div>`;
+      const t = $('bc-t'); t.oninput = () => { $('bc-n').textContent = t.value.length + ' / 3500'; };
+      let timer = null;
+      const show = x => {
+        const done = x.sent + x.failed + x.blocked;
+        $('bc-s').innerHTML = x.state === 'idle' ? '' : `<div class="card" style="margin:0"><b>${x.state === 'running' ? '⏳ Sending…' : '✅ Finished'}</b>
+          <div style="height:8px;border-radius:6px;background:var(--line);margin:8px 0;overflow:hidden"><div style="height:100%;width:${x.total ? Math.round(done * 100 / x.total) : 0}%;background:#4ade80"></div></div>
+          <div class="note">✅ delivered ${x.sent} · 🚫 blocked the bot ${x.blocked} · ⚠ failed ${x.failed} · total ${x.total}</div></div>`;
+      };
+      const poll = async () => {
+        if (!$('bc-s') || bs.tab !== 'bc') { clearTimeout(timer); return; }
+        try { const x = await api(A + '/broadcast'); show(x); if (x.state === 'running') timer = setTimeout(poll, 2000); else $('bc-go').disabled = false; } catch (er) {}
+      };
+      $('bc-go').onclick = async () => {
+        const text = t.value.trim(); if (!text) return toast('Write a message first', 'bad');
+        if (!confirm('Send this message to ' + dsh.users + ' users now?')) return;
+        const b = $('bc-go'); busy(b, true, 'SENDING');
+        try { await post(A + '/broadcast', {text}); toast('Broadcast started', 'ok'); t.value = ''; $('bc-n').textContent = '0 / 3500'; poll(); } catch (er) { toast(er.message, 'bad'); busy(b, false); }
+      };
+      poll();
+    },
+
+    async ctl() {
+      body.innerHTML = `<div class="card"><h3>🛠 Bot control</h3>
+        <div class="note" style="margin-bottom:10px">${admin ? 'Sync reloads products and durations from the website now (it also runs automatically every 2 minutes).' : 'New products and durations reach your bot automatically every 2 minutes. Restart if your bot ever stops answering.'}</div>
+        <div class="ctlg">${admin ? '<button class="ib g" data-c="sync">🔄 Sync now</button>' : ''}<button class="ib" data-c="restart">♻ Restart</button>${admin ? '<button class="ib r" data-c="stop">⏹ Stop</button><button class="ib g" data-c="start">▶ Start</button>' : ''}</div></div>`;
+      body.onclick = async e => {
+        const b = e.target.closest('[data-c]'); if (!b) return; busy(b, true);
+        try { await post(C + 'control', {action: b.dataset.c}); toast('Done', 'ok'); } catch (er) { toast(er.message, 'bad'); }
+        busy(b, false);
+      };
+    },
+  };
+  draw();
+};
+PAGES['a-bot'] = () => { adminOnly('bots'); return botPanel(true); };
+PAGES['h-bot'] = () => botPanel(false);
+
+/* ---------------- Reset Control ---------------- */
+PAGES['a-reset'] = async () => {
+  adminOnly('reset_control');
+  const prods = await api('/api/admin/products');
+  const rl = await api('/api/admin/reset/licdash').catch(() => ({ok: false, apis: [], links: {}}));
+  const pick = p => {
+    const l = rl.links[p.id] || {api_id: '', auto: ''};
+    return `<select class="sel" data-link="${p.id}" style="margin-bottom:10px"><option value="">${l.auto ? 'Auto: ' + esc(l.auto) : 'Not linked to Reset API'}</option>${rl.apis.map(a => `<option value="${esc(a.id)}"${a.id === l.api_id ? ' selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`;
+  };
+  $('view').innerHTML = `<button class="back" data-go="a-home">‹ Control Center</button>${title('♻️', 'Reset Control')}
+    ${rl.ok ? '' : '<div class="note" style="text-align:center;color:#fca5a5;margin-bottom:8px">License Dashboard reset list could not be loaded - check its token and base URL.</div>'}
+    <div class="note" style="text-align:center;margin-bottom:12px">Turn ON the products whose users may reset their keys. They appear on the users' Reset Keys page.</div>
+    <div class="card" id="r-l">${prods.length ? prods.map(p => `<div class="sw"><b>${esc(p.name)}</b><button class="tog${p.reset_enabled ? ' on' : ''}" data-id="${p.id}"></button></div>${rl.ok ? pick(p) : ''}`).join('') : empty('No products')}</div>`;
+  $('r-l').onchange = async e => {
+    const s = e.target.closest('[data-link]'); if (!s) return;
+    try { await post('/api/admin/products/' + s.dataset.link + '/reset-api', {api_id: s.value}); toast('Saved', 'ok'); }
+    catch (err) { toast(err.message, 'bad'); }
+  };
+  $('r-l').onclick = async e => {
+    const t = e.target.closest('.tog'); if (!t) return;
+    const on = !t.classList.contains('on');
+    try { await post('/api/admin/products/' + t.dataset.id + '/reset-enabled', {enabled: on}); t.classList.toggle('on', on); }
+    catch (err) { toast(err.message, 'bad'); }
+  };
+};
+
+/* ---------------- Bot Hosting (user) ---------------- */
+const leftTxt = sec => {
+  if (sec <= 0) return 'ended';
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  return d ? d + 'd ' + h + 'h left' : (h ? h + 'h ' + m + 'm left' : m + 'm left');
+};
+const hostTag = b => b.token_problem ? '<span class="tag r">CHANGE TOKEN</span>' : b.status === 'suspended' ? '<span class="tag r">SUSPENDED</span>'
+  : b.status === 'expired' ? '<span class="tag r">PLAN ENDED</span>'
+  : b.running ? '<span class="tag g">RUNNING</span>' : '<span class="tag p">STARTING…</span>';
+const planOpts = plans => plans.map(p => `<option value="${p.id}">${esc(p.label)} — ${usd(p.price)}</option>`).join('');
+
+PAGES.host = async () => {
+  const d = await api('/api/hosting');
+  const bots = d.bots, plans = d.plans, off = !d.config.enabled;
+  const botCard = b => `<div class="card" data-b="${b.id}">
+      <div class="row" style="align-items:flex-start"><div style="min-width:0"><b style="font-size:15px">${esc(b.shop_name)}</b><div class="note">@${esc(b.bot_username || '-')} · admin ID ${b.admin_tg_id}</div></div>
+      <div style="flex:none;text-align:right">${hostTag(b)}<div class="note" style="margin-top:4px">${leftTxt(b.seconds_left)}</div></div></div>
+      <div class="note" style="margin-top:6px">Valid till ${fd(b.expires_at)}</div>
+      ${b.last_error ? `<div class="note" style="color:#fca5a5;margin-top:6px">⚠ ${esc(b.last_error)}</div>` : ''}
+      <div class="row" style="margin-top:10px;flex-wrap:wrap">
+        <button class="btn sm" data-a="manage" style="flex:1 1 100%;margin:0 0 6px">🛠 MANAGE MY SHOP</button>
+        <button class="ib g" data-a="renew">⏳ Renew</button><button class="ib" data-a="restart">🔄 Restart</button>
+        <button class="ib" data-a="token">🔑 Token</button><button class="ib" data-a="log">📄 Logs</button><button class="ib r" data-a="delbot">🗑 Delete</button></div></div>`;
+  $('view').innerHTML = `${title('🤖', 'Bot Hosting')}
+    <div class="note" style="text-align:center;margin-bottom:12px">Get your own shop bot, running on our server. Send your bot token, admin ID and shop name — your bot starts instantly. Products and durations are added automatically; open your bot and send /admin to set your prices. The hosting fee and the keys your bot sells are paid from your wallet balance.</div>
+    ${off ? '<div class="card" style="border-color:#6b2020"><b>Bot hosting is switched off right now.</b><div class="note">Please check again later.</div></div>' : ''}
+    <div id="h-list">${bots.map(botCard).join('')}</div>
+    ${off ? '' : (plans.length ? `<div class="card"><h3>➕ Host a new bot</h3>
+      <span class="lbl">Bot token (from @BotFather)</span><input class="tx" id="h-tok" autocomplete="off" spellcheck="false" placeholder="123456789:AAxxxxxxxxxxxxxxxx">
+      <span class="lbl">Bot admin Telegram ID</span><input class="tx" id="h-adm" type="number" min="1" inputmode="numeric" placeholder="Numeric Telegram ID of the bot admin">
+      <span class="lbl">Shop name</span><input class="tx" id="h-shop" maxlength="40" placeholder="My Store">
+      <span class="lbl">Plan</span><select class="sel" id="h-plan">${planOpts(plans)}</select>
+      <button class="btn" id="h-go">🚀 PAY &amp; START BOT</button></div>` : '<div class="card">' + empty('No plans yet', 'The admin has not added any hosting plan yet.') + '</div>')}
+    ${d.orders.length ? `<div class="sec">HOSTING PAYMENTS</div><div class="card">${d.orders.map(o => `<div class="sw"><div style="min-width:0"><b style="font-size:13px">${o.kind === 'renew' ? 'Renewed' : 'New bot'} · ${esc(o.plan_label || '')}</b><div class="note">${esc(o.shop_name || '')} · ${fd(o.created_at)}</div></div><b>${usd(o.amount)}</b></div>`).join('')}</div>` : ''}`;
+
+  const go1 = $('h-go');
+  if (go1) go1.onclick = async () => {
+    const token = $('h-tok').value.trim(), adm = parseInt($('h-adm').value, 10), shop = $('h-shop').value.trim(), pid = +$('h-plan').value;
+    if (!token) return toast('Enter the bot token', 'bad');
+    if (!(adm > 0)) return toast('Enter the admin Telegram ID', 'bad');
+    if (shop.length < 2) return toast('Enter your shop name', 'bad');
+    const pl = plans.find(x => x.id === pid);
+    if (!confirm('Pay ' + usd(pl.price) + ' for ' + pl.label + '?')) return;
+    busy(go1, true, 'STARTING');
+    try { await post('/api/hosting/bots', {token, admin_id: adm, shop_name: shop, plan_id: pid}); toast('Your bot is live!', 'ok'); await refreshMe(); go('host'); return; }
+    catch (e) { toast(e.message, 'bad'); }
+    busy(go1, false);
+  };
+  $('h-list').onclick = async e => {
+    const btn = e.target.closest('[data-a]'); if (!btn) return;
+    const id = +btn.closest('[data-b]').dataset.b, b = bots.find(x => x.id === id), a = btn.dataset.a;
+    if (a === 'manage') { cache.hbot = {id, tab: 'dash'}; go('h-bot'); return; }
+    if (a === 'restart') {
+      busy(btn, true, '');
+      try { await post(`/api/hosting/bots/${id}/restart`); toast('Bot restarted', 'ok'); go('host'); return; } catch (er) { toast(er.message, 'bad'); }
+      busy(btn, false);
+    } else if (a === 'renew') {
+      if (!plans.length) return toast('No plans available', 'bad');
+      modal(`<h3 style="margin:0 0 10px">⏳ Renew ${esc(b.shop_name)}</h3><div class="note">Days are added on top of what is left.</div>
+        <span class="lbl">Plan</span><select class="sel" id="m-plan">${planOpts(plans)}</select>
+        <button class="btn" id="m-go">PAY &amp; RENEW</button><button class="btn ghost" id="m-x">Cancel</button>`);
+      $('m-x').onclick = closeModal;
+      $('m-go').onclick = async () => {
+        const pl = plans.find(x => x.id === +$('m-plan').value); busy($('m-go'), true, 'PAYING');
+        try { await post(`/api/hosting/bots/${id}/renew`, {plan_id: pl.id}); closeModal(); toast('Renewed', 'ok'); await refreshMe(); go('host'); }
+        catch (er) { toast(er.message, 'bad'); busy($('m-go'), false); }
+      };
+    } else if (a === 'token') {
+      modal(`<h3 style="margin:0 0 10px">🔑 Change bot token</h3><div class="note">Moves this hosting to another bot. No extra payment.</div>
+        <span class="lbl">New bot token</span><input class="tx" id="m-tok" autocomplete="off" spellcheck="false">
+        <button class="btn" id="m-go">SAVE</button><button class="btn ghost" id="m-x">Cancel</button>`);
+      $('m-x').onclick = closeModal;
+      $('m-go').onclick = async () => {
+        busy($('m-go'), true, 'CHECKING');
+        try { await post(`/api/hosting/bots/${id}/token`, {token: $('m-tok').value.trim()}); closeModal(); toast('Token updated', 'ok'); go('host'); }
+        catch (er) { toast(er.message, 'bad'); busy($('m-go'), false); }
+      };
+    } else if (a === 'delbot') {
+      modal(`<h3 style="margin:0 0 10px">🗑 Delete ${esc(b.shop_name)}?</h3>
+        <div class="note" style="color:#fca5a5">Your bot will be stopped and its whole database (users, orders, settings, backups) will be erased. This cannot be undone and the days left on your plan are <b>not refunded</b>.</div>
+        <span class="lbl">Type <b>DELETE</b> to confirm</span><input class="tx" id="m-dc" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <button class="btn red" id="m-go">DELETE MY BOT</button><button class="btn ghost" id="m-x">Cancel</button>`);
+      $('m-x').onclick = closeModal;
+      $('m-go').onclick = async () => {
+        if ($('m-dc').value.trim().toUpperCase() !== 'DELETE') return toast('Type DELETE to confirm', 'bad');
+        busy($('m-go'), true, 'DELETING');
+        try { await del(`/api/hosting/bots/${id}?confirm=yes`); closeModal(); toast('Bot deleted', 'ok'); go('host'); }
+        catch (er) { toast(er.message, 'bad'); busy($('m-go'), false); }
+      };
+    } else if (a === 'log') {
+      try { const r = await api(`/api/hosting/bots/${id}/log`);
+        modal(`<h3 style="margin:0 0 10px">📄 Bot log</h3><pre style="white-space:pre-wrap;word-break:break-word;font-size:11px;max-height:55vh;overflow:auto;background:#150c06;border-radius:10px;padding:10px;margin:0">${esc(r.log || 'No log yet.')}</pre><button class="btn ghost" id="m-x">Close</button>`);
+        $('m-x').onclick = closeModal; } catch (er) { toast(er.message, 'bad'); }
+    }
+  };
+};
+

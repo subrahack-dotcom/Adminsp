@@ -1,0 +1,59 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useState, type ReactNode } from "react";
+import { useAdmin } from "@/components/admin/core";
+import { em } from "./emoji";
+
+export type Plan = { id: string; label: string; days: number; price_cents: string };
+export type HostedBot = { id: string; name: string; bot_username: string; admin_telegram_id: string; running: boolean; expires_at: string; created_at: string; last_error: string; token_problem: boolean };
+export type HostingPayment = { id: string; bot_name: string; plan_label: string; days: number; price_cents: string; kind: "new" | "renew"; created_at: string };
+export type Hosting = { enabled: boolean; maxBots: number; plans: Plan[]; bots: HostedBot[]; payments: HostingPayment[] };
+
+/** Rupees the way the bot's owner sees them: ₹1,234.5 */
+export const rupee = (value: number | string | null | undefined) =>
+  "₹" + (Math.round(Number(value ?? 0) * 100) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+/** A saved price as it sits in an input: no trailing zeros, empty when not set. */
+export const priceText = (value: number | null | undefined) => (value ? String(+Number(value).toFixed(4)) : "");
+
+/** "24d 8h left", "5h 12m left", "40m left", or "ended". */
+export function leftText(seconds: number) {
+  if (seconds <= 0) return "ended";
+  const d = Math.floor(seconds / 86400), h = Math.floor((seconds % 86400) / 3600), m = Math.floor((seconds % 3600) / 60);
+  return d ? `${d}d ${h}h left` : h ? `${h}h ${m}m left` : `${m}m left`;
+}
+export const secondsLeft = (expiresAt: string, now = Date.now()) => Math.floor((new Date(expiresAt).getTime() - now) / 1000);
+/** The badge on a bot card: a token problem first, then an ended plan, then whether the bot has reported in. */
+export function botTag(bot: Pick<HostedBot, "running" | "expires_at" | "token_problem">, now = Date.now()): { text: string; kind: "g" | "r" | "p" } {
+  if (bot.token_problem) return { text: "CHANGE TOKEN", kind: "r" };
+  if (secondsLeft(bot.expires_at, now) <= 0) return { text: "PLAN ENDED", kind: "r" };
+  return bot.running ? { text: "RUNNING", kind: "g" } : { text: "STARTING…", kind: "p" };
+}
+
+export function EmptyBox({ title, children }: { title: string; children?: ReactNode }) {
+  return <div className="empty"><div style={{ fontSize: 34 }}>{em("📭")}</div><b>{title}</b>{children}</div>;
+}
+export const Loading = () => <div className="empty">Loading…</div>;
+export const LoadError = ({ error }: { error: unknown }) => <div className="note" style={{ color: "#fca5a5" }}>{error instanceof Error ? error.message : "Could not load"}</div>;
+/** A button's content: its label, or the busy text with a spinner. */
+export function Busy({ on, text = "", children }: { on: boolean; text?: string; children: ReactNode }) {
+  return on ? <>{text} <span className="spin" /></> : <>{children}</>;
+}
+
+/** Runs a change, reloads what is on screen, and reports the real outcome. `busy` names the button being worked on. */
+export function useShopAction() {
+  const { toast } = useAdmin();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState<string | null>(null);
+  const act = useCallback(async (key: string, job: () => Promise<unknown>, done?: string) => {
+    setBusy(key);
+    try {
+      await job();
+      await queryClient.invalidateQueries({ queryKey: ["portal"] });
+      if (done) toast(done, "ok");
+      return true;
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Something went wrong", "bad");
+      return false;
+    } finally { setBusy(null); }
+  }, [queryClient, toast]);
+  return { act, busy };
+}

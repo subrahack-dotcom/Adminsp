@@ -1,0 +1,49 @@
+import dns from 'node:dns';
+// Railway's network often has no working IPv6 route; trying IPv4 first stops "Telegram could not be reached" hiccups.
+dns.setDefaultResultOrder('ipv4first');
+import { loadConfig } from './config.js';
+import { createPool, describeDbError } from './db/pool.js';
+import { createApp } from './app.js';
+import { migrate } from './db/migrate.js';
+
+let pool;
+try {
+  const config = loadConfig();
+  pool = createPool(config);
+  await pool.query('SELECT 1');
+  // Applying pending migrations here keeps deploys working even when the pre-deploy step is not configured.
+  await migrate(pool);
+  const app = createApp({ pool, config });
+  const server = app.listen(config.port, '0.0.0.0', () => console.log(`Admin Shops API listening on port ${config.port}`));
+  server.requestTimeout = 30000;
+  server.headersTimeout = 35000;
+  // Bounded cleanup; no application data is held in memory.
+  const cleanup = setInterval(() => {
+    pool.query('DELETE FROM rate_limit_buckets WHERE bucket_key IN (SELECT bucket_key FROM rate_limit_buckets WHERE expires_at<now() LIMIT 5000)').catch(error => console.error(`Rate limit cleanup failed (${describeDbError(error)})`));
+    pool.query('DELETE FROM admin_sessions WHERE token_hash IN (SELECT token_hash FROM admin_sessions WHERE expires_at<now() LIMIT 5000)').catch(error => console.error(`Session cleanup failed (${describeDbError(error)})`));
+  }, 15*60*1000);
+  cleanup.unref();
+  // Hosted bots: bring them online now, then keep checking for new, restarted and expired bots.
+  const bots = app.locals.botRuntime;
+  // A sweep that hangs (a stuck network call) must not stop every later sweep, or bots stay offline until a restart.
+  let sweeping = 0;
+  const sweepBots = async () => {
+    if (sweeping && Date.now() - sweeping < 120000) return;
+    const mine = sweeping = Date.now();
+    try { await bots.sweep(); } catch (error) { console.error(`Bot check failed (${describeDbError(error)})`); } finally { if (sweeping === mine) sweeping = 0; }
+  };
+  if (!bots.enabled) console.error('Hosted bots cannot start: set PUBLIC_URL to this server\'s https address');
+  void sweepBots();
+  const botTimer = setInterval(sweepBots, 20000);
+  botTimer.unref();
+  let stopping = false;
+  const shutdown = () => {
+    if (stopping) return; stopping = true; clearInterval(cleanup); clearInterval(botTimer);
+    const timeout = setTimeout(() => process.exit(1), 10000); timeout.unref();
+    server.close(async () => { await pool.end(); clearTimeout(timeout); process.exit(0); });
+  };
+  process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
+} catch (error) {
+  console.error(error.message.startsWith('Invalid server variables') || error.message.startsWith('ALLOWED_ORIGINS') || error.message.startsWith('Applied migration changed') ? error.message : `Server startup failed; check PostgreSQL connectivity (${describeDbError(error)})`);
+  await pool?.end(); process.exitCode = 1;
+}

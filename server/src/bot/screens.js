@@ -1,0 +1,581 @@
+// The hosted Telegram shop bot: one code for every bot, personalised by its own row in hosted_bots.
+// Screens, texts and button layout follow the owner's demo bot (docs/handoff/demo-bot/bot.ts).
+import { logEvent } from '../routes/bot-shop.js';
+import { botCatalog, customerPricePaise, findPlan as planOf } from './catalog.js';
+import { upstreamCall, upstreamConfig } from '../upstream.js';
+import { directConfig } from './direct.js';
+import { bestCoupon, buyAfterPayment, couponPricePaise, fulfilPurchase, newBuyNonce, reconcilePurchase, reservePurchase } from './purchases.js';
+import { checkDeposit, openDeposit, parseAmountPaise, paymentBlock } from './deposits.js';
+import { qrPng } from './qr.js';
+import { istDate, parseOdds, pickPrize, referralPct, resellerFeePaise, buyReseller, spinOnce, spinOpen } from './rewards.js';
+import { DIVIDER, escapeHtml, header, istDay, istMonth, maskName, rupees, smallCaps } from './format.js';
+import { ADMIN_ACTIONS, adminAction, adminText, adminWait } from './admin.js';
+import { latestOpenTicket, openTicket, ticketMessage } from './tickets.js';
+import { BACK_MENU, blue, green, isAdmin, red, send, show } from './ui.js';
+
+
+// A saved emoji is either a Telegram custom emoji ID (digits) or "unicode:<emoji>".
+const emojiText = stored => (String(stored ?? '').startsWith('unicode:') ? `${String(stored).slice(8)} ` : '');
+const emojiIcon = stored => (/^\d+$/.test(String(stored ?? '')) ? { icon_custom_emoji_id: String(stored) } : {});
+
+export { botCatalog, customerPricePaise };
+
+/* ───────────── screens ───────────── */
+
+async function mainMenu(ctx, fresh = false) {
+  const text = [
+    `🏧 — <b>${escapeHtml(ctx.shopName.toUpperCase())}</b> — 🏧`, '',
+    `👋 Hello, ${escapeHtml(ctx.user.name || 'there')}!`, '',
+    '🔑 Premium digital keys, instant delivery.', '',
+    '— 🛍️ Wide product catalog', '— ⚡ Instant key delivery', '— 💳 100% secure payments', '— 🎁 Referrals & spin-to-win', '— 🛡️ 24/7 admin support', '',
+    'Tap any button below to begin.',
+  ].join('\n');
+  const keyboard = [
+    [green('Shop Now', 'shop')],
+    [green('My Profile', 'profile'), green('Add Balance', 'addbal')],
+    [blue('All Orders', 'orders'), blue('Referral', 'ref')],
+    [green('Lucky Spin', 'spin'), green('How To Buy', 'howto')],
+    [red('Top Buyers', 'top')],
+    [green('Services', 'svcs')],
+    [green('Unlock Reseller', 'reseller'), blue('Support', 'support')],
+    ...(isAdmin(ctx) ? [[blue('Admin Panel', 'adm')]] : []),   // only the bot's own admin sees this
+  ];
+  return fresh ? send(ctx, text, keyboard) : show(ctx, text, keyboard);
+}
+
+// A part of the demo bot that is not switched on yet. It never pretends to work.
+const soon = (ctx, emoji, title, back = 'menu') => show(ctx, [header(emoji, title), '', '🛠️ This part of the shop is being set up.', 'Please check back shortly.'].join('\n'), [[red('Back', back)]]);
+
+const shopHeader = ctx => `🏧 <b>${escapeHtml(ctx.shopName.toUpperCase())}</b>\n${DIVIDER}\n<i>Pick a product:</i>\n`;
+
+async function categoryGroups(ctx, products) {
+  const cats = (await ctx.pool.query('SELECT id,name,emoji_id FROM bot_categories WHERE bot_id=$1 ORDER BY created_at,id', [ctx.bot.id])).rows;
+  const links = (await ctx.pool.query('SELECT cp.category_id,cp.product_id FROM bot_category_products cp JOIN bot_categories c ON c.id=cp.category_id WHERE c.bot_id=$1', [ctx.bot.id])).rows;
+  const placed = new Set(links.map(l => l.product_id));
+  const groups = cats.map(c => ({ ...c, products: products.filter(p => links.some(l => l.category_id === c.id && l.product_id === p.id)) })).filter(g => g.products.length);
+  const rest = products.filter(p => !placed.has(p.id));
+  if (rest.length) groups.push({ id: 'other', name: ctx.bot.other_name, emoji_id: ctx.bot.other_emoji, products: rest });
+  return groups;
+}
+
+async function shopScreen(ctx, categoryId = '') {
+  const products = await botCatalog(ctx.pool, ctx.bot, ctx.user);
+  let list = products; let title = ''; let back = 'menu';
+  if (ctx.bot.category_mode) {
+    const groups = await categoryGroups(ctx, products);
+    const group = groups.find(g => g.id === categoryId);
+    if (!group) {
+      const keyboard = groups.map(g => [blue(`${emojiText(g.emoji_id)}${smallCaps(g.name)}`, `cat:${g.id}`, emojiIcon(g.emoji_id))]);
+      keyboard.push(BACK_MENU);
+      return show(ctx, `${shopHeader(ctx)}\n📁 <b>Choose a category</b>${groups.length ? '' : '\n\n<i>No products here yet.</i>'}`, keyboard);
+    }
+    list = group.products; title = `\n📁 <b>${escapeHtml(smallCaps(group.name))}</b>`; back = 'shop';
+  }
+  const keyboard = [];
+  // A product under maintenance gets its own red row; pressing it only shows a popup and never opens the product.
+  const open = list.filter(p => !p.maintenance);
+  for (let i = 0; i < open.length; i += 2) keyboard.push(open.slice(i, i + 2).map(p => blue(`${emojiText(p.emoji)}${p.name.toUpperCase()}`, `prod:${p.id}`, emojiIcon(p.emoji))));
+  for (const p of list.filter(p => p.maintenance)) keyboard.push([red(`🛠️ ${p.name.toUpperCase()} • maintenance`, `pm:${p.id}`)]);
+  keyboard.push([red('Back', back)]);
+  return show(ctx, `${shopHeader(ctx)}${title}${list.length ? '' : '\n\n<i>No products here yet.</i>'}`, keyboard);
+}
+
+async function productScreen(ctx, productId) {
+  const product = (await botCatalog(ctx.pool, ctx.bot, ctx.user)).find(p => p.id === productId);
+  if (!product) return shopScreen(ctx);
+  if (product.maintenance) return shopScreen(ctx);
+  const lines = [`🔑 <b>${escapeHtml(product.name.toUpperCase())}</b>`, DIVIDER, '', '📊 <b>STOCK & PRICING:</b>', DIVIDER, ''];
+  const keyboard = [];
+  for (const plan of product.plans) {
+    const price = rupees(plan.paise);
+    lines.push(`${product.available ? '✅' : '❌'} <b>${escapeHtml(plan.label)}</b>`, `— 📦 Stock: ${product.available ? 'In Stock' : product.maintenance ? '🛠 Under Maintenance' : 'Out of Stock'}`, `— 💰 Price: ${price}`, '');
+    if (product.available) keyboard.push([green(`${plan.label} — ${price}`, `plan:${plan.id}`)]);
+  }
+  lines.push('🎯 <b>SELECT YOUR PLAN:</b>', DIVIDER);
+  keyboard.push([red('Back', 'shop')]);
+  return show(ctx, lines.join('\n'), keyboard);
+}
+
+const orderStats = async ctx => (await ctx.pool.query(`SELECT (SELECT count(*) FROM bot_orders WHERE bot_id=$1 AND tg_user_id=$2) AS orders,
+  (SELECT COALESCE(sum(price_paise),0) FROM bot_orders WHERE bot_id=$1 AND tg_user_id=$2) AS spent,
+  (SELECT count(*) FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 AND status='paid') AS deposits,
+  (SELECT COALESCE(sum(amount_paise),0) FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 AND status='paid') AS deposited`, [ctx.bot.id, ctx.user.tg_user_id])).rows[0];
+const recentOrders = async ctx => (await ctx.pool.query('SELECT item,price_paise,created_at FROM bot_orders WHERE bot_id=$1 AND tg_user_id=$2 ORDER BY created_at DESC,id LIMIT 10', [ctx.bot.id, ctx.user.tg_user_id])).rows;
+
+async function profileScreen(ctx) {
+  const s = await orderStats(ctx); const u = ctx.user;
+  const text = [header('👤', 'MY PROFILE'), `— 🆔 ID: <code>${u.tg_user_id}</code>`, `— 📛 Name: ${escapeHtml(u.name)}`, `— 💼 Balance: ${rupees(u.wallet_paise)}`,
+    `— 📦 Orders: ${Number(s.orders)}`, `— 💎 Lifetime spent: ${rupees(s.spent)}`, `— 📥 Total deposited: ${rupees(s.deposited)}`, `— 🎁 Ref Balance: ${rupees(u.ref_balance_paise)}`, `— 📅 Joined: ${istDay(u.created_at)} IST`, '', u.is_reseller ? '💎 Reseller account' : '👤 Standard account'].join('\n');
+  return show(ctx, text, [[green('Add Balance', 'addbal'), green('My Keys', 'keys')], BACK_MENU]);
+}
+
+async function keysScreen(ctx) {
+  const keys = (await ctx.pool.query("SELECT item,key_text,guild_id,created_at FROM bot_purchases WHERE bot_id=$1 AND tg_user_id=$2 AND status='completed' ORDER BY created_at DESC,id LIMIT 10", [ctx.bot.id, ctx.user.tg_user_id])).rows;
+  const lines = [header('🔑', 'MY KEYS'), ''];
+  if (!keys.length) lines.push('No keys yet. Buy your first product from the shop.');
+  for (const k of keys) lines.push(`— 📦 ${escapeHtml(k.item.toUpperCase())} · ${istDay(k.created_at)}`, k.guild_id ? `🛡 Guild <code>${escapeHtml(k.guild_id)}</code> — launch done` : `<code>${escapeHtml(k.key_text)}</code>`, '');
+  return show(ctx, lines.join('\n').trimEnd(), [[blue('Glory Status', 'gst')], [red('Back', 'profile')]]);
+}
+
+/* Guild Glory status: the real shop moves a launch through pending, running, done or failed. */
+const LAUNCH_STATES = { pending: '⏳ In queue', queued: '⏳ In queue', running: '🚀 Running', done: '✅ Done', failed: '❌ Failed' };
+const launchLabel = state => LAUNCH_STATES[state] ?? '⏳ Processing';
+// The customer's last Glory launches, each asked again from the real shop before it is shown.
+async function launchesScreen(ctx) {
+  const mine = "bot_id=$1 AND tg_user_id=$2 AND guild_id<>''";
+  const open = (await ctx.pool.query(`SELECT * FROM bot_purchases WHERE ${mine} AND status='pending' ORDER BY created_at DESC,id LIMIT 5`, [ctx.bot.id, ctx.user.tg_user_id])).rows;
+  for (const p of open) await reconcilePurchase(ctx.pool, ctx.fetcher, ctx.bot, p).catch(error => console.error(`bot_launch_check_failed ${p.id} ${error.message}`));
+  const rows = (await ctx.pool.query(`SELECT p.item,p.guild_id,p.status,p.created_at,p.launch,o.upstream_state,o.delivery FROM bot_purchases p LEFT JOIN purchase_orders o ON o.id=p.seller_order_id
+    WHERE ${mine.replace(/(bot_id|tg_user_id|guild_id)/g, 'p.$1')} ORDER BY p.created_at DESC,p.id LIMIT 5`, [ctx.bot.id, ctx.user.tg_user_id])).rows;
+  const lines = [header('🛡', 'GLORY STATUS'), ''];
+  if (!rows.length) lines.push('No Glory launches yet.', '');
+  for (const r of rows) {
+    // A launch ordered straight from the real shop keeps its own state on the purchase.
+    const own = r.launch ?? r.delivery?.launch; const upstreamState = r.launch?.state ?? r.upstream_state;
+    const detail = typeof own?.detail === 'string' ? own.detail : '';
+    const state = r.status === 'completed' ? LAUNCH_STATES.done : r.status === 'refunded' ? '↩️ Failed — money returned to your wallet'
+      : upstreamState === 'failed' ? '❌ Failed — the shop is checking your payment' : launchLabel(upstreamState);
+    lines.push(`— 📦 ${escapeHtml(r.item.toUpperCase())} · ${istDay(r.created_at)}`, `🛡 Guild <code>${escapeHtml(r.guild_id)}</code>`, `📊 Status: <b>${state}</b>`, ...(detail ? [`ⓘ ${escapeHtml(detail)}`] : []), '');
+  }
+  lines.push(`🕒 Checked: ${new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata' })} IST`);
+  return show(ctx, lines.join('\n'), [[blue('Check Status', 'gst')], BACK_MENU]);
+}
+/** What the customer is told when a waiting launch moves to a new step (null when the step needs no message). */
+export function launchStepMessage(purchase, step) {
+  if (step !== 'running' && step !== 'failed') return null;
+  const body = step === 'running' ? 'Your launch has started. You will get a message here when it is done.'
+    : 'Your launch failed in the shop. The shop is checking your payment; you will get a message here.';
+  return { text: [step === 'running' ? header('🚀', 'GLORY LAUNCH RUNNING') : header('❌', 'GLORY LAUNCH FAILED'), '', `📦 ${escapeHtml(purchase.item.toUpperCase())}`, `🛡 Guild ID: <code>${escapeHtml(purchase.guild_id)}</code>`, '', body].join('\n'),
+    keyboard: [[blue('Check Status', 'gst')], BACK_MENU] };
+}
+
+async function historyScreen(ctx) {
+  const s = await orderStats(ctx); const orders = await recentOrders(ctx);
+  const deposits = (await ctx.pool.query('SELECT amount_paise,status,created_at FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 ORDER BY created_at DESC,id LIMIT 10', [ctx.bot.id, ctx.user.tg_user_id])).rows;
+  const rows = [...orders.map(o => ({ at: o.created_at, line: `— 🛒 ${istDay(o.created_at)} · ${escapeHtml(o.item.toUpperCase())} · −${rupees(o.price_paise)}` })),
+    ...deposits.map(d => ({ at: d.created_at, line: `— 📥 ${istDay(d.created_at)} · Deposit ${rupees(d.amount_paise)} · ${d.status === 'paid' ? 'approved' : d.status}` }))]
+    .sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 10);
+  const text = [header('📜', 'ALL HISTORY'), '', `— 💎 Total spent: ${rupees(s.spent)} (${Number(s.orders)} orders)`,
+    `— 📥 Total deposited: ${rupees(s.deposited)} (${Number(s.deposits)} deposits)`, '',
+    rows.length ? rows.map(r => r.line).join('\n') : 'No orders or deposits yet.'].join('\n');
+  return show(ctx, text, [BACK_MENU]);
+}
+
+async function topBuyersScreen(ctx) {
+  const month = istMonth();
+  const rows = (await ctx.pool.query(`SELECT o.tg_user_id,COALESCE(max(u.name),'') AS name,sum(o.price_paise) AS spent FROM bot_orders o
+    LEFT JOIN bot_users u ON u.bot_id=o.bot_id AND u.tg_user_id=o.tg_user_id WHERE o.bot_id=$1 AND o.created_at>=$2 GROUP BY o.tg_user_id ORDER BY sum(o.price_paise) DESC,o.tg_user_id LIMIT 500`, [ctx.bot.id, month.start])).rows;
+  const medals = ['🥇', '🥈', '🥉'];
+  const top = rows.slice(0, 10).map((r, i) => `${medals[i] ?? `${i + 1}.`} ${escapeHtml(maskName(r.name || 'User'))} — ${rupees(r.spent)}`);
+  const mine = rows.findIndex(r => String(r.tg_user_id) === String(ctx.user.tg_user_id));
+  const prize = Math.round(Number(ctx.settings.top_buyer_prize || 0) * 100);   // set by the bot's owner; no line when there is no prize
+  const text = [header('🏆', 'MONTHLY TOP BUYERS'), `📅 <b>${month.label} (IST)</b>`, ...(prize > 0 ? [`🎁 #1 Buyer wins ${rupees(prize)} after month end`] : []), '🔄 Rankings reset on the 1st', '',
+    top.length ? top.join('\n') : 'No completed purchases this month yet.', DIVIDER, '👤 <b>Your Ranking</b>',
+    `${escapeHtml(ctx.user.name)} | 💎 ${ctx.user.is_reseller ? 'Reseller' : 'User'}`,
+    mine >= 0 ? `#${mine + 1} — ${rupees(rows[mine].spent)}` : 'Unranked — make your first purchase!'].join('\n');
+  return show(ctx, text, [[blue('Refresh', 'top')], BACK_MENU]);
+}
+
+/* ───────────── referral, lucky spin, video guide, unlock reseller ───────────── */
+
+async function referralScreen(ctx) {
+  const s = (await ctx.pool.query(`SELECT (SELECT count(*) FROM bot_users WHERE bot_id=$1 AND referred_by=$2) AS referrals,
+    (SELECT COALESCE(sum(amount_paise),0) FROM bot_referral_earnings WHERE bot_id=$1 AND referrer_id=$2) AS earned`, [ctx.bot.id, ctx.user.tg_user_id])).rows[0];
+  const link = `https://t.me/${ctx.bot.bot_username}?start=ref_${ctx.user.tg_user_id}`;
+  const text = [header('🎁', 'REFERRAL PROGRAM'), `💰 Earn ${referralPct(ctx.settings)}% commission on every purchase made by your referrals.`, '',
+    '📊 <b>Your Stats</b>', `👥 Referrals: ${Number(s.referrals)}`, `💵 Earned: ${rupees(s.earned)}`, `💼 Ref balance: ${rupees(ctx.user.ref_balance_paise)}`, '',
+    '🔗 <b>Your link</b>', `<code>${link}</code> (tap to copy)`, '', '📤 Share & earn!'].join('\n');
+  const share = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`Get digital keys instantly at ${ctx.shopName}`)}`;
+  return show(ctx, text, [[{ text: 'Share Now ↗', url: share, style: 'success' }], BACK_MENU]);
+}
+
+const SPIN_CLOSED = [header('🎰', 'LUCKY SPIN'), '', '🔒 Lucky Spin is closed in this shop right now.', 'Please check back later.'].join('\n');
+async function spinScreen(ctx) {
+  if (!spinOpen(ctx.settings)) return show(ctx, SPIN_CLOSED, [BACK_MENU]);
+  const text = [header('🎰', 'LUCKY SPIN'), '🎡 Spin the wheel for rewards!', '🎁 <b>Possible prizes:</b>', '— 💰 Free balance', '— 🎟️ Discount coupon', '— 😅 Better luck tomorrow', '',
+    '— ⏰ 1 FREE spin per day', `— 💼 Your balance: ${rupees(ctx.user.wallet_paise)}`, '', "🍀 Try your luck — it's free!"].join('\n');
+  return show(ctx, text, [[green('Spin Now', 'spinnow')], BACK_MENU]);
+}
+async function doSpin(ctx) {
+  if (!spinOpen(ctx.settings)) return show(ctx, SPIN_CLOSED, [BACK_MENU]);
+  const result = body => show(ctx, [header('🎰', 'LUCKY SPIN'), '', body, '', '🌅 Come back tomorrow for another free spin!'].join('\n'), [BACK_MENU]);
+  const taken = '⏳ <b>You already used today\'s free spin.</b>';
+  const day = istDate();
+  if ((await ctx.pool.query('SELECT 1 FROM bot_spins WHERE bot_id=$1 AND tg_user_id=$2 AND spin_day=$3', [ctx.bot.id, ctx.user.tg_user_id, day])).rowCount) return result(taken);
+  if (ctx.spinDelay) { await show(ctx, '🎰 Spinning....', []); await new Promise(resolve => setTimeout(resolve, ctx.spinDelay)); }
+  const won = await spinOnce(ctx.pool, ctx.bot, ctx.user, pickPrize(parseOdds(ctx.settings), Math.random(), Math.random()), day);
+  if (won.used) return result(taken);
+  if (won.type === 'balance') return result(`🎉 <b>You won ${rupees(won.paise)}!</b>\n💼 It was added to your wallet.`);
+  if (won.type === 'coupon') return result(`🎟️ <b>You won a ${won.percent}% coupon: <code>${won.code}</code></b>\nIt is applied automatically to your next purchase.`);
+  return result('😢 <b>Better luck tomorrow!</b>');
+}
+
+// The guide is a video the bot's own admin sends to the bot in Telegram; customers see it under How To Buy.
+const GUIDE_INTRO = [header('📖', 'HOW TO USE — VIDEO GUIDE'), '', 'Follow the video guide to learn how to purchase and use products.'].join('\n');
+const setSettings = (ctx, values) => ctx.pool.query('UPDATE hosted_bots SET settings=settings||$2::jsonb WHERE id=$1', [ctx.bot.id, JSON.stringify(values)]);
+async function howToScreen(ctx) {
+  const admin = isAdmin(ctx); const video = ctx.settings.howto_video;
+  if (video) {
+    try {
+      await ctx.tg('sendVideo', { chat_id: ctx.chatId, video, caption: GUIDE_INTRO, parse_mode: 'HTML', reply_markup: { inline_keyboard: [...(admin ? [[red('Remove Video', 'hv:del')]] : []), BACK_MENU] } });
+      return;
+    } catch (error) { await logEvent(ctx.pool, ctx.bot.id, `How To Use video could not be sent: ${error.message}`.slice(0, 480)); }
+  }
+  const note = admin ? '\n\n👑 <b>Admin:</b> send a video to this chat to set it as the guide.' : '';
+  return show(ctx, `${GUIDE_INTRO}\n\n⏳ Video guide is not configured yet.${note}`, [BACK_MENU]);
+}
+async function offerGuideVideo(ctx, video) {
+  if (typeof video.file_id !== 'string' || video.file_id.length > 250) return mainMenu(ctx, true);
+  await setSettings(ctx, { howto_pending: video.file_id });
+  return send(ctx, [header('📖', 'HOW TO USE — VIDEO GUIDE'), '', 'Use this video as the guide your customers see under <b>How To Buy</b>?'].join('\n'), [[green('Set As Guide Video', 'hv:set')], [red('Cancel', 'hv:no')]]);
+}
+async function guideVideoAction(ctx, what) {
+  if (!isAdmin(ctx)) return mainMenu(ctx);
+  const done = line => show(ctx, [header('📖', 'HOW TO USE — VIDEO GUIDE'), '', line].join('\n'), [BACK_MENU]);
+  if (what === 'set' && ctx.settings.howto_pending) {
+    await setSettings(ctx, { howto_video: ctx.settings.howto_pending, howto_pending: '' });
+    await logEvent(ctx.pool, ctx.bot.id, 'How To Use video set by the bot admin');
+    return done('✅ Saved. Customers now see this video under <b>How To Buy</b>.');
+  }
+  if (what === 'del') {
+    await setSettings(ctx, { howto_video: '', howto_pending: '' });
+    await logEvent(ctx.pool, ctx.bot.id, 'How To Use video removed by the bot admin');
+    return send(ctx, [header('📖', 'HOW TO USE — VIDEO GUIDE'), '', '🗑️ Video removed. Send a new video here any time to set another one.'].join('\n'), [BACK_MENU]);
+  }
+  await setSettings(ctx, { howto_pending: '' });
+  return done('Cancelled. Nothing was changed.');
+}
+
+const RESELLER_TITLE = header('💰', 'BECOME A RESELLER TODAY!');
+const RESELLER_CLOSED = [RESELLER_TITLE, '', '🔒 The reseller program is not open in this shop right now.', 'Please check back later.'].join('\n');
+async function resellerScreen(ctx) {
+  const fee = resellerFeePaise(ctx.settings); const is = ctx.user.is_reseller;
+  if (!is && fee <= 0) return show(ctx, RESELLER_CLOSED, [BACK_MENU]);
+  const text = [RESELLER_TITLE, '', ...(fee > 0 ? [`💰 <b>Upgrade Price: ${rupees(fee)}</b>`, ''] : []), '🚀 <b>Instant Reseller Upgrade!</b>', ...(fee > 0 ? [`├ 💰 Pay just ${rupees(fee)} once`] : []),
+    '├ ⚡ Instant reseller activation', '├ 💎 Unlock exclusive seller pricing', '├ 🌐 Best For Your Website And Bots', '├ 💰 Bulk Keys Available', '└ 🚀 Low Prices All', '', DIVIDER,
+    '🚀 <b>No Manual Approval Required!</b>', '💰 Pay → ⚡ Instant Upgrade → 🚀 Start Selling', '', `🚀 <b>Bot username:</b> @${escapeHtml(ctx.bot.bot_username)}`, '',
+    `👛 Wallet: ${rupees(ctx.user.wallet_paise)}`, '', is ? '✅ You are a reseller. Reseller prices are active.' : 'The price is taken from your wallet one time only.'].join('\n');
+  return show(ctx, text, is ? [BACK_MENU] : [[green(`Unlock Reseller (${rupees(fee)})`, 'rslc')], [green('Add Balance', 'addbal')], BACK_MENU]);
+}
+// Money leaves the wallet here, so the customer confirms first.
+async function resellerConfirm(ctx) {
+  const fee = resellerFeePaise(ctx.settings);
+  if (ctx.user.is_reseller || fee <= 0) return resellerScreen(ctx);
+  const text = [header('💰', 'CONFIRM RESELLER UPGRADE'), '', `— 💵 Price: <b>${rupees(fee)}</b>`, `— 👛 Wallet: ${rupees(ctx.user.wallet_paise)}`, '', 'Pay from your wallet and unlock reseller prices?'].join('\n');
+  return show(ctx, text, [[green('Confirm', 'rslb')], [red('Back', 'reseller')]]);
+}
+async function resellerBuy(ctx) {
+  const done = await buyReseller(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
+  if (done.problem === 'short') {
+    const text = [header('❌', 'INSUFFICIENT BALANCE'), '', `— 💵 Need: ${rupees(done.fee)}`, `— 💰 Have: ${rupees(done.wallet)}`, '', 'Add balance to your wallet and try again.'].join('\n');
+    return show(ctx, text, [[green('Add Balance', 'addbal')], [red('Back', 'reseller')]]);
+  }
+  if (done.problem === 'closed') return show(ctx, RESELLER_CLOSED, [BACK_MENU]);
+  if (done.problem) { ctx.user.is_reseller = true; return resellerScreen(ctx); }
+  const text = [header('✅', 'RESELLER UNLOCKED'), '', `— 💵 Paid: <b>${rupees(done.fee)}</b>`, `— 💼 New balance: <b>${rupees(done.wallet)}</b>`, '', '💎 <b>You are now a reseller!</b> Reseller prices are active.'].join('\n');
+  return show(ctx, text, [[green('Shop Now', 'shop')], BACK_MENU]);
+}
+
+/* ───────────── add balance ───────────── */
+
+const CANCEL = [red('Cancel', 'addbal')];
+const PAY_PROBLEMS = {
+  maintenance: '🛠️ Payments are paused for a short while. Please try again soon.',
+  no_key: '⚠️ Payments are not set up in this shop yet. Please contact support.',
+  unsupported: '⚠️ Payments are not set up in this shop yet. Please contact support.',
+  bad_key: '⚠️ Payments are not set up in this shop yet. Please contact support.',
+  busy: '⏳ Too many payments for this amount are waiting right now. Try a slightly different amount, or wait a few minutes.',
+  too_many: '⏳ You already have payments waiting. Finish one, or wait a few minutes for them to expire.',
+};
+export const depositPaidText = (amountPaise, walletPaise) => [header('✅', 'PAYMENT RECEIVED'), '', `— 💵 Amount: <b>${rupees(amountPaise)}</b>`, `— 💼 New balance: <b>${rupees(walletPaise)}</b>`, '', 'Your wallet is ready. Happy shopping!'].join('\n');
+
+async function addBalanceScreen(ctx) {
+  const block = paymentBlock(ctx.settings);
+  if (block) return show(ctx, [header('💳', 'ADD BALANCE'), '', PAY_PROBLEMS[block]].join('\n'), [BACK_MENU]);
+  const text = [header('💳', 'ADD BALANCE'), '', '🇮🇳 UPI India Payment', '✅ Select an INR amount below:'].join('\n');
+  const amounts = [10, 20, 50, 100, 200, 500];
+  const keyboard = [];
+  for (let i = 0; i < amounts.length; i += 2) keyboard.push(amounts.slice(i, i + 2).map(a => green(`₹${a}`, `amt:${a}`)));
+  keyboard.push([green('Custom Amount (INR)', 'amtc')], BACK_MENU);
+  return show(ctx, text, keyboard);
+}
+
+// Shows one payment to the customer: the UPI QR to scan, or a Pay Now link when the gateway gave no UPI link.
+// `item` names the plan being paid for; without it this is a plain Add Balance.
+async function payScreen(ctx, amountPaise, fresh, item = null) {
+  const back = item ? [red('Back', `plan:${item.planId}`)] : CANCEL;
+  const title = item ? `PAYMENT FOR ${escapeHtml(item.title)}` : 'ADD BALANCE';
+  const made = await openDeposit(ctx.pool, ctx.fetcher, ctx.bot, ctx.user, amountPaise);
+  if (made.problem) {
+    // The shop owner sees why in Manage My Shop; the customer never sees gateway details.
+    if (made.problem === 'bad_key') await logEvent(ctx.pool, ctx.bot.id, 'Add Balance failed: the payment gateway rejected your API key. Check it in Payment.');
+    else if (made.detail) await logEvent(ctx.pool, ctx.bot.id, `Payment could not be started: ${made.detail}`.slice(0, 480));
+    const text = [header('💳', title), '', PAY_PROBLEMS[made.problem] ?? '❌ The payment could not be started. Please try again.'].join('\n');
+    const keyboard = [item ? back : BACK_MENU];
+    return fresh ? send(ctx, text, keyboard) : show(ctx, text, keyboard);
+  }
+  if (item) await ctx.pool.query('UPDATE bot_deposits SET plan_id=$2,guild_id=$3 WHERE id=$1', [made.deposit.id, item.planId, item.guildId ?? '']);
+  const paid = [blue('I Have Paid', `dep:${made.deposit.id}`)];
+  // The amount to pay can be a few paise above what was asked for (see openDeposit); all of it reaches the wallet.
+  const asked = amountPaise; amountPaise = Number(made.deposit.amount_paise);
+  const exact = amountPaise === asked ? [] : [`⚠️ Pay exactly <b>${rupees(amountPaise)}</b>. The full amount is added to your wallet.`];
+  if (made.upiLink) {
+    const caption = [`💸 <b>${title}</b>`, `💰 Total Amount: <b>${rupees(amountPaise)}</b>`, `🆔 Ref ID: <code>${escapeHtml(made.deposit.gateway_order_id)}</code>`, ...exact, '',
+      '📲 Scan this UPI QR with Paytm, PhonePe, or any UPI app.',
+      '⚡ Payment is verified automatically. The amount is added to your wallet as soon as it is received.',
+      '⏰ This order will expire in 15 minutes.'].join('\n');
+    try {
+      await ctx.tg('sendPhoto', { chat_id: ctx.chatId, photo: await qrPng(made.upiLink), caption, parse_mode: 'HTML', reply_markup: { inline_keyboard: [paid, back] } });
+      return;
+    } catch (error) {
+      if (!made.paymentUrl) throw error;   // otherwise the link below still lets the customer pay
+      await logEvent(ctx.pool, ctx.bot.id, `QR picture could not be sent, a payment link was shown instead: ${error.message}`.slice(0, 480));
+    }
+  } else await logEvent(ctx.pool, ctx.bot.id, `QR could not be made, a payment link was shown instead: ${made.note}`.slice(0, 480));
+  const text = [header('💳', title), '', `— 💵 Amount: <b>${rupees(amountPaise)}</b>`, ...exact, '',
+    '1️⃣ Tap <b>Pay Now</b> and pay the exact amount.', '2️⃣ Come back here after paying.', '',
+    '⏳ Your balance is added automatically once the payment is received. This payment is valid for 15 minutes.'].join('\n');
+  const keyboard = [[{ text: 'Pay Now ↗', url: made.paymentUrl, style: 'success' }], paid, back];
+  return fresh ? send(ctx, text, keyboard) : show(ctx, text, keyboard);
+}
+
+/* ───────────── paying for a plan ───────────── */
+
+const findPlan = (ctx, planId) => planOf(ctx.pool, ctx.bot, ctx.user, planId);
+
+// The plan a customer picked, with the two ways to pay for it.
+async function planScreen(ctx, planId) {
+  const found = await findPlan(ctx, planId);
+  if (!found) return shopScreen(ctx);
+  const { product, plan } = found; const back = [red('Back', `prod:${product.id}`)];
+  if (product.maintenance) return show(ctx, `${header('🛠', 'UNDER MAINTENANCE')}\n\nThis product is under maintenance right now. Please check back soon.`, [back]);
+  if (!product.available) return show(ctx, `${header('❌', 'OUT OF STOCK')}\n\nThis plan just sold out. Please pick another one.`, [back]);
+  const guild = plan.guild ? guildFor(ctx, plan) : '';
+  if (plan.guild && !guild) return askGuild(ctx, found);
+  const price = rupees(plan.paise); const wallet = rupees(ctx.user.wallet_paise);
+  const text = [`🎮 <b>${escapeHtml(product.name.toUpperCase())}</b>`, DIVIDER, `— 🔹 ${escapeHtml(plan.label)}`, '— 📊 Status: ✅ Online', `— 💵 Price: ${price}`, '',
+    ...(guild ? [`🛡 Guild ID: <code>${guild}</code>`, '📦 Quantity: <b>1 launch</b>'] : ['📦 Quantity: <b>1 key</b>']), `💰 Your total: <b>${price}</b>`, `👛 Wallet: ${wallet}`, '', 'Choose a payment method:'].join('\n');
+  return show(ctx, text, [[blue(`Pay with Wallet (${price}) · Balance ${wallet}`, `payw:${plan.id}`)], [green('Pay with UPI (INR)', `payu:${plan.id}`)],
+    ...(guild ? [[blue('Change Guild ID', `gid:${plan.id}`)]] : []), back]);
+}
+
+/* Guild Glory: the plan is a launch for a Guild ID, so the bot asks for the Guild ID before any payment. */
+
+// The Guild ID this customer typed for this plan, or '' when they have not yet.
+const guildFor = (ctx, plan) => ctx.user.glory_plan_id === plan.id && /^\d{1,30}$/.test(ctx.user.glory_guild_id) ? ctx.user.glory_guild_id : '';
+
+async function askGuild(ctx, found, problem = '') {
+  const { product, plan } = found;
+  await ctx.pool.query("UPDATE bot_users SET input_state='guild',glory_plan_id=$3,glory_guild_id='' WHERE bot_id=$1 AND tg_user_id=$2", [ctx.bot.id, ctx.user.tg_user_id, plan.id]);
+  ctx.user.glory_plan_id = plan.id; ctx.user.glory_guild_id = '';
+  const text = [`🚀 <b>${escapeHtml(product.name.toUpperCase())}</b>`, DIVIDER, `— 🔹 ${escapeHtml(plan.label)}`, `— 💵 Price: ${rupees(plan.paise)}`, '', ...(problem ? [`❌ ${escapeHtml(problem)}`, ''] : []),
+    '🛡 Send your <b>Guild ID</b> (numbers only).', 'ⓘ Set guild approval to <b>No approval required</b> so the bots can join.'].join('\n');
+  return show(ctx, text, [[red('Back', `prod:${product.id}`)]]);
+}
+async function changeGuild(ctx, planId) {
+  const found = await findPlan(ctx, planId);
+  return found?.plan.guild && found.product.available ? askGuild(ctx, found) : planScreen(ctx, planId);
+}
+
+// The customer typed a Guild ID: the real shop is asked whether it can be used before the customer is allowed to pay.
+async function guildTyped(ctx, text) {
+  const found = ctx.user.glory_plan_id ? await findPlan(ctx, ctx.user.glory_plan_id) : null;
+  if (!found?.plan.guild || !found.product.available) return shopScreen(ctx);
+  if (!/^\d{4,20}$/.test(text)) return askGuild(ctx, found, 'Enter a valid Guild ID (numbers only).');
+  let check;
+  try {
+    // A bot on the real admin shop's API asks with its owner's own token.
+    const cfg = found.plan.ref ? await directConfig(ctx.pool, ctx.bot) : await upstreamConfig(ctx.pool);
+    check = await upstreamCall(cfg, 'GET', `/glory?guild_id=${encodeURIComponent(text)}`, null, ctx.fetcher);
+  }
+  catch { return askGuild(ctx, found, 'The Guild ID could not be checked right now. Please send it again in a moment.'); }
+  if (!check?.valid) return askGuild(ctx, found, typeof check?.message === 'string' && check.message ? check.message.slice(0, 200) : 'This Guild ID cannot be used.');
+  await ctx.pool.query('UPDATE bot_users SET glory_guild_id=$3 WHERE bot_id=$1 AND tg_user_id=$2', [ctx.bot.id, ctx.user.tg_user_id, text]);
+  ctx.user.glory_guild_id = text;
+  return planScreen(ctx, found.plan.id);
+}
+
+const insufficient = (ctx, need, have, back) => show(ctx, [header('❌', 'INSUFFICIENT BALANCE'), '', `— 💵 Need: ${rupees(need)}`, `— 💰 Have: ${rupees(have)}`, '', 'Add balance to your wallet and try again.'].join('\n'),
+  [[green('Add Balance', 'addbal')], [red('Back', back)]]);
+
+// Money leaves the wallet on the next press, so the customer sees the final price (after their coupon) and confirms.
+async function payWithWallet(ctx, planId) {
+  const found = await findPlan(ctx, planId);
+  if (!found || !found.product.available) return planScreen(ctx, planId);
+  const back = `plan:${found.plan.id}`;
+  const guild = found.plan.guild ? guildFor(ctx, found.plan) : '';
+  if (found.plan.guild && !guild) return askGuild(ctx, found);
+  const coupon = await bestCoupon(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
+  const price = coupon ? couponPricePaise(found.plan.paise, coupon.percent) : found.plan.paise;
+  if (Number(ctx.user.wallet_paise) < price) return insufficient(ctx, price, ctx.user.wallet_paise, back);
+  const nonce = await newBuyNonce(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
+  const lines = [header('🛒', 'CONFIRM PURCHASE'), '', `📦 ${escapeHtml(found.product.name.toUpperCase())} — ${escapeHtml(found.plan.label)}`, ...(guild ? [`🛡 Guild ID: <code>${guild}</code>`] : []), `💵 Price: ${rupees(price)}`,
+    ...(coupon ? [`🎟️ Coupon: <code>${escapeHtml(coupon.code)}</code> (−${coupon.percent}%)`] : []), `💰 Balance: ${rupees(ctx.user.wallet_paise)}`, '',
+    'Press <b>Confirm</b> to buy. The amount is taken from your wallet.'];
+  return show(ctx, lines.join('\n'), [[green('Confirm & Buy', `buy:${found.plan.id}:${nonce}`)], [red('Cancel', back)]]);
+}
+
+// What the customer is told about one purchase: the key, a wait, or their money back.
+export function purchaseMessage(outcome) {
+  const p = outcome.purchase;
+  if (p.guild_id && outcome.state !== 'refunded') {
+    const done = outcome.state === 'completed';
+    return { text: [done ? header('✅', 'GLORY LAUNCH DONE') : header('⏳', 'LAUNCH REQUEST RECEIVED'), '', `📦 ${escapeHtml(p.item.toUpperCase())}`, `🛡 Guild ID: <code>${escapeHtml(p.guild_id)}</code>`, `💵 Paid: ${rupees(p.price_paise)}`, '',
+      ...(done ? ['Your launch is complete.'] : ['Your launch request has been sent. You will get a message here when it is done.', 'Please do not buy the same plan again while you wait.'])].join('\n'), keyboard: done ? [BACK_MENU] : [[blue('Check Status', 'gst')], BACK_MENU] };
+  }
+  if (outcome.state === 'completed') return { text: [header('✅', 'PURCHASE SUCCESSFUL'), '', `📦 ${escapeHtml(p.item.toUpperCase())}`, `💵 Paid: ${rupees(p.price_paise)}`, `💼 New balance: ${rupees(outcome.wallet)}`, '',
+    '🔑 <b>Your key</b> (tap to copy):', `<code>${escapeHtml(p.key_text)}</code>`].join('\n'), keyboard: [[green('My Keys', 'keys')], BACK_MENU] };
+  if (outcome.state === 'pending') return { text: [header('⏳', 'ORDER RECEIVED'), '', `📦 ${escapeHtml(p.item.toUpperCase())}`, `💵 Paid: ${rupees(p.price_paise)}`, '',
+    'Your key is being prepared. It will be sent to you here as soon as it is ready.', 'Please do not buy the same plan again while you wait.'].join('\n'), keyboard: [BACK_MENU] };
+  return { text: [header('❌', 'PURCHASE FAILED'), '', `📦 ${escapeHtml(p.item.toUpperCase())}`, '', 'This plan could not be delivered right now.',
+    `💼 ${rupees(p.price_paise)} is back in your wallet. Balance: ${rupees(outcome.wallet)}`].join('\n'), keyboard: [[green('Shop Now', 'shop')], BACK_MENU] };
+}
+// After a UPI payment for a plan: the money is in the wallet, then the plan is bought from it.
+export function paidPlanMessage(deposit, outcome) {
+  if (outcome.state !== 'kept') return purchaseMessage(outcome);
+  const why = outcome.problem === 'short' ? 'The price changed, so the plan was not bought.' : 'This plan is not available right now, so it was not bought.';
+  return { text: `${depositPaidText(deposit.amount_paise, outcome.wallet ?? 0)}\n\n⚠️ ${why} Your money is safe in your wallet.`, keyboard: [[green('Shop Now', 'shop')], BACK_MENU] };
+}
+
+async function buyPlan(ctx, arg) {
+  const [planId, nonce = ''] = arg.split(':');
+  const reserved = await reservePurchase(ctx.pool, ctx.bot, ctx.user.tg_user_id, planId, nonce);
+  if (reserved.problem === 'stale') return show(ctx, [header('ℹ️', 'ALREADY CONFIRMED'), '', 'This confirmation was already used. Check <b>My Keys</b>, or pick the plan again to buy one more.'].join('\n'), [[green('My Keys', 'keys')], [green('Shop Now', 'shop')], BACK_MENU]);
+  if (reserved.problem === 'guild') return planScreen(ctx, planId);
+  if (reserved.problem === 'short') return insufficient(ctx, reserved.price, reserved.wallet, /^[0-9a-f-]{36}$/.test(planId) ? `plan:${planId}` : 'shop');
+  if (reserved.problem) return show(ctx, `${header('❌', 'PURCHASE FAILED')}\n\nThis plan is no longer available.`, [[red('Back', 'shop')]]);
+  const done = purchaseMessage(await fulfilPurchase(ctx.pool, ctx.fetcher, ctx.bot, reserved.purchase));
+  return show(ctx, done.text, done.keyboard);
+}
+
+async function payWithUpi(ctx, planId) {
+  const found = await findPlan(ctx, planId);
+  if (!found || !found.product.available) return planScreen(ctx, planId);
+  const guild = found.plan.guild ? guildFor(ctx, found.plan) : '';
+  if (found.plan.guild && !guild) return askGuild(ctx, found);
+  return payScreen(ctx, found.plan.paise, false, { planId: found.plan.id, guildId: guild, title: `${found.product.name.toUpperCase()} (${found.plan.label})` });
+}
+
+async function depositStatus(ctx, id) {
+  const deposit = /^[0-9a-f-]{36}$/.test(id) ? (await ctx.pool.query('SELECT * FROM bot_deposits WHERE id=$1 AND bot_id=$2 AND tg_user_id=$3', [id, ctx.bot.id, ctx.user.tg_user_id])).rows[0] : null;
+  if (!deposit) return addBalanceScreen(ctx);
+  const seen = await checkDeposit(ctx.pool, ctx.fetcher, ctx.bot, deposit);
+  if (seen.state === 'paid') {
+    if (seen.credited && deposit.plan_id) {
+      const done = paidPlanMessage(deposit, await buyAfterPayment(ctx.pool, ctx.fetcher, ctx.bot, ctx.user.tg_user_id, deposit.plan_id, deposit.guild_id));
+      return send(ctx, done.text, done.keyboard);
+    }
+    const wallet = seen.wallet ?? (await ctx.pool.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [ctx.bot.id, ctx.user.tg_user_id])).rows[0].wallet_paise;
+    return show(ctx, depositPaidText(deposit.amount_paise, wallet), [BACK_MENU]);
+  }
+  if (seen.state === 'expired') return show(ctx, [header('💳', 'ADD BALANCE'), '', '⌛ This payment has expired and nothing was added.', 'If you already paid, please contact support.'].join('\n'), [[green('Add Balance', 'addbal')], BACK_MENU]);
+  return send(ctx, '⏳ Payment not received yet. It can take a minute after you pay — your balance is added automatically.');
+}
+
+async function supportScreen(ctx) {
+  const text = [`🛟 <b>${escapeHtml(ctx.shopName.toUpperCase())} — Support</b>`, '', '🎧 Our team is here to help you.', '', '<b>We can assist with:</b>',
+    '— 🔑 Orders & key delivery', '— 💰 Payments & balance', '— ❓ Product questions', '— ⚙️ Any other issue', '', '⏱️ Typical reply time: within a few hours.', '',
+    '👇 Tap a button below to contact us directly.', '', '🎫 Open a support ticket to message our team inside this bot.'].join('\n');
+  const admin = String(ctx.settings.support_username ?? '').replace(/^@/, '');
+  const keyboard = /^\w{4,64}$/.test(admin) ? [[{ text: 'Chat With Admin ↗', url: `https://t.me/${admin}`, style: 'success' }]] : [];
+  keyboard.push([blue('Open Ticket', 'tkt')], BACK_MENU);
+  return show(ctx, text, keyboard);
+}
+
+/* ───────────── routing ───────────── */
+
+// The referrer is saved on the first start only, and must be another existing customer of the same bot.
+async function loadUser(pool, bot, from, referrer = null) {
+  return (await pool.query(`INSERT INTO bot_users(bot_id,tg_user_id,name,username,referred_by) VALUES ($1,$2,$3,$4,
+    (SELECT r.tg_user_id FROM bot_users r WHERE r.bot_id=$1 AND r.tg_user_id=$5::bigint AND r.tg_user_id<>$2))
+    ON CONFLICT (bot_id,tg_user_id) DO UPDATE SET name=EXCLUDED.name,username=EXCLUDED.username RETURNING *`,
+  [bot.id, from.id, String(from.first_name ?? '').slice(0, 200), String(from.username ?? '').slice(0, 64), referrer])).rows[0];
+}
+
+// Blocked customers and a shop in maintenance get one message and nothing else. The bot's own admin is never locked out by maintenance.
+async function gate(ctx) {
+  if (ctx.user.is_banned) { await send(ctx, '🚫 Your account is blocked. Please contact support.'); return true; }
+  if (ctx.settings.bot_maintenance === '1' && String(ctx.user.tg_user_id) !== String(ctx.bot.admin_telegram_id)) {
+    await send(ctx, [header('🛠️', 'UNDER MAINTENANCE'), '', 'The shop is closed for a short while. Please come back soon.'].join('\n')); return true;
+  }
+  return false;
+}
+
+function route(ctx, action, arg) {
+  if (ADMIN_ACTIONS.has(action)) return isAdmin(ctx) ? adminAction(ctx, action, arg) : mainMenu(ctx);
+  switch (action) {
+    case 'shop': return shopScreen(ctx);
+    case 'cat': return shopScreen(ctx, arg);
+    case 'prod': return productScreen(ctx, arg);
+    case 'plan': return planScreen(ctx, arg);
+    case 'payw': return payWithWallet(ctx, arg);
+    case 'payu': return payWithUpi(ctx, arg);
+    case 'buy': return buyPlan(ctx, arg);
+    case 'gid': return changeGuild(ctx, arg);
+    case 'profile': return profileScreen(ctx);
+    case 'keys': return keysScreen(ctx);
+    case 'gst': return launchesScreen(ctx);
+    case 'addbal': return addBalanceScreen(ctx);
+    case 'amt': { const paise = parseAmountPaise(arg); return paise === null ? addBalanceScreen(ctx) : payScreen(ctx, paise, false); }
+    case 'amtc': return send(ctx, '✍️ Send the amount in INR (numbers only, minimum ₹1):', [CANCEL]);
+    case 'dep': return depositStatus(ctx, arg);
+    case 'orders': return historyScreen(ctx);
+    case 'ref': return referralScreen(ctx);
+    case 'spin': return spinScreen(ctx);
+    case 'spinnow': return doSpin(ctx);
+    case 'howto': return howToScreen(ctx);
+    case 'hv': return guideVideoAction(ctx, arg);
+    case 'top': return topBuyersScreen(ctx);
+    case 'svcs': return soon(ctx, '🚀', 'SERVICES');
+    case 'reseller': return resellerScreen(ctx);
+    case 'rslc': return resellerConfirm(ctx);
+    case 'rslb': return resellerBuy(ctx);
+    case 'support': return supportScreen(ctx);
+    case 'tkt': return openTicket(ctx);
+    default: return mainMenu(ctx);
+  }
+}
+
+// Handles one Telegram update for one hosted bot. `tg(method, body)` is already bound to that bot's token.
+export async function handleUpdate(pool, bot, update, tg, fetcher = fetch, options = {}) {
+  if (!update || typeof update.update_id !== 'number') return;
+  const first = await pool.query('INSERT INTO bot_updates(bot_id,update_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [bot.id, update.update_id]);
+  if (!first.rowCount) return;
+  const cb = update.callback_query;
+  const msg = cb ? cb.message : update.message;
+  const from = cb ? cb.from : msg?.from;
+  if (cb && String(cb.data ?? '').startsWith('pm:')) {
+    await tg('answerCallbackQuery', { callback_query_id: cb.id, text: '🛠️ This product is under maintenance. Please check back soon.', show_alert: true }).catch(() => {});
+    return;
+  }
+  if (cb) tg('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+  if (!msg || msg.chat?.type !== 'private' || !from || typeof from.id !== 'number') return;
+  const settings = bot.settings ?? {};
+  const text = cb ? '' : String(msg.text ?? '').trim();
+  const invited = /^\/start(?:@\w+)?\s+ref_(\d{1,15})$/.exec(text);   // a referral link: t.me/<bot>?start=ref_<id>
+  const ctx = { pool, bot, tg, fetcher, settings, spinDelay: options.spinDelay ?? 0, chatId: msg.chat.id, user: await loadUser(pool, bot, from, invited ? invited[1] : null),
+    shopName: String(settings.store_display_name || bot.name), ...(cb ? { messageId: msg.message_id } : {}) };
+  if (await gate(ctx)) return;
+  const [action = '', arg = ''] = String(cb?.data ?? '').split(/:(.*)/s);
+  // The bot waits for typed text only right after a button that asks for it; any other button or command ends the wait.
+  const waiting = ctx.user.input_state; const next = !cb ? '' : action === 'amtc' ? 'amount' : isAdmin(ctx) ? adminWait(action, arg) : '';
+  if (waiting !== next) await pool.query('UPDATE bot_users SET input_state=$3 WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, ctx.user.tg_user_id, next]);
+  if (cb) return route(ctx, action, arg);
+  if (msg.video && isAdmin(ctx)) return offerGuideVideo(ctx, msg.video);
+  if (isAdmin(ctx) && await adminText(ctx, waiting, text, msg)) return;
+  if (waiting === 'guild' && text && !text.startsWith('/')) return guildTyped(ctx, text);
+  if (waiting === 'amount' && text && !text.startsWith('/')) {
+    const paise = parseAmountPaise(text);
+    if (paise === null) {
+      await pool.query("UPDATE bot_users SET input_state='amount' WHERE bot_id=$1 AND tg_user_id=$2", [bot.id, ctx.user.tg_user_id]);
+      return send(ctx, '❌ Send a valid amount in INR, for example <code>150</code>.', [CANCEL]);
+    }
+    return payScreen(ctx, paise, true);
+  }
+  // Plain text with no step in progress continues the customer's newest open ticket, as in the demo bot.
+  if (text && !text.startsWith('/')) {
+    const ticket = await latestOpenTicket(ctx);
+    if (ticket) return ticketMessage(ctx, ticket, text);
+  }
+  return mainMenu(ctx, true);
+}

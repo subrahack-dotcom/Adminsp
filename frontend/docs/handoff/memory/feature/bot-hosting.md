@@ -1,0 +1,22 @@
+---
+name: Bot hosting rules
+description: How hosted Telegram bots are sold to resellers and how their sales are paid
+type: feature
+---
+- Bot hosting is a service the owner sells to resellers by plan (1 day, 3 days, 15 days, 1 month...); the admin sets the plans and they show on the reseller's Bot Hosting page.
+- A reseller buys a plan, gives the bot a name and a Telegram bot token; the bot is a key-selling bot showing the owner's panel products, and the reseller can control it.
+- The hosted bot works through the reseller's own API on the owner's server (same as a reseller using their API token): keys the bot sells are paid from that reseller's wallet, which the reseller recharges as usual. No separate payment path.
+- The hosted bot must include all parts of the owner's demo bot: shop + wallet + My Keys + order history, referral + daily spin, support tickets, services + top buyers.
+- The reseller controls the bot from both places: the important settings on the website panel, the daily work (such as approving deposits) inside Telegram.
+- One same code runs every hosted bot; each bot is only personalised by what its buyer gave (bot name, bot token, the admin's numeric Telegram ID). A reseller or sub-seller who buys a plan gets the bot online at once under their own name.
+- The hosted bot's design must stay exactly the same as the owner's demo bot (server/docs/demo-bot/).
+- Build order the owner chose: first get the bot online, then add the rest step by step. The owner will explain his own method for managing the bot's products before buying is built: ask him, do not invent it.
+- Payment inside a hosted bot is never fixed by the owner: each bot buyer enters their own gateway API in Manage My Shop → Payment, and their customers' Add Balance money goes to that buyer's account. The gateway is the owner's PanelPay (https://panelpaygateway.vercel.app/documentation). The website panel keeps its existing FamGateway.
+- Build the bot's buttons one at a time; payment (Add Balance) came first.
+- When a customer picks a plan, the bot offers two ways to pay: Pay with Wallet and Pay with UPI. Pay with UPI must show a QR code picture to scan, never a link (owner's reference: Panel Army Store bot screenshots).
+- Product/key method (owner, 2026-12-14): a hosted bot's products and keys come from two sources, the API and the owner's own uploaded stock. A paid order must deliver the key at once from whichever source the product uses.
+- Order route the owner described (2026-12-14): customer's bot -> the reseller's account on the owner's admin shop (the reseller's wallet pays) -> the real admin shop's API makes the key -> the answer travels back the same way to the bot. Glory uses the same route with a Guild ID.
+- Glory order from a bot (owner, 2026-12-14): it completes by itself as soon as the real admin shop says 'done', and the customer is told at once. A launch the real shop failed or refunded is not refunded automatically; it waits for the owner.
+- Glory steps (owner, 2026-12-14): the real admin shop reports a launch as pending, running, done or failed, with a detail text (for example "Glory 9524") and refunded true/false. The bot must show these steps to the customer. The owner left the failed case to the best choice: money goes back by itself only when the real shop says failed and refunded: true; otherwise it waits for the owner.
+- Product listing (owner, 2026-12-14): Manage My Shop has a Load products button that brings in every product of the owner's shop; the reseller then uses toggles to choose which products go in which category. A loaded plan's price is the price the owner set for that reseller, and the reseller may change it afterwards. A product that is disabled in the owner's shop automatically shows as under maintenance in the bot and cannot be bought.
+- Real Admin Shop API for a bot (owner, 2026-12-14): the admin has a hidden switch per reseller bot that shows one more API box in that bot's management, for the real admin shop's API. Once the reseller puts a real admin shop token there and loads products, the bot lists the real admin shop's products at the real shop's price x the admin's own rupees-per-dollar rate, with no margin of the owner's shop; the reseller may still change prices; orders go to the real admin shop. Such a bot sells the real shop's products plus the owner's own stock (owner's answer), not the owner shop's API products.

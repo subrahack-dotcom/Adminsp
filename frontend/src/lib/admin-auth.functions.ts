@@ -1,0 +1,178 @@
+import { createServerFn } from "@tanstack/react-start";
+import { redirect } from "@tanstack/react-router";
+import { setResponseHeader, useSession } from "@tanstack/react-start/server";
+import { z } from "zod";
+import { backendFetch, backendUrl } from "./admin-backend.server";
+import {
+  originalAdminBottomNavigation,
+  originalAdminIcons,
+  originalAdminLayout,
+  originalAdminNavigation,
+  originalAdminTiles,
+  originalAdminTitles,
+} from "./admin-original-ui.server";
+
+// token is the owner's API server session; it stays inside the encrypted cookie and never reaches browser code.
+type AdminSession = { unlocked?: boolean; token?: string; username?: string; role?: string };
+
+function getSessionConfig() {
+  return {
+    password: process.env["SESSION_SECRET"]!,
+    name: "admin-shops-session",
+    maxAge: 60 * 60 * 24 * 7,
+    // On Vercel the site is opened directly, so the cookie is never sent from other sites. The Lovable preview runs inside a frame and needs "none".
+    cookie: { httpOnly: true, secure: true, sameSite: process.env["VERCEL"] ? ("lax" as const) : ("none" as const), path: "/" },
+  };
+}
+const adminSession = () => useSession<AdminSession>(getSessionConfig());
+
+type UnlockResult = { ok: true } | { ok: false; twoFactor?: true; maintenance?: true; error?: string };
+
+// The maintenance notice is public and changes rarely: reuse it for a few seconds and never let a slow Railway answer
+// hold the sign-in page or dashboard open for long (the server still enforces maintenance at sign-in).
+let statusCache: { at: number; value: { maintenance: boolean; message: string } } | null = null;
+async function readLoginStatus(): Promise<{ maintenance: boolean; message: string }> {
+  if (statusCache && Date.now() - statusCache.at < 15000) return statusCache.value;
+  const result = await backendFetch("/api/auth/status", { method: "GET", timeoutMs: 2500 });
+  if (!result.ok) return statusCache?.value ?? { maintenance: false, message: "" };
+  const body = JSON.parse(result.json) as { maintenance?: boolean; message?: string };
+  const value = { maintenance: Boolean(body.maintenance), message: body.message ?? "" };
+  statusCache = { at: Date.now(), value };
+  return value;
+}
+
+// Public maintenance state for the sign-in pages; contains only the admin's public notice.
+export const getLoginStatus = createServerFn({ method: "GET" }).handler(async () => readLoginStatus());
+
+export const unlockAdmin = createServerFn({ method: "POST" })
+  .inputValidator((data) =>
+    z.object({ username: z.string().min(1).max(80), password: z.string().min(1).max(256), code: z.string().max(10).optional(), maintenance: z.boolean().optional() }).parse(data),
+  )
+  .handler(async ({ data }): Promise<UnlockResult> => {
+    setResponseHeader("Cache-Control", "private, no-store");
+    if (!process.env["SESSION_SECRET"]) throw new Error("Admin login is not configured");
+
+    if (backendUrl()) {
+      // The API server is the single source of truth for passwords, 2FA and managers.
+      const result = await backendFetch("/api/auth/login", {
+        method: "POST",
+        bearerLogin: true,
+        body: { username: data.username.trim(), password: data.password, ...(data.code ? { code: data.code.trim() } : {}), ...(data.maintenance ? { maintenance: true } : {}) },
+      });
+      if (!result.ok) {
+        if (result.status === 401 && result.error === "Incorrect authentication code") return { ok: false, twoFactor: true, error: "Incorrect code. Try again." };
+        if (result.status === 401 || result.status === 400) return { ok: false };
+        if (result.status === 503) return { ok: false, maintenance: true, error: result.error };
+        if (result.status === 403 || result.status === 404) return { ok: false, error: result.error };
+        if (result.status === 429) return { ok: false, error: "Too many attempts. Wait a few minutes and try again." };
+        return { ok: false, error: "The server could not be reached. Try again." };
+      }
+      const body = JSON.parse(result.json) as { ok?: boolean; twoFactorRequired?: boolean; token?: string; username?: string; role?: string };
+      if (body.twoFactorRequired) return { ok: false, twoFactor: true };
+      if (!body.ok || !body.token) return { ok: false };
+      const session = await adminSession();
+      await session.update({ unlocked: true, token: body.token, username: body.username ?? "admin", role: body.role ?? "admin" });
+      return { ok: true };
+    }
+
+    // Railway is the sole authentication authority; never open a local fallback dashboard.
+    return { ok: false, error: "Your Railway server is not connected yet." };
+  });
+
+export const lockAdmin = createServerFn({ method: "POST" }).handler(async () => {
+  setResponseHeader("Cache-Control", "private, no-store");
+  const session = await adminSession();
+  const token = session.data.token;
+  // Clear the cookie first so Logout feels instant; the Railway session is ended with a short cap, never blocking the user for long.
+  await session.clear();
+  if (token) await backendFetch("/api/auth/logout", { method: "POST", token, body: {}, timeoutMs: 3000 });
+  return { ok: true as const };
+});
+
+export const getAdminDashboardData = createServerFn({ method: "GET" }).handler(async () => {
+  setResponseHeader("Cache-Control", "private, no-store");
+  const session = await adminSession();
+  if (!session.data.unlocked) throw redirect({ to: "/" });
+  const name = session.data.username ?? "admin";
+  const role = session.data.role ?? "admin";
+  const user = role === "user";
+  // Shop users and managers are signed out while maintenance is on; only the main admin stays.
+  if (role !== "admin" && session.data.token && (await readLoginStatus()).maintenance) {
+    await session.clear();
+    throw redirect({ to: "/" });
+  }
+  // The watermark artwork carries the signed-in name. Admin navigation/markup is never sent to a shop user.
+  const mark = (value: string) => value.replaceAll("%3Eadmin%3C", `%3E${encodeURIComponent(name)}%3C`);
+  return {
+    title: user ? "My Shop" : role === "manager" ? "Manager" : originalAdminLayout.title,
+    name,
+    role,
+    avatar: name.slice(0, 1).toUpperCase(),
+    wmMain: mark(originalAdminLayout.wmMain),
+    wmPrice: mark(originalAdminLayout.wmPrice),
+    connected: Boolean(session.data.token),
+    // Public seller API address for the user's API documentation; not a secret.
+    apiBase: `${(process.env["BACKEND_URL"] ?? "").replace(/\/+$/, "")}/api/v1`,
+    icons: originalAdminIcons,
+    titles: user ? {} as Record<string, string> : originalAdminTitles,
+    tiles: user ? "" : originalAdminTiles,
+    navigation: user ? {} as Record<string, string> : originalAdminNavigation,
+    bottomNavigation: user ? {} as Record<string, string> : originalAdminBottomNavigation,
+  };
+});
+
+// Every dashboard read and write goes through here: the session is checked, then the call is passed to the API server.
+export const adminApi = createServerFn({ method: "POST" })
+  .inputValidator((data) =>
+    z
+      .object({
+        method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+        path: z.string().max(200).regex(/^(\/[a-zA-Z0-9-]+)+$/),
+        query: z.record(z.string().max(40), z.string().max(200)).optional(),
+        body: z.unknown().optional(),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<{ ok: true; json: string } | { ok: false; status: number; error: string }> => {
+    setResponseHeader("Cache-Control", "private, no-store");
+    const session = await adminSession();
+    if (!session.data.unlocked) return { ok: false, status: 401, error: "Sign in again." };
+    if (session.data.role === "user") return { ok: false, status: 403, error: "Admin account required." };
+    if (!session.data.token) return { ok: false, status: 503, error: "The server is not connected yet." };
+    const search = data.query && Object.keys(data.query).length ? `?${new URLSearchParams(data.query).toString()}` : "";
+    const result = await backendFetch(`/api/admin${data.path}${search}`, {
+      method: data.method,
+      token: session.data.token,
+      ...(data.method === "GET" ? {} : { body: data.body ?? {} }),
+    });
+    if (result.ok) return { ok: true, json: result.json };
+    if (result.status === 401) await session.clear();
+    return { ok: false, status: result.status, error: result.error };
+  });
+
+// The browser never chooses a user id: the verified session selects both this route group and its database records.
+export const portalApi = createServerFn({ method: "POST" })
+  .inputValidator((data) =>
+    z.object({
+      method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+      path: z.string().max(200).regex(/^(\/[a-zA-Z0-9-]+)+$/),
+      query: z.record(z.string().max(40), z.string().max(200)).optional(),
+      body: z.unknown().optional(),
+    }).parse(data),
+  )
+  .handler(async ({ data }): Promise<{ ok: true; json: string } | { ok: false; status: number; error: string }> => {
+    setResponseHeader("Cache-Control", "private, no-store");
+    const session = await adminSession();
+    if (!session.data.unlocked) return { ok: false, status: 401, error: "Sign in again." };
+    if (session.data.role !== "user") return { ok: false, status: 403, error: "User account required." };
+    if (!session.data.token) return { ok: false, status: 503, error: "The server is not connected yet." };
+    const search = data.query && Object.keys(data.query).length ? `?${new URLSearchParams(data.query).toString()}` : "";
+    const result = await backendFetch(`/api/me${data.path}${search}`, {
+      method: data.method,
+      token: session.data.token,
+      ...(data.method === "GET" ? {} : { body: data.body ?? {} }),
+    });
+    if (result.ok) return { ok: true, json: result.json };
+    if (result.status === 401) await session.clear();
+    return { ok: false, status: result.status, error: result.error };
+  });

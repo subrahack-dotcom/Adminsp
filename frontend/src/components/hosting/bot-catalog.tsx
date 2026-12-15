@@ -1,0 +1,245 @@
+import { useState } from "react";
+import { botLoadSource, noApiKeyMessage } from "@/lib/bot-load-source";
+import { useAdmin, useAdminQuery } from "@/components/admin/core";
+import { em } from "./emoji";
+import { Busy, EmptyBox, LoadError, Loading, priceText, rupee, useShopAction } from "./shared";
+
+type ShopPlan = { id: string; duration: string; price: number; reseller_price: number; visible: boolean; cost: number; sold: number };
+type ShopProduct = { pid: string; name: string; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; plans: ShopPlan[] };
+type Products = { products: ShopProduct[] };
+type Category = { id: string; name: string; emoji_id: string; pids: string[]; count: number };
+type Categories = { mode: boolean; max: number; other: { name: string; emoji_id: string }; products: { pid: string; name: string; visible: boolean }[]; categories: Category[] };
+type BotUser = { user_id: string; name: string; username: string; wallet_inr: number; is_reseller: boolean; is_banned: boolean };
+const showEmoji = (value: string) => value.replace(/^unicode:/, "");
+const norm = (value: string) => value.toLowerCase();
+const numInput = { type: "number", min: 0, step: "any", inputMode: "decimal" } as const;
+
+/* ---------------- Products ---------------- */
+type Waiting = { id: string; item: string; user_id: string; price: number; guild_id: string; state: string; date: string };
+/** Orders the Real Admin Shop left without a clear answer. Shown only when there are some; the bot owner checks their Real Admin Shop account and decides. */
+function WaitingOrders({ base }: { base: string }) {
+  const { call, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  const q = useAdminQuery<{ orders: Waiting[] }>(`${base}/ctl/waiting`);
+  const [keys, setKeys] = useState<Record<string, string>>({});
+  if (!q.data?.orders.length) return null;
+  return <div className="card" style={{ marginBottom: 12 }}><h3>⏳ Waiting orders</h3>
+    <div className="note" style={{ marginBottom: 8 }}>The Real Admin Shop gave no clear answer for these. The customer has paid and is waiting. Check the order in your Real Admin Shop account, then give the key or refund.</div>
+    {q.data.orders.map((o) => <div key={o.id} style={{ borderTop: "1px solid rgba(255,255,255,.08)", padding: "10px 0" }}>
+      <b style={{ fontSize: 13 }}>{o.item}</b><div className="note">user {o.user_id} · {rupee(o.price)} · {o.date.slice(0, 16)}{o.guild_id ? ` · Guild ${o.guild_id}${o.state ? ` · ${o.state}` : ""}` : ""}</div>
+      {o.guild_id ? null : <input className="tx" style={{ height: 38, marginTop: 6 }} placeholder="Paste the key" aria-label={`Key for ${o.item}`} autoComplete="off" value={keys[o.id] ?? ""} onChange={(e) => setKeys({ ...keys, [o.id]: e.target.value })} />}
+      <div className="row" style={{ marginTop: 6, gap: 6 }}>
+        <button className="ib g" style={{ height: 36 }} disabled={busy !== null} onClick={() => {
+          const key = (keys[o.id] ?? "").trim(); if (!o.guild_id && !key) return toast("Paste the key first", "bad");
+          void act(`ok-${o.id}`, () => call("POST", `${base}/ctl/waiting/${o.id}`, { body: o.guild_id ? { action: "complete" } : { action: "complete", key } }), "Delivered to the customer");
+        }}><Busy on={busy === `ok-${o.id}`}>{o.guild_id ? "Mark done" : "Give key"}</Busy></button>
+        <button className="ib r" style={{ height: 36 }} disabled={busy !== null} onClick={() => { if (window.confirm("Refund this customer? Do this only if the Real Admin Shop did not charge you.")) void act(`no-${o.id}`, () => call("POST", `${base}/ctl/waiting/${o.id}`, { body: { action: "refund" } }), "Refunded to the customer"); }}><Busy on={busy === `no-${o.id}`}>Refund</Busy></button>
+      </div></div>)}
+  </div>;
+}
+function ProductCard({ base, product, forceOpen, open, onToggle, draft, setDraft }: {
+  base: string; product: ShopProduct; forceOpen: boolean; open: boolean; onToggle: (open: boolean) => void;
+  draft: Record<string, [string, string]>; setDraft: (next: Record<string, [string, string]>) => void;
+}) {
+  const { call, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  const [emoji, setEmoji] = useState(showEmoji(product.emoji_id));
+  const p = product, live = p.plans.filter((x) => x.visible).length, hidden = p.plans.length - live;
+  const saved = (x: ShopPlan): [string, string] => [priceText(x.price), priceText(x.reseller_price)];
+  const dirty = p.plans.some((x) => draft[x.id]);
+  // Save prices: every changed plan of this product in one go.
+  async function savePrices() {
+    const changed = p.plans.filter((x) => { const d = draft[x.id]; return d && d.join("|") !== saved(x).join("|"); });
+    const rest = Object.fromEntries(Object.entries(draft).filter(([id]) => !p.plans.some((x) => x.id === id)));
+    if (!changed.length) { setDraft(rest); return toast("No changes to save", "ok"); }
+    const ok = await act("prices", async () => {
+      for (const x of changed) { const d = draft[x.id] ?? ["", ""]; await call("POST", `${base}/ctl/plans/${x.id}`, { body: { price: Number.parseFloat(d[0]) || 0, reseller_price: Number.parseFloat(d[1]) || 0 } }); }
+    }, `${changed.length} price${changed.length > 1 ? "s" : ""} saved`);
+    if (ok) setDraft(rest);
+  }
+  const flag = (key: "maintenance" | "stock_out", on: boolean, onText: string, offText: string) =>
+    <button className={on ? "ib r" : "ib "} style={{ height: 34 }} disabled={busy !== null} onClick={() => void act(key, () => call("POST", `${base}/ctl/products/${p.pid}/flags`, { body: { [key]: !on } }), "Saved")}>{em(on ? onText : offText)}</button>;
+  return <details className="card pcard" style={{ padding: 0 }} open={forceOpen || open} onToggle={(e) => onToggle(e.currentTarget.open)}>
+    <summary style={{ listStyle: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "14px 16px" }}>
+      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b><span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.maintenance ? " · 🛠 maintenance" : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}</span></span>
+      <span className="note">▾</span></summary>
+    <div style={{ padding: "0 16px 14px" }}>
+      <div className="row" style={{ marginBottom: 8, gap: 6 }}><input className="tx" placeholder="Emoji ID (numbers) or an emoji" aria-label={`Emoji for ${p.name}`} value={emoji} style={{ height: 38 }} autoComplete="off" onChange={(e) => setEmoji(e.target.value)} />
+        <button className="ib" style={{ height: 38, flex: "none", padding: "0 12px" }} disabled={busy !== null} onClick={() => void act("emoji", () => call("POST", `${base}/ctl/products/${p.pid}/emoji`, { body: { emoji_id: emoji.trim() } }), "Emoji saved")}><Busy on={busy === "emoji"}>Save emoji</Busy></button></div>
+      {p.disabled ? <div className="note" style={{ marginBottom: 8 }}>🛠 This product is switched off in the main shop, so your bot shows it as under maintenance until it is back.</div> : null}
+      <div className="row" style={{ marginBottom: 8, gap: 6 }}>{p.disabled ? null : flag("maintenance", p.maintenance, "🛠 Maintenance ON", "🛠 Maintenance off")}{flag("stock_out", p.stock_out, "📭 Out of stock", "📦 In stock")}</div>
+      <div className="ph"><span>PLAN</span><span>USER ₹</span><span>RESELLER ₹</span></div>
+      {p.plans.map((x) => { const d = draft[x.id] ?? saved(x); return <div className="sw" key={x.id}>
+        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{x.duration}</b> <span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "LIVE" : "HIDDEN"}</span><div className="note">cost {rupee(x.cost)} · sold {x.sold}</div></div>
+        <input className="tx" {...numInput} style={{ width: 76, height: 38 }} placeholder="user" aria-label={`${p.name} ${x.duration} user price`} value={d[0]} onChange={(e) => setDraft({ ...draft, [x.id]: [e.target.value, d[1]] })} />
+        <input className="tx" {...numInput} style={{ width: 76, height: 38 }} placeholder="reseller" aria-label={`${p.name} ${x.duration} reseller price`} value={d[1]} onChange={(e) => setDraft({ ...draft, [x.id]: [d[0], e.target.value] })} /></div>; })}
+      <button className="btn" style={{ marginTop: 12 }} disabled={busy !== null} onClick={() => void savePrices()}><Busy on={busy === "prices"}>{em("💾")} Save prices{dirty ? <> <b>•</b></> : null}</Busy></button>
+    </div>
+  </details>;
+}
+export function ProductsTab({ base }: { base: string }) {
+  const q = useAdminQuery<Products>(`${base}/ctl/products`);
+  const [search, setSearch] = useState("");
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  // Typed but not yet saved prices; kept while searching.
+  const [draft, setDraft] = useState<Record<string, [string, string]>>({});
+  const { call, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  // Load products: sets every plan to the price of the API in use (this shop's price, or the Real Admin Shop's).
+  async function loadProducts() {
+    let result = { products: 0, added: 0, source: "shop" };
+    const ok = await act("load", async () => {
+      // Products come only from an API whose key is set; with none set the owner is told instead.
+      const connection = await call<{ api_auto: boolean; direct_on: boolean; direct_allowed: boolean }>("GET", `${base}/ctl/settings`);
+      if (!botLoadSource(connection)) throw new Error(noApiKeyMessage(connection.direct_allowed));
+      result = await call<typeof result>("POST", `${base}/ctl/products/load`);
+    });
+    const from = "";
+    if (ok) toast(result.added ? `${result.products} products loaded${from} · ${result.added} plan price${result.added === 1 ? "" : "s"} updated` : `${result.products} products loaded${from} · prices already match`, "ok");
+  }
+  if (!q.data) return q.error ? <LoadError error={q.error} /> : <Loading />;
+  const all = q.data.products, term = norm(search).trim();
+  const rows = term ? all.filter((p) => norm(p.name).includes(term) || p.plans.some((x) => norm(x.duration).includes(term))) : all;
+  return <>
+    <WaitingOrders base={base} />
+    <div className="note" style={{ marginBottom: 10 }}>Selling prices in your bot (in ₹). A plan stays <b>hidden</b> from customers until a price above 0 is set. “cost” is what the bot pays you.</div>
+    <button className="btn" style={{ margin: "0 0 6px" }} disabled={busy !== null} onClick={() => void loadProducts()}><Busy on={busy === "load"} text="LOADING">{em("📦")} LOAD PRODUCTS FROM SHOP</Busy></button>
+    <div className="note" style={{ marginBottom: 12 }}>Brings in every product from the API whose key you set in Payment and sets every plan to that API's price. A price you changed by hand goes back to that price. Then group them in the Categories tab.</div>
+    <div className="inp" style={{ marginBottom: 12 }}><input placeholder="🔍 Search product or plan…" aria-label="Search product or plan" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+    <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} forceOpen={Boolean(term)} open={open.has(p.pid)} draft={draft} setDraft={setDraft}
+      onToggle={(isOpen) => { if (term || isOpen === open.has(p.pid)) return; const next = new Set(open); if (isOpen) next.add(p.pid); else next.delete(p.pid); setOpen(next); }} />)
+      : all.length ? <EmptyBox title="No product found">Try a different word.</EmptyBox> : <EmptyBox title="No products yet">The shop has no products for you right now.</EmptyBox>}</div>
+  </>;
+}
+
+/* ---------------- Categories ---------------- */
+function ProductPicker({ base, categoryId }: { base: string; categoryId: string }) {
+  const { call, closeModal } = useAdmin();
+  const { act, busy } = useShopAction();
+  const q = useAdminQuery<Categories>(`${base}/ctl/categories`);
+  const [search, setSearch] = useState("");
+  const cat = q.data?.categories.find((c) => c.id === categoryId);
+  if (!q.data || !cat) return <Loading />;
+  const term = search.trim().toLowerCase(), products = q.data.products;
+  const shown = products.filter((p) => !term || p.name.toLowerCase().includes(term));
+  return <>
+    <h3>{em("📦")} {cat.name}</h3><input className="tx" placeholder="Search products" aria-label="Search products" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} />
+    <div className="note" style={{ margin: "6px 0" }}>{cat.pids.length} selected · showing {shown.length} of {products.length} products</div>
+    <div style={{ maxHeight: "52vh", overflow: "auto" }}>{products.length ? shown.map((p) => { const on = cat.pids.includes(p.pid); return <div className="sw" style={{ marginBottom: 4 }} key={p.pid}>
+      <div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{p.name}</b>{p.visible ? null : <div className="note">No price yet - customers do not see it</div>}</div>
+      <button className={on ? "tog on" : "tog"} role="switch" aria-checked={on} aria-label={p.name} disabled={busy === p.pid} onClick={() => void act(p.pid, () => call("POST", `${base}/ctl/categories/${categoryId}/products`, { body: { pid: p.pid, on: !on } }))} /></div>; })
+      : <div className="note">You have no products yet.</div>}</div>
+    <button className="btn" style={{ margin: "10px 0 0" }} onClick={closeModal}>DONE</button>
+  </>;
+}
+function CategoryBox({ base, category }: { base: string; category: Category }) {
+  const { call, openModal } = useAdmin();
+  const { act, busy } = useShopAction();
+  const [emoji, setEmoji] = useState(showEmoji(category.emoji_id));
+  const [name, setName] = useState(category.name);
+  return <div className="cbox"><div className="r1"><input className="tx em" data-f="emoji" placeholder="Emoji" aria-label="Category emoji" value={emoji} autoComplete="off" onChange={(e) => setEmoji(e.target.value)} />
+    <input className="tx" data-f="name" value={name} maxLength={30} placeholder="Category name" aria-label="Category name" onChange={(e) => setName(e.target.value)} /></div>
+    <div className="r2"><div className="cnt">{em("📦")} <b>{category.count}</b> products</div><button className="ib" onClick={() => openModal(<ProductPicker base={base} categoryId={category.id} />)}>Choose products</button>
+      <button className="ib g" disabled={busy !== null} onClick={() => void act("save", () => call("POST", `${base}/ctl/categories/${category.id}`, { body: { name: name.trim(), emoji_id: emoji.trim() } }), "Saved")}><Busy on={busy === "save"}>Save</Busy></button>
+      <button className="ib r" disabled={busy !== null} onClick={() => { if (window.confirm("Delete this category? Its products are not deleted.")) void act("del", () => call("DELETE", `${base}/ctl/categories/${category.id}`), "Deleted"); }}>Delete</button></div></div>;
+}
+function CategoriesForm({ base, d }: { base: string; d: Categories }) {
+  const { call, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  const [add, setAdd] = useState({ emoji: "", name: "" });
+  const [other, setOther] = useState({ emoji: showEmoji(d.other.emoji_id), name: d.other.name });
+  const used = new Set(d.categories.flatMap((c) => c.pids));
+  const others = d.products.filter((p) => !used.has(p.pid)).map((p) => p.name);
+  return <>
+    <div className="cmode"><div className="t"><b>🗂 Category mode</b><span>{d.mode ? "ON - customers pick a category first, then see its products." : "OFF - customers see all products in one list."}</span></div>
+      <button className={d.mode ? "tog on" : "tog"} role="switch" aria-checked={d.mode} aria-label="Category mode" disabled={busy === "mode"} onClick={() => void act("mode", () => call("POST", `${base}/ctl/categories/mode`, { body: { on: !d.mode } }), d.mode ? "Category mode OFF" : "Category mode ON")} /></div>
+    {d.mode ? <>
+      <div className="cstats"><span>📂 Categories <b>{d.categories.length}/{d.max}</b></span><span>{em("📦")} Products <b>{d.products.length}</b></span><span>🗃 In "{d.other.name}" <b>{others.length}</b></span></div>
+      <div className="sec">YOUR CATEGORIES</div>
+      {d.categories.length ? d.categories.map((c) => <CategoryBox key={c.id} base={base} category={c} />) : <div className="note" style={{ margin: "0 4px 10px" }}>No categories yet. Add your first one below.</div>}
+      <div className="sec">ADD NEW CATEGORY</div>
+      <div className="cbox"><div className="r1"><input className="tx em" data-f="emoji" placeholder="Emoji" aria-label="New category emoji" value={add.emoji} autoComplete="off" onChange={(e) => setAdd({ ...add, emoji: e.target.value })} />
+        <input className="tx" data-f="name" placeholder="Category name" aria-label="New category name" maxLength={30} value={add.name} onChange={(e) => setAdd({ ...add, name: e.target.value })} /></div>
+        <div className="chint" style={{ margin: "6px 2px 0" }}>Emoji is optional: a Telegram custom emoji ID (numbers) or a normal emoji.</div>
+        <button className="btn" style={{ margin: "10px 0 0", height: 42 }} disabled={busy !== null} onClick={async () => {
+          if (!add.name.trim()) return toast("Write a category name", "bad");
+          if (await act("add", () => call("POST", `${base}/ctl/categories`, { body: { name: add.name.trim(), emoji_id: add.emoji.trim() } }), "Category added")) setAdd({ emoji: "", name: "" });
+        }}><Busy on={busy === "add"} text="ADDING">{em("＋")} ADD CATEGORY</Busy></button></div>
+      <div className="sec">DEFAULT GROUP</div>
+      <div className="cbox"><div className="note" style={{ margin: "0 0 8px" }}>Products in no category appear here:</div>
+        <div className="note" style={{ margin: "0 0 10px", color: "var(--txt)" }}>{others.length} product{others.length === 1 ? "" : "s"}: {others.length ? others.join(", ") : "none"}</div>
+        <div className="r1"><input className="tx em" data-f="emoji" placeholder="Emoji" aria-label="Default group emoji" value={other.emoji} autoComplete="off" onChange={(e) => setOther({ ...other, emoji: e.target.value })} />
+          <input className="tx" data-f="name" value={other.name} maxLength={30} placeholder="Group name" aria-label="Default group name" onChange={(e) => setOther({ ...other, name: e.target.value })} /></div>
+        <div className="r2" style={{ justifyContent: "flex-end" }}><button className="ib g" style={{ padding: "0 18px" }} disabled={busy !== null} onClick={() => void act("other", () => call("POST", `${base}/ctl/categories/other`, { body: { name: other.name.trim(), emoji_id: other.emoji.trim() } }), "Saved")}><Busy on={busy === "other"}>Save</Busy></button></div></div>
+    </> : <div className="chint" style={{ marginTop: 12 }}>Turn category mode ON to group your products into categories. A product can be in more than one category.</div>}
+  </>;
+}
+export function CategoriesTab({ base }: { base: string }) {
+  const q = useAdminQuery<Categories>(`${base}/ctl/categories`);
+  if (!q.data) return q.error ? <LoadError error={q.error} /> : <Loading />;
+  return <CategoriesForm base={base} d={q.data} />;
+}
+
+/* ---------------- Users ---------------- */
+function BalanceBox({ base, user }: { base: string; user: BotUser }) {
+  const { call, closeModal, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  const [mode, setMode] = useState<1 | -1>(1);
+  const [amount, setAmount] = useState("");
+  return <>
+    <h3>Balance - {user.name || user.username || user.user_id}</h3><div className="note">Wallet: <b>{rupee(user.wallet_inr)}</b></div>
+    <div className="row" style={{ margin: "10px 0" }}><button className={mode > 0 ? "ib g" : "ib"} style={{ height: 40 }} onClick={() => setMode(1)}>{em("＋")} Add</button><button className={mode < 0 ? "ib r" : "ib"} style={{ height: 40 }} onClick={() => setMode(-1)}>− Deduct</button></div>
+    <input className="tx" {...numInput} placeholder="Amount (₹)" aria-label="Amount (₹)" value={amount} onChange={(e) => setAmount(e.target.value)} />
+    <div className="row" style={{ marginTop: 12 }}><button className="btn ghost" style={{ margin: 0 }} onClick={closeModal}>Cancel</button><button className="btn" style={{ margin: 0 }} disabled={busy !== null} onClick={async () => {
+      const value = Number.parseFloat(amount); if (!(value > 0)) return toast("Enter an amount", "bad");
+      if (await act("ok", () => call("POST", `${base}/ctl/users/${user.user_id}/balance`, { body: { amount_inr: mode * value } }), "Balance updated")) closeModal();
+    }}><Busy on={busy === "ok"}>Save</Busy></button></div>
+  </>;
+}
+function PricesBox({ base, user }: { base: string; user: BotUser }) {
+  const { call, closeModal } = useAdmin();
+  const { act, busy } = useShopAction();
+  const products = useAdminQuery<Products>(`${base}/ctl/products`);
+  const prices = useAdminQuery<{ prices: { plan_id: string; price: number }[] }>(`${base}/ctl/users/${user.user_id}/prices`);
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  if (!products.data || !prices.data) return <Loading />;
+  const current = new Map(prices.data.prices.map((x) => [x.plan_id, x.price]));
+  const rows = products.data.products.flatMap((p) => p.plans.map((x) => ({ id: x.id, product: p.name, duration: x.duration, base: x.price })));
+  const shown = (id: string) => typed[id] ?? (current.has(id) ? priceText(current.get(id)) : "");
+  return <>
+    <h3>Prices - {user.name || user.username || user.user_id}</h3><div className="note">Custom price for this user only (₹). Empty = normal bot price.</div>
+    <div style={{ maxHeight: "52vh", overflowY: "auto", margin: "10px 0" }}>{rows.map((r) => <div className="sw" key={r.id}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{r.product}</b><div className="note">{r.duration} · normal {r.base ? rupee(r.base) : "hidden"}</div></div>
+      <input className="tx" {...numInput} style={{ width: 92, height: 38 }} aria-label={`${r.product} ${r.duration} price`} value={shown(r.id)} onChange={(e) => setTyped({ ...typed, [r.id]: e.target.value })} /></div>)}</div>
+    <div className="row"><button className="btn ghost" style={{ margin: 0 }} onClick={closeModal}>Close</button><button className="btn" style={{ margin: 0 }} disabled={busy !== null} onClick={async () => {
+      const ok = await act("ok", async () => {
+        for (const r of rows) {
+          const value = shown(r.id).trim(), had = current.get(r.id);
+          if (value === "" && had !== undefined) await call("DELETE", `${base}/ctl/users/${user.user_id}/prices/${r.id}`);
+          else if (value !== "" && (had === undefined || Math.abs(Number.parseFloat(value) - had) > 0.001)) await call("POST", `${base}/ctl/users/${user.user_id}/prices`, { body: { plan_id: r.id, price: Number.parseFloat(value) } });
+        }
+      }, "Prices saved");
+      if (ok) closeModal();
+    }}><Busy on={busy === "ok"} text="SAVING">Save all</Busy></button></div>
+  </>;
+}
+export function UsersTab({ base }: { base: string }) {
+  const { call, openModal } = useAdmin();
+  const { act, busy } = useShopAction();
+  const [typed, setTyped] = useState("");
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<"all" | "reseller" | "banned">("all");
+  const q = useAdminQuery<{ users: BotUser[] }>(`${base}/ctl/users`, { q: search, filter });
+  const flags = (u: BotUser, body: Record<string, boolean>) => void act(`${u.user_id}`, () => call("POST", `${base}/ctl/users/${u.user_id}/flags`, { body }), "Saved");
+  return <>
+    <div className="row" style={{ marginBottom: 8 }}><input className="tx" placeholder="Search id / username / name" aria-label="Search id / username / name" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") setSearch(typed.trim()); }} />
+      <button className="ib" style={{ flex: "none", height: 44 }} aria-label="Search" onClick={() => setSearch(typed.trim())}>🔍</button></div>
+    <div className="row" style={{ marginBottom: 10 }}>{([["all", "All"], ["reseller", "Resellers"], ["banned", "Banned"]] as const).map(([id, label]) => <button key={id} className={filter === id ? "chip on" : "chip"} onClick={() => setFilter(id)}>{label}</button>)}</div>
+    <div>{!q.data ? (q.error ? <LoadError error={q.error} /> : null) : q.data.users.length ? q.data.users.map((u) => <div className="sub" key={u.user_id}>
+      <div className="h">{em("👤")} {u.name || u.username || u.user_id} {u.is_reseller ? <span className="tag p">RESELLER</span> : null}{u.is_banned ? <span className="tag r">BANNED</span> : null}</div>
+      <div className="st"><span>🆔 {u.user_id}</span><span>👛 {rupee(u.wallet_inr)}</span>{u.username ? <span>@{u.username}</span> : null}</div>
+      <div className="acts"><button className="ib g" onClick={() => openModal(<BalanceBox base={base} user={u} />)}>{em("💲")} Balance</button><button className="ib" onClick={() => openModal(<PricesBox base={base} user={u} />)}>{em("🏷")} Prices</button>
+        <button className="ib" disabled={busy !== null} onClick={() => flags(u, { is_reseller: !u.is_reseller })}>{u.is_reseller ? "Remove reseller" : "Make reseller"}</button>
+        <button className={u.is_banned ? "ib g" : "ib r"} disabled={busy !== null} onClick={() => flags(u, { is_banned: !u.is_banned })}>{u.is_banned ? "Unban" : "Ban"}</button></div></div>)
+      : <EmptyBox title="No users" />}</div>
+  </>;
+}

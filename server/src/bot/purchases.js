@@ -1,0 +1,231 @@
+// Buying a key inside a hosted bot. Order of events, so money can never be lost or taken twice:
+//  1. reserve: the customer's rupee wallet is debited and a 'pending' purchase is saved, in one committed step.
+//  2. fulfil: the key is ordered through the bot owner's own seller account (placeOrder: own stock or the API),
+//     which debits the owner's wallet at the owner's price.
+//  3. the purchase is completed with the key, or refunded to the customer when the owner's order was refused.
+// A Guild Glory plan takes the same road with the customer's Guild ID and no key: it follows the real shop's states (pending, running,
+// done, failed): done completes it, failed with the real shop's own refund gives the money back, anything unclear waits for the shop owner.
+// An order the API left uncertain stays pending; reconcile() settles it when the shop owner completes or refunds it.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { transaction } from '../db/pool.js';
+import { ApiError } from '../errors.js';
+import { placeOrder, settleOrder } from '../orders.js';
+import { logEvent } from '../routes/bot-shop.js';
+import { publicSettings } from '../settings.js';
+import { upstreamCall, upstreamConfig } from '../upstream.js';
+import { findPlan } from './catalog.js';
+import { directCall, directConfig, directOn } from './direct.js';
+import { payReferral } from './rewards.js';
+
+const WALLET_MAX = 99999999999;
+export const couponPricePaise = (paise, percent) => Math.round(Number(paise) * (100 - Math.max(0, Math.min(100, Number(percent)))) / 100);
+/** The customer's best unused coupon; it is applied automatically to their next purchase. */
+export const bestCoupon = async (db, botId, tgUserId) => (await db.query('SELECT code,percent FROM bot_coupons WHERE bot_id=$1 AND tg_user_id=$2 AND used_at IS NULL ORDER BY percent DESC,code LIMIT 1', [botId, tgUserId])).rows[0] ?? null;
+
+/** A fresh one-time code for the Confirm & Buy button; showing a new confirmation cancels the previous one. */
+export async function newBuyNonce(pool, botId, tgUserId) {
+  const nonce = randomBytes(6).toString('hex');
+  await pool.query('UPDATE bot_users SET buy_nonce=$3 WHERE bot_id=$1 AND tg_user_id=$2', [botId, tgUserId, nonce]);
+  return nonce;
+}
+
+/**
+ * Step 1. Returns { purchase, wallet } or { problem: 'stale' | 'gone' | 'short', price, wallet }.
+ * `nonce` is the code from the Confirm button (null when the server itself buys after a UPI payment).
+ * `guildId` is the Guild ID saved with a UPI payment; without it a Glory plan uses the one the customer typed for this plan ('guild' when there is none).
+ */
+export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildId = null) {
+  return transaction(pool, async client => {
+    const user = (await client.query('SELECT * FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2 FOR UPDATE', [bot.id, tgUserId])).rows[0];
+    if (!user || user.is_banned) return { problem: 'gone' };
+    if (nonce !== null && (!user.buy_nonce || user.buy_nonce !== nonce)) return { problem: 'stale' };
+    const found = await findPlan(client, bot, user, planId);
+    if (!found || !found.product.available) return { problem: 'gone' };
+    const guild = !found.plan.guild ? '' : guildId ?? (user.glory_plan_id === found.plan.id ? user.glory_guild_id : '');
+    if (found.plan.guild && !/^\d{1,30}$/.test(guild)) return { problem: 'guild' };
+    const coupon = await bestCoupon(client, bot.id, tgUserId);
+    const price = coupon ? couponPricePaise(found.plan.paise, coupon.percent) : found.plan.paise;
+    const wallet = Number(user.wallet_paise);
+    if (wallet < price) return { problem: 'short', price, wallet };
+    await client.query("UPDATE bot_users SET wallet_paise=$3,buy_nonce='',glory_plan_id=NULL,glory_guild_id='' WHERE bot_id=$1 AND tg_user_id=$2", [bot.id, tgUserId, wallet - price]);
+    if (coupon) await client.query('UPDATE bot_coupons SET used_at=now() WHERE bot_id=$1 AND code=$2', [bot.id, coupon.code]);
+    const purchase = (await client.query('INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,coupon_code,guild_id,direct_ref) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *',
+      [randomUUID(), bot.id, tgUserId, found.plan.id, `${found.product.name} — ${found.plan.label}`.slice(0, 300), price, coupon?.code ?? '', guild, found.plan.ref ?? ''])).rows[0];
+    return { purchase, wallet: wallet - price };
+  });
+}
+
+const walletOf = async (db, p) => Number((await db.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [p.bot_id, p.tg_user_id])).rows[0]?.wallet_paise ?? 0);
+
+/** Marks a pending purchase delivered: the sale is recorded and the buyer's referrer earns once. */
+export async function completePurchase(pool, bot, id, sellerOrderId, key) {
+  return transaction(pool, async client => {
+    const p = (await client.query('SELECT * FROM bot_purchases WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (!p || p.status !== 'pending') return { state: p?.status ?? 'refunded', purchase: p, changed: false };
+    const purchase = (await client.query("UPDATE bot_purchases SET status='completed',key_text=$2,seller_order_id=$3,settled_at=now() WHERE id=$1 RETURNING *", [id, key, sellerOrderId])).rows[0];
+    await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,plan_id,item,price_paise) VALUES ($1,$2,$3,$4,$5,$6)', [p.id, p.bot_id, p.tg_user_id, p.plan_id, p.item, p.price_paise]);
+    await payReferral(client, bot, p.tg_user_id, p.id, p.price_paise);
+    await logEvent(client, p.bot_id, `Sold ${p.item} to user ${p.tg_user_id} for ₹${(Number(p.price_paise) / 100).toFixed(2)}`);
+    return { state: 'completed', purchase, wallet: await walletOf(client, p), changed: true };
+  });
+}
+
+/** Gives a pending purchase's money (and coupon) back to the customer, once. */
+export async function refundPurchase(pool, id, reason) {
+  return transaction(pool, async client => {
+    const p = (await client.query('SELECT * FROM bot_purchases WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (!p || p.status !== 'pending') return { state: p?.status ?? 'refunded', purchase: p, changed: false };
+    const wallet = Number((await client.query('UPDATE bot_users SET wallet_paise=LEAST($4::bigint,wallet_paise+$3) WHERE bot_id=$1 AND tg_user_id=$2 RETURNING wallet_paise', [p.bot_id, p.tg_user_id, p.price_paise, WALLET_MAX])).rows[0]?.wallet_paise ?? 0);
+    if (p.coupon_code) await client.query('UPDATE bot_coupons SET used_at=NULL WHERE bot_id=$1 AND code=$2', [p.bot_id, p.coupon_code]);
+    const purchase = (await client.query("UPDATE bot_purchases SET status='refunded',settled_at=now() WHERE id=$1 RETURNING *", [id])).rows[0];
+    await logEvent(client, p.bot_id, `Order not delivered, ₹${(Number(p.price_paise) / 100).toFixed(2)} returned to user ${p.tg_user_id} (${p.item}): ${reason}`);
+    return { state: 'refunded', purchase, wallet, changed: true };
+  });
+}
+
+const sellerOrderKey = id => `bot-${id}`;
+
+/** Step 2 and 3. Returns { state: 'completed' | 'pending' | 'refunded', purchase, wallet }. */
+export async function fulfilPurchase(pool, fetcher, bot, purchase) {
+  if (purchase.direct_ref) return fulfilDirect(pool, fetcher, bot, purchase);
+  const seller = (await pool.query("SELECT * FROM users WHERE id=$1 AND status='active'", [bot.user_id])).rows[0];
+  if (!seller) return refundPurchase(pool, purchase.id, 'The shop account is not active');
+  if ((await publicSettings(pool)).maintenance_on) return refundPurchase(pool, purchase.id, 'The shop is under maintenance');
+  let result;
+  try {
+    result = await placeOrder(pool, { user: seller }, { planId: purchase.plan_id, idempotency_key: sellerOrderKey(purchase.id),
+      ...(purchase.guild_id ? { guild_id: purchase.guild_id } : {}) }, fetcher,
+      // A purchase the customer was already refunded for must never be ordered afterwards.
+      async db => { if ((await db.query('SELECT status FROM bot_purchases WHERE id=$1 FOR UPDATE', [purchase.id])).rows[0]?.status !== 'pending') throw new ApiError(409, 'This purchase is no longer waiting'); });
+  } catch (error) {
+    // placeOrder refuses before it takes anything from the owner's wallet, so the customer simply gets their money back.
+    if (error instanceof ApiError || error?.name === 'ZodError') {
+      const low = error.message === 'Insufficient balance or balance limit exceeded';
+      return refundPurchase(pool, purchase.id, low ? 'Your own shop wallet is too low to buy this key. Add balance to your wallet.' : error.message);
+    }
+    console.error(`bot_purchase_unclear ${purchase.id} ${error.message}`);   // settled later by reconcile()
+    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+  }
+  if (result.status === 'completed' && result.key) return completePurchase(pool, bot, purchase.id, result.order_id, result.key);
+  await pool.query("UPDATE bot_purchases SET seller_order_id=$2 WHERE id=$1 AND status='pending'", [purchase.id, result.order_id]);
+  if (purchase.guild_id) {
+    // The real shop may have finished the launch in its very first answer.
+    const seen = await reconcilePurchase(pool, fetcher, bot, { ...purchase, seller_order_id: result.order_id });
+    if (seen.changed) return seen;
+  }
+  return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+}
+
+const LAUNCH_RECHECK_MS = 15000;
+
+/* ---- A bot on the real admin shop's API: the order goes straight there with the bot owner's token; the owner's wallet in this shop is not used. ---- */
+const launchOf = found => ({ id: String(found.id).slice(0, 100), state: String(found.state ?? 'pending').slice(0, 30), refunded: found.refunded === true, detail: typeof found.detail === 'string' ? found.detail.slice(0, 200) : '' });
+async function fulfilDirect(pool, fetcher, bot, purchase) {
+  if (!directOn(bot)) return refundPurchase(pool, purchase.id, 'The real admin shop API is not connected for this bot');
+  let answer;
+  try {
+    answer = await directCall(await directConfig(pool, bot), 'POST', '/generate', { product_id: Number(purchase.direct_ref), quantity: 1, idempotency_key: purchase.id,
+      ...(purchase.guild_id ? { guild_id: purchase.guild_id } : {}) }, fetcher);
+  } catch (error) {
+    // No clear answer: the real shop may have made the key. Nothing is retried or refunded; the bot owner decides in Manage My Shop.
+    console.error(`bot_direct_unclear ${purchase.id} ${error.message}`);
+    await logEvent(pool, bot.id, `The real admin shop gave no clear answer for ${purchase.item} (user ${purchase.tg_user_id}). Check it in Products → Waiting orders.`);
+    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+  }
+  if (answer.refused) return refundPurchase(pool, purchase.id, `Real admin shop: ${answer.message}`);
+  const data = answer.data;
+  const key = !purchase.guild_id && Array.isArray(data?.keys) && typeof data.keys[0] === 'string' ? data.keys[0] : null;
+  if (key) return completePurchase(pool, bot, purchase.id, null, key);
+  if (purchase.guild_id && data?.launch?.id != null) {
+    const launch = launchOf(data.launch);
+    await pool.query("UPDATE bot_purchases SET launch=$2,checked_at=now() WHERE id=$1 AND status='pending'", [purchase.id, JSON.stringify(launch)]);
+    const seen = await reconcileDirect(pool, fetcher, bot, { ...purchase, launch, checked_at: new Date() });
+    if (seen.changed) return seen;
+  } else await logEvent(pool, bot.id, `The real admin shop answered without a key for ${purchase.item} (user ${purchase.tg_user_id}). Check it in Products → Waiting orders.`);
+  return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+}
+/** A direct order still pending. Only a Glory launch moves by itself, on the real shop's clear word; a key order waits for the bot owner. */
+async function reconcileDirect(pool, fetcher, bot, purchase) {
+  if (!purchase.guild_id || !purchase.launch?.id) return { state: 'pending', changed: false, purchase };
+  let launch = purchase.launch; let step = null;
+  const final = launch.state === 'done' || (launch.state === 'failed' && launch.refunded === true);
+  if (!final) {
+    if (!directOn(bot) || (purchase.checked_at && Date.now() - new Date(purchase.checked_at).getTime() < LAUNCH_RECHECK_MS)) return { state: 'pending', changed: false, purchase };
+    try {
+      const answer = await directCall(await directConfig(pool, bot), 'GET', `/glory?id=${encodeURIComponent(launch.id)}`, null, fetcher);
+      const data = answer.data;
+      const found = data?.launch ?? (Array.isArray(data?.launches) ? data.launches.find(item => String(item.id) === launch.id) : data);
+      if (typeof found?.state === 'string') {
+        const next = launchOf({ ...found, id: launch.id });
+        if (next.state !== launch.state) step = next.state;
+        launch = next;
+      }
+    } catch { /* asked again on the next round */ }
+    await pool.query("UPDATE bot_purchases SET launch=$2,checked_at=now() WHERE id=$1 AND status='pending'", [purchase.id, JSON.stringify(launch)]);
+  }
+  if (launch.state === 'done' && !launch.refunded) return completePurchase(pool, bot, purchase.id, null, '');
+  if (launch.state === 'failed' && launch.refunded) return refundPurchase(pool, purchase.id, 'The launch failed in the shop');
+  return { state: 'pending', changed: false, step, purchase: { ...purchase, launch } };
+}
+
+/**
+ * A Glory launch a bot ordered settles by itself from the real shop's states (pending, running, done, failed):
+ * 'done' completes the owner's order; 'failed' with refunded: true refunds it. Anything unclear stays pending for the shop owner.
+ */
+/** Returns { order, step }: `step` is the launch's new state when the real shop moved it on since the last look. */
+async function followLaunch(pool, fetcher, order) {
+  let step = null;
+  if (order.status !== 'pending' || !order.guild_id || !order.upstream_launch_id) return { order, step };
+  const known = order.delivery?.launch;
+  // The first answer may already be final; a final state is not asked for again.
+  let launch = order.upstream_state === 'done' || (order.upstream_state === 'failed' && known?.refunded === true) ? { state: order.upstream_state, refunded: known?.refunded === true, detail: known?.detail ?? '' } : null;
+  if (!launch) {
+    if (Date.now() - new Date(order.updated_at).getTime() < LAUNCH_RECHECK_MS) return { order, step };   // asked a moment ago
+    let state = order.upstream_state;
+    try {
+      const data = await upstreamCall(await upstreamConfig(pool), 'GET', `/glory?id=${encodeURIComponent(order.upstream_launch_id)}`, null, fetcher);
+      const found = data?.launch ?? (Array.isArray(data?.launches) ? data.launches.find(item => String(item.id) === order.upstream_launch_id) : data);
+      if (typeof found?.state === 'string') {
+        launch = { state: found.state.slice(0, 30), refunded: found.refunded === true, detail: typeof found.detail === 'string' ? found.detail.slice(0, 200) : '' };
+        state = launch.state;
+      }
+    } catch { /* asked again on the next round */ }
+    await pool.query(`UPDATE purchase_orders SET upstream_state=$2,delivery=$3,updated_at=now() WHERE id=$1 AND status='pending'`,
+      [order.id, state, JSON.stringify(launch ? { launch: { id: order.upstream_launch_id, state: launch.state, guild_id: order.guild_id, refunded: launch.refunded, detail: launch.detail } } : order.delivery ?? {})]);
+    if (launch && launch.state !== order.upstream_state) step = launch.state;
+  }
+  // Money moves only on the real shop's clear word: done and not refunded completes; failed and refunded gives the money back.
+  const action = launch?.state === 'done' && !launch.refunded ? 'complete' : launch?.state === 'failed' && launch.refunded ? 'refund' : null;
+  if (!action) return { order, step };
+  const note = action === 'complete' ? 'Completed automatically: the real shop reported the launch done' : 'Refunded automatically: the real shop reported the launch failed and refunded';
+  try { return { order: await settleOrder(pool, order.id, { action, note }, null), step }; }
+  catch (error) { if (!(error instanceof ApiError)) throw error; }   // settled by the owner in the same moment
+  return { order: (await pool.query('SELECT * FROM purchase_orders WHERE id=$1', [order.id])).rows[0], step };
+}
+
+/** Looks again at a purchase that is still pending. `changed` is true when it was settled just now; `step` is a Glory launch's new state when it moved on without finishing. */
+export async function reconcilePurchase(pool, fetcher, bot, purchase) {
+  if (purchase.direct_ref) return reconcileDirect(pool, fetcher, bot, purchase);
+  let order = purchase.seller_order_id
+    ? (await pool.query('SELECT * FROM purchase_orders WHERE id=$1', [purchase.seller_order_id])).rows[0]
+    : (await pool.query('SELECT * FROM purchase_orders WHERE user_id=$1 AND idempotency_key=$2', [bot.user_id, sellerOrderKey(purchase.id)])).rows[0];
+  if (!order) {
+    // Never reached the owner's account (the server stopped in between): after a safe wait the customer is refunded.
+    if (Date.now() - new Date(purchase.created_at).getTime() < 2 * 60000) return { state: 'pending', changed: false };
+    return refundPurchase(pool, purchase.id, 'The order was not placed');
+  }
+  let step = null;
+  if (purchase.guild_id) ({ order, step } = await followLaunch(pool, fetcher, order));
+  // A Glory launch has no key: it is done when the owner's order is completed.
+  if (order.status === 'completed' && (order.delivery?.key || purchase.guild_id)) return completePurchase(pool, bot, purchase.id, order.id, order.delivery?.key ?? '');
+  if (order.status === 'refunded') return refundPurchase(pool, purchase.id, purchase.guild_id && order.upstream_state === 'failed' ? 'The launch failed in the shop' : 'The order was refunded by the shop');
+  if (!purchase.seller_order_id) await pool.query("UPDATE bot_purchases SET seller_order_id=$2 WHERE id=$1 AND status='pending'", [purchase.id, order.id]);
+  return { state: 'pending', changed: false, step, purchase };
+}
+
+/** Buys a plan straight after a UPI payment for it arrived. Returns the outcome, or { state: 'kept', problem } when the money stays in the wallet. */
+export async function buyAfterPayment(pool, fetcher, bot, tgUserId, planId, guildId = '') {
+  const reserved = await reservePurchase(pool, bot, tgUserId, planId, null, guildId);
+  if (reserved.problem) return { state: 'kept', problem: reserved.problem, wallet: reserved.wallet };
+  return fulfilPurchase(pool, fetcher, bot, reserved.purchase);
+}

@@ -1,0 +1,101 @@
+import nodeTest, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createProduct, createUser, closeAll, harness, REAL, write, mapUpstream, providerKeys } from './helper.js';
+
+after(closeAll);
+const test = (name, fn) => nodeTest(name, { skip: !REAL && 'set TEST_DATABASE_URL to a disposable PostgreSQL database' }, fn);
+const login = async (api, username, password = 'seller-pass') => (await api.post('/api/auth/login')
+  .set('X-Session-Mode', 'bearer').send({ username, password }).expect(200)).body;
+const asUser = (api, token) => Object.fromEntries(['get', 'post', 'put', 'patch', 'delete'].map(method =>
+  [method, (path, body) => { const call = api[method](path).set('Authorization', `Bearer ${token}`); return method === 'get' ? call : call.send(body ?? {}); }]));
+const balance = async as => (await as.get('/api/me/overview').expect(200)).body.balance_cents;
+
+async function family(start = 4) {
+  const h = await harness({fetcher:providerKeys(['K-1','K-2','K-3'])});
+  const parent = await createUser(h.agent, 'fam_parent', { startingBalance: '20' });
+  await write(h.agent, 'put', '/api/admin/settings', { subseller_start_balance: start }).expect(200);
+  const product = await createProduct(h.agent, { price: '5.00', keys: ['K-1', 'K-2', 'K-3'] });
+  await mapUpstream(h.pool,product);
+  const as = asUser(h.api, (await login(h.api, parent.username)).token);
+  const child = (await as.post('/api/me/sub-sellers', { username: 'fam_child', password: 'child-pass' }).expect(201)).body;
+  const kid = asUser(h.api, (await login(h.api, 'fam_child', 'child-pass')).token);
+  return { ...h, parent, product, plan: product.plans[0], as, child, kid };
+}
+
+test('a sub-seller pays the default price and the seller earns the difference straight away', async () => {
+  const { as, kid, child, plan } = await family();
+  // No default yet: the sub-seller pays the normal price and there is no bonus.
+  assert.equal((await kid.get('/api/me/catalog').expect(200)).body.data[0].plans[0].price_cents, 500);
+  await as.put('/api/me/sub-sellers/default-prices', { prices: [{ planId: plan.id, price: '4.99' }] }).expect(400);
+  await as.put('/api/me/sub-sellers/default-prices', { prices: [{ planId: plan.id, price: '6.50' }] }).expect(200);
+  assert.equal((await kid.get('/api/me/catalog').expect(200)).body.data[0].plans[0].price_cents, 650);
+  await as.post(`/api/me/sub-sellers/${child.id}/balance`, { amount: '10', direction: 'give' }).expect(200);
+  assert.equal(await balance(as), '600');
+  const bought = (await kid.post('/api/me/purchase', { planId: plan.id }).expect(201)).body;
+  assert.equal(bought.price_cents, 650);
+  assert.equal(bought.balance_cents, '750');
+  assert.equal(await balance(as), '750');
+  const list = (await as.get('/api/me/sub-sellers').expect(200)).body;
+  assert.equal(list.bonus_cents, '150');
+  assert.equal(list.sub_keys, 1);
+  assert.equal(list.max, 50);
+  assert.equal(list.data[0].keys, 1);
+  assert.equal(list.data[0].spent_cents, '650');
+  assert.match((await as.get('/api/me/transactions').expect(200)).body.data[0].note, /^Sub-seller bonus:/);
+});
+
+test('a special price beats the default, and "Your price" charges the seller\'s own price with no bonus', async () => {
+  const { as, kid, child, plan } = await family();
+  await as.put('/api/me/sub-sellers/default-prices', { prices: [{ planId: plan.id, price: '6.50' }] }).expect(200);
+  await as.put(`/api/me/sub-sellers/${child.id}/prices`, { prices: [{ planId: plan.id, price: '4' }] }).expect(400);
+  await as.put(`/api/me/sub-sellers/${child.id}/prices`, { prices: [{ planId: plan.id, price: '5.75' }] }).expect(200);
+  assert.equal((await kid.get('/api/me/catalog').expect(200)).body.data[0].plans[0].price_cents, 575);
+  await as.patch(`/api/me/sub-sellers/${child.id}`, { useParentPrice: true }).expect(200);
+  await as.post(`/api/me/sub-sellers/${child.id}/balance`, { amount: '6', direction: 'give' }).expect(200);
+  const before = await balance(as);
+  assert.equal((await kid.post('/api/me/purchase', { planId: plan.id }).expect(201)).body.price_cents, 500);
+  assert.equal(await balance(as), before);
+  assert.equal((await as.get('/api/me/sub-sellers').expect(200)).body.bonus_cents, '0');
+});
+
+test('balance only moves between the two wallets and never goes below zero', async () => {
+  const { as, kid, child } = await family();
+  await as.post(`/api/me/sub-sellers/${child.id}/balance`, { amount: '100', direction: 'give' }).expect(409);
+  await as.post(`/api/me/sub-sellers/${child.id}/balance`, { amount: '6', direction: 'give' }).expect(200);
+  assert.equal(await balance(as), '1000');
+  assert.equal(await balance(kid), '1000');
+  await as.post(`/api/me/sub-sellers/${child.id}/balance`, { amount: '10.01', direction: 'take' }).expect(409);
+  await as.post(`/api/me/sub-sellers/${child.id}/balance`, { amount: '3', direction: 'take' }).expect(200);
+  assert.equal(await balance(as), '1300');
+  assert.equal(await balance(kid), '700');
+});
+
+test('a seller bans, re-opens, resets the password of and deletes only their own sub-sellers', async () => {
+  const { api, agent, as, kid, child } = await family();
+  const stranger = await createUser(agent, 'fam_stranger', { startingBalance: '5' });
+  const other = asUser(api, (await login(api, stranger.username)).token);
+  await other.patch(`/api/me/sub-sellers/${child.id}`, { status: 'banned' }).expect(404);
+  await other.post(`/api/me/sub-sellers/${child.id}/balance`, { amount: '1', direction: 'take' }).expect(404);
+  await other.delete(`/api/me/sub-sellers/${child.id}`).expect(404);
+  // A sub-seller cannot manage sub-sellers, and starts with API and Add Funds closed.
+  await kid.get('/api/me/sub-sellers/default-prices').expect(403);
+  const row = (await as.get('/api/me/sub-sellers').expect(200)).body.data[0];
+  assert.equal(row.api_enabled, false);
+  assert.equal(row.can_add_funds, false);
+  await kid.post('/api/me/deposits', { amount: '5', method: 'upi', reference: 'KID-UTR' }).expect(403);
+  await as.patch(`/api/me/sub-sellers/${child.id}`, { canAddFunds: true, apiEnabled: true }).expect(200);
+  await as.post(`/api/me/sub-sellers/${child.id}/password`, { password: 'fresh-pass' }).expect(200);
+  await kid.get('/api/me/overview').expect(401);
+  await login(api, 'fam_child', 'fresh-pass');
+  await as.patch(`/api/me/sub-sellers/${child.id}`, { status: 'banned' }).expect(200);
+  await api.post('/api/auth/login').set('X-Session-Mode', 'bearer').send({ username: 'fam_child', password: 'fresh-pass' }).expect(res => assert.notEqual(res.status, 200));
+  await as.delete(`/api/me/sub-sellers/${child.id}`).expect(204);
+  assert.equal(await balance(as), '2000');
+  assert.equal((await as.get('/api/me/sub-sellers').expect(200)).body.total, 0);
+});
+
+test('a sub-seller with sales cannot be deleted', async () => {
+  const { as, kid, child, plan } = await family(6);
+  await kid.post('/api/me/purchase', { planId: plan.id }).expect(201);
+  await as.delete(`/api/me/sub-sellers/${child.id}`).expect(409);
+});

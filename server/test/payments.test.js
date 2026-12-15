@@ -1,0 +1,111 @@
+import nodeTest, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { createUser, closeAll, harness, REAL, write } from './helper.js';
+import { parseOffers, quote } from '../src/payments.js';
+
+after(closeAll);
+const test = (name, fn) => nodeTest(name, { skip: !REAL && 'set TEST_DATABASE_URL to a disposable PostgreSQL database' }, fn);
+const KEY = 'test-gateway-key';
+const login = async (api, username) => (await api.post('/api/auth/login').set('X-Session-Mode', 'bearer').send({ username, password: 'seller-pass' }).expect(200)).body;
+const asUser = (api, token) => ({
+  get: path => api.get(path).set('Authorization', `Bearer ${token}`),
+  post: (path, body = {}) => api.post(path).set('Authorization', `Bearer ${token}`).send(body),
+});
+// Stands in for famgateway.in: remembers created orders and reports the state the test sets.
+function fakeGateway() {
+  const state = { orders: new Map(), calls: [], n: 0 };
+  const json = body => ({ ok: true, json: async () => body });
+  state.fetcher = async (url, init = {}) => {
+    state.calls.push({ url: String(url), init });
+    if (String(url).endsWith('/api/create-order')) {
+      assert.equal(init.headers['X-Api-Key'], KEY);
+      const amount = JSON.parse(init.body).amount; const id = `fg_TEST${++state.n}`;
+      state.orders.set(id, { status: 'pending', amount });
+      return json({ status: 'success', data: { order_id: id, upi_id: 'shop@fam', amount: String(amount), payable_amount: String(amount),
+        upi_intent: `upi://pay?pa=shop@fam&am=${amount}`, expires_at_ist: '01-01-2099 10:00:00' } });
+    }
+    const id = new URL(String(url)).searchParams.get('order_id'); const o = state.orders.get(id);
+    return json(o.status === 'success' ? { status: 'success', order_id: id, amount: Number(o.paid ?? o.amount).toFixed(2), utr: o.utr } : { status: o.status, order_id: id });
+  };
+  return state;
+}
+async function setup() {
+  const gw = fakeGateway();
+  const h = await harness({ fetcher: gw.fetcher, env: { FAMGATEWAY_API_KEY: KEY, RAILWAY_PUBLIC_DOMAIN: 'shop.example.test' } });
+  await write(h.agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
+  await createUser(h.agent, 'payer_one');
+  const as = asUser(h.api, (await login(h.api, 'payer_one')).token);
+  return { ...h, gw, as };
+}
+
+nodeTest('paying $1 always costs 100 rupees; the admin rate decides how much balance it adds', () => {
+  assert.deepEqual(parseOffers('3, 50=0.5'), [{ payCents: 300, bonusPct: 0 }, { payCents: 5000, bonusPct: 0.5 }]);
+  const at25 = { add_funds_map: '', inr_per_usd: 25, pro_inr_per_usd: null };
+  assert.deepEqual(quote({ tier: 'user' }, at25, '1'), { payCents: 100, creditCents: 400, inr: '100.00' });
+  assert.deepEqual(quote({ tier: 'user' }, at25, '3'), { payCents: 300, creditCents: 1200, inr: '300.00' });
+  assert.deepEqual(quote({ tier: 'user' }, at25, '50'), { payCents: 5000, creditCents: 20100, inr: '5000.00' });
+  assert.deepEqual(quote({ tier: 'user' }, at25, '100'), { payCents: 10000, creditCents: 40200, inr: '10000.00' });
+  // A different admin rate changes only what is received, never the rupees paid.
+  assert.deepEqual(quote({ tier: 'user' }, { ...at25, inr_per_usd: 50 }, '3'), { payCents: 300, creditCents: 600, inr: '300.00' });
+  assert.deepEqual(quote({ tier: 'pro' }, { add_funds_map: '3', inr_per_usd: 25, pro_inr_per_usd: 20 }, '3'), { payCents: 300, creditCents: 1500, inr: '300.00' });
+  assert.throws(() => quote({ tier: 'user' }, at25, '4'), /listed amounts/);
+  assert.throws(() => quote({ tier: 'user' }, { add_funds_map: '', inr_per_usd: null }, '3'), /not set up/);
+});
+
+test('paying $3 with balance at 25 rupees per dollar asks for 300 rupees and adds $12 exactly once', async () => {
+  const { as, gw } = await setup();
+  const order = (await as.post('/api/me/payments', { amount: '3' }).expect(201)).body;
+  assert.equal(order.inr, '300.00'); assert.equal(order.credit_cents, '1200'); assert.equal(order.status, 'pending');
+  assert.equal(order.upi_id, 'shop@fam'); assert.match(order.qr_url, /^https:\/\/famgateway\.in\/api\/qr-image\.php\?order_id=fg_TEST1$/);
+  assert.equal(JSON.parse(gw.calls[0].init.body).webhook_url, 'https://shop.example.test/api/webhooks/famgateway');
+  assert.equal((await as.get(`/api/me/payments/${order.id}`).expect(200)).body.status, 'pending');
+  assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '0');
+  Object.assign(gw.orders.get('fg_TEST1'), { status: 'success', utr: '428712345678' });
+  await new Promise(r => setTimeout(r, 2600));
+  const paid = (await as.get(`/api/me/payments/${order.id}`).expect(200)).body;
+  assert.equal(paid.status, 'paid'); assert.equal(paid.balance_cents, '1200');
+  await as.get(`/api/me/payments/${order.id}`).expect(200);
+  assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '1200');
+  const deposits = (await as.get('/api/me/deposits').expect(200)).body;
+  assert.equal(deposits.total, 1); assert.equal(deposits.data[0].status, 'approved'); assert.equal(deposits.data[0].credited_cents, '1200');
+});
+
+test('a signed gateway callback credits once; bad signatures, wrong amounts and other users get nothing', async () => {
+  const { api, agent, as } = await setup();
+  const order = (await as.post('/api/me/payments', { amount: '1' }).expect(201)).body;
+  const send = (body, key = KEY) => { const raw = JSON.stringify(body);
+    return api.post('/api/webhooks/famgateway').set('Content-Type', 'application/json').set('X-FamGateway-Signature', createHmac('sha256', key).update(raw).digest('hex')).send(raw); };
+  const event = { event: 'payment.success', order_id: 'fg_TEST1', amount: '100.00', payable_amount: '100.00', status: 'success', utr: '111122223333' };
+  await send(event, 'wrong-key').expect(401);
+  await api.post('/api/webhooks/famgateway').send(event).expect(401);
+  assert.equal((await send({ ...event, payable_amount: '1.00', amount: '1.00' }).expect(200)).body.outcome, 'mismatch');
+  assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '0');
+  assert.equal((await send(event).expect(200)).body.outcome, 'paid');
+  assert.equal((await send(event).expect(200)).body.outcome, 'already');
+  assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '400');
+  await createUser(agent, 'payer_two');
+  const other = asUser(api, (await login(api, 'payer_two')).token);
+  await other.get(`/api/me/payments/${order.id}`).expect(404);
+  await other.post(`/api/me/payments/${order.id}/cancel`).expect(404);
+  await other.post('/api/me/payments', { amount: '4' }).expect(400);
+});
+
+test('a cancelled order adds nothing unless the gateway later confirms the money arrived', async () => {
+  const { as, gw } = await setup();
+  const order = (await as.post('/api/me/payments', { amount: '5' }).expect(201)).body;
+  assert.equal((await as.post(`/api/me/payments/${order.id}/cancel`).expect(200)).body.status, 'cancelled');
+  assert.equal((await as.get(`/api/me/payments/${order.id}`).expect(200)).body.balance_cents, '0');
+  Object.assign(gw.orders.get('fg_TEST1'), { status: 'success', utr: '999988887777' });
+  await new Promise(r => setTimeout(r, 2600));
+  assert.equal((await as.get(`/api/me/payments/${order.id}`).expect(200)).body.balance_cents, '2000');
+});
+
+test('without a gateway key or a rupee rate no order is opened', async () => {
+  const h = await harness({ env: {} });
+  await createUser(h.agent, 'payer_three');
+  const as = asUser(h.api, (await login(h.api, 'payer_three')).token);
+  await as.post('/api/me/payments', { amount: '3' }).expect(409);
+  await write(h.agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
+  await as.post('/api/me/payments', { amount: '3' }).expect(503);
+});

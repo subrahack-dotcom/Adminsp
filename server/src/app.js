@@ -1,0 +1,101 @@
+import express from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import { randomUUID } from 'node:crypto';
+import { createAuth, databaseRateLimit } from './auth.js';
+import { ApiError, errorHandler } from './errors.js';
+import { readSettings } from './settings.js';
+import { describeDbError } from './db/pool.js';
+import { usersRouter } from './routes/users.js';
+import { productsRouter, stockRouter } from './routes/products.js';
+import { depositsRouter } from './routes/deposits.js';
+import { keysRouter, apiMonitorRouter } from './routes/keys.js';
+import { salesRouter } from './routes/sales.js';
+import { logsRouter } from './routes/logs.js';
+import { adminHostedBotsRouter } from './routes/hosting.js';
+import { hostingPlansRouter, managersRouter, settingsRouter, sourcesRouter } from './routes/manage.js';
+import { resellerRouter } from './routes/reseller.js';
+import { portalRouter } from './routes/portal.js';
+import { paymentWebhook } from './payments.js';
+import { adminOrdersRouter } from './routes/orders.js';
+import { createBotRuntime } from './bot/runtime.js';
+
+export const SERVER_VERSION = '2026-12-14.maint-3';
+export function createApp({ pool, config, fetcher = fetch, env = process.env }) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', config.trustProxyHops);
+  app.use((req, res, next) => { req.requestId = randomUUID(); res.set('X-Request-Id',req.requestId); next(); });
+  app.use(helmet());
+  app.use(cors((req, callback) => {
+    const origin = req.get('Origin');
+    const trusted = !origin || config.origins.includes(origin);
+    const wildcard = config.origins.includes('*');
+    if (!trusted && !wildcard) return callback(new ApiError(403, 'Untrusted request origin'));
+    // Wildcard access is for explicit bearer tokens, never ambient browser cookies.
+    callback(null, { origin: trusted ? true : '*', credentials: trusted,
+      methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
+      allowedHeaders: ['Content-Type','Authorization','X-Session-Mode'] });
+  }));
+  app.post('/api/webhooks/famgateway', ...paymentWebhook(pool, env));
+  app.use(express.json({ limit: '64kb', strict: true }));
+  app.use(cookieParser());
+  // version changes with every server release so a redeploy can be confirmed from outside; commit comes from Railway when it builds from GitHub.
+  app.get('/health', (req, res) => res.json({ ok: true, version: SERVER_VERSION, commit: String(env.RAILWAY_GIT_COMMIT_SHA ?? '').slice(0, 7) }));
+  // Hosted Telegram bots: Telegram calls this address for each bot; the handler checks that bot's own secret.
+  const bots = createBotRuntime({ pool, fetcher, env });
+  app.locals.botRuntime = bots;
+  app.post('/api/telegram/:botId', bots.webhook);
+  app.get('/health/ready', async (req, res) => {
+    try {
+      await pool.query('SELECT name FROM schema_migrations WHERE name=$1', ['002_shop.sql']).then(r => { if (!r.rows[0]) throw new Error('Not migrated'); });
+      res.json({ ok: true });
+    } catch (error) { console.error(`readiness_failed ${describeDbError(error)}`); res.status(503).json({ ok: false }); }
+  });
+  app.use('/api', (req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
+  const auth = createAuth(pool, config);
+  const { allow } = auth;
+  app.use('/api/auth/login', databaseRateLimit(pool,'login',300,15*60*1000));
+  app.use('/api/auth', auth.router);
+  app.use('/api/v1', databaseRateLimit(pool,'catalog',600,60000), resellerRouter(pool, { fetcher }));
+  // Shop users are locked out completely while maintenance is on.
+  app.use('/api/me', auth.authenticate, async (req, res, next) => {
+    const st = await readSettings(pool, ['maintenance_on', 'maintenance_message']);
+    if (st.maintenance_on) throw new ApiError(503, st.maintenance_message || 'The shop is under maintenance');
+    next();
+  }, databaseRateLimit(pool,'portal',600,60000), portalRouter(pool, { fetcher, env }));
+  app.use('/api/admin', auth.authenticate, (req, res, next) => {
+    if (!['admin','manager'].includes(req.admin.role)) throw new ApiError(403, 'Admin account required');
+    next();
+  }, databaseRateLimit(pool,'admin',600,60000));
+  app.use('/api/admin/account', auth.account);
+  app.use('/api/admin/orders', allow(), adminOrdersRouter(pool, fetcher));
+  app.use('/api/admin/users', allow('users'), usersRouter(pool, allow));
+  app.use('/api/admin/products', allow('products'), productsRouter(pool));
+  app.use('/api/admin/stock', allow('products'), stockRouter(pool));
+  app.use('/api/admin/deposits', allow('deposits'), depositsRouter(pool));
+  app.use('/api/admin/sales', allow('sales'), salesRouter(pool));
+  app.use('/api/admin/keys', allow('api'), keysRouter(pool));
+  app.use('/api/admin/api-monitor', allow('api'), apiMonitorRouter(pool));
+  app.use('/api/admin/logs', allow('logs'), logsRouter(pool));
+  app.use('/api/admin/settings', allow('settings'), settingsRouter(pool));
+  app.use('/api/admin/hosting-plans', allow('settings'), hostingPlansRouter(pool));
+  app.use('/api/admin/hosted-bots', allow('settings'), adminHostedBotsRouter(pool));
+  app.use('/api/admin/managers', allow(), managersRouter(pool));
+  app.use('/api/admin/sources', allow(), sourcesRouter(pool, process.env, fetcher));
+  app.get('/api/admin/dashboard', allow('dashboard'), async (req, res) => {
+    const row = (await pool.query(`SELECT (SELECT count(*) FROM users) AS users,(SELECT count(*) FROM products) AS products,
+      (SELECT COALESCE(sum(price_cents),0) FROM key_sales WHERE created_at>=date_trunc('day',now())) AS sales_cents,
+      (SELECT count(*) FROM key_sales WHERE created_at>=date_trunc('day',now())) AS sales,
+      (SELECT COALESCE(sum(amount_cents),0) FROM deposits WHERE status='approved' AND reviewed_at>=date_trunc('day',now())) AS deposit_cents,
+      (SELECT count(*) FROM deposits WHERE status='pending') AS pending,
+      (SELECT count(*) FROM api_usage WHERE day=current_date) AS active,
+      (SELECT count(*) FROM stock_keys WHERE sale_id IS NULL) AS stock`)).rows[0];
+    res.json({ totalUsers: Number(row.users), totalProducts: Number(row.products), salesTodayCents: String(row.sales_cents), salesToday: Number(row.sales),
+      depositedTodayCents: String(row.deposit_cents), pendingDeposits: Number(row.pending), activeToday: Number(row.active), stockLeft: Number(row.stock) });
+  });
+  app.use((req,res) => res.status(404).json({ error: 'Endpoint not found' }));
+  app.use(errorHandler);
+  return app;
+}

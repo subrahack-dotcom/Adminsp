@@ -1,0 +1,168 @@
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import express, { Router } from 'express';
+import { z } from 'zod';
+import { transaction } from './db/pool.js';
+import { ApiError } from './errors.js';
+import { publicSettings } from './settings.js';
+import { audit, balanceAfter, idSchema, money, one, toCents } from './validation.js';
+
+const GATEWAY = 'https://famgateway.in';
+// Paying $1 always costs this many rupees; the admin only sets how many rupees buy $1 of balance.
+export const PAY_INR_PER_USD = 100;
+// Offered until the admin saves an Add Funds map of their own.
+export const DEFAULT_ADD_FUNDS_MAP = '1, 3, 5, 10, 20, 30, 50=0.5, 100=0.5';
+
+/** "50=0.5" offers a $50 box with 0.5% extra balance on top; a bare "3" offers $3 with no extra. */
+export function parseOffers(map) {
+  return String(map ?? '').split(',').map(part => part.trim()).filter(Boolean).map(part => {
+    const [pay, bonus = '0'] = part.split('=').map(v => v.trim());
+    return { payCents: Math.round(Number(pay) * 100), bonusPct: Number(bonus) };
+  }).filter(o => Number.isSafeInteger(o.payCents) && o.payCents > 0 && Number.isFinite(o.bonusPct) && o.bonusPct >= 0);
+}
+/** What one Add Balance box costs in rupees and adds in dollars, from the admin's settings only. */
+export function quote(user, settings, amount) {
+  const payCents = toCents(amount);
+  const offer = parseOffers(settings.add_funds_map?.trim() || DEFAULT_ADD_FUNDS_MAP).find(o => o.payCents === payCents);
+  if (!offer) throw new ApiError(400, 'Choose one of the listed amounts');
+  // Rupees that buy $1 of balance: at 25, the 100 rupees paid for $1 add $4.
+  const rate = Number((user.tier === 'pro' ? settings.pro_inr_per_usd : null) ?? settings.inr_per_usd ?? 0);
+  if (!(rate > 0)) throw new ApiError(409, 'UPI payments are not set up yet');
+  const creditCents = Math.round(payCents * PAY_INR_PER_USD * (100 + offer.bonusPct) / (rate * 100));
+  if (!Number.isSafeInteger(creditCents) || creditCents < 1 || creditCents > 9999999999) throw new ApiError(400, 'Amount is not available');
+  return { payCents, creditCents, inr: (payCents * PAY_INR_PER_USD / 100).toFixed(2) };
+}
+
+function gatewayTime(text) {
+  const m = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}):(\d{2}):(\d{2})$/.exec(String(text ?? ''));
+  const date = m ? new Date(`${m[3]}-${m[2]}-${m[1]}T${m[4]}:${m[5]}:${m[6]}+05:30`) : null;
+  return date && date.getTime() > Date.now() ? date : new Date(Date.now() + 10 * 60000);
+}
+export function createGateway(env, fetcher) {
+  const key = env.FAMGATEWAY_API_KEY;
+  async function call(url, init) {
+    let response;
+    try { response = await fetcher(url, { ...init, signal: AbortSignal.timeout(15000) }); }
+    catch { throw new ApiError(502, 'The payment service could not be reached. Try again.'); }
+    let body = null; try { body = await response.json(); } catch { /* handled below */ }
+    if (!response.ok || !body || typeof body !== 'object') throw new ApiError(502, 'The payment service could not be reached. Try again.');
+    return body;
+  }
+  return {
+    ready: Boolean(key),
+    key,
+    async create(inr, webhookUrl) {
+      const body = await call(`${GATEWAY}/api/create-order`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Api-Key': key },
+        body: JSON.stringify({ amount: Number(inr), ...(webhookUrl ? { webhook_url: webhookUrl } : {}) }) });
+      const d = body.data;
+      if (body.status !== 'success' || !d || !/^[A-Za-z0-9_-]{4,64}$/.test(String(d.order_id ?? '')) || !(Number(d.payable_amount ?? d.amount) > 0)) {
+        throw new ApiError(502, 'The payment could not be started. Try again.');
+      }
+      return { orderId: String(d.order_id), payable: Number(d.payable_amount ?? d.amount).toFixed(2), upiId: String(d.upi_id ?? '').slice(0, 200),
+        upiIntent: String(d.upi_intent ?? '').slice(0, 1000), expiresAt: gatewayTime(d.expires_at_ist) };
+    },
+    // Paid only when the gateway reports success together with a bank reference.
+    async verify(orderId) {
+      const body = await call(`${GATEWAY}/api/verify-order.php?api_key=${encodeURIComponent(key)}&order_id=${encodeURIComponent(orderId)}`, { method: 'GET', headers: { 'X-Api-Key': key } });
+      const d = body.data && typeof body.data === 'object' ? body.data : body;
+      const status = String(d.status ?? d.payment_status ?? '').toLowerCase();
+      const reference = d.utr ?? d.transaction_id;
+      if (['success', 'paid', 'completed'].includes(status) && reference) return { state: 'paid', amount: d.payable_amount ?? d.amount, utr: String(reference).slice(0, 100) };
+      return { state: status === 'expired' ? 'expired' : 'pending' };
+    },
+  };
+}
+
+/** Credits the wallet for one gateway order exactly once; repeated confirmations change nothing. */
+export async function settle(pool, { gatewayOrderId, amount, utr }) {
+  return transaction(pool, async client => {
+    const order = (await client.query('SELECT * FROM payment_orders WHERE gateway_order_id=$1 FOR UPDATE', [gatewayOrderId])).rows[0];
+    if (!order) return { outcome: 'unknown' };
+    if (order.status === 'paid') return { outcome: 'already', order };
+    if (amount !== undefined && amount !== null && Math.abs(Number(amount) - Number(order.payable_inr)) > 0.005) return { outcome: 'mismatch', order };
+    const user = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [order.user_id]));
+    const credited = Number(order.credit_cents);
+    const after = balanceAfter(user.balance_cents, credited, 'credit');
+    const depositId = randomUUID();
+    const reference = `UPI ${utr || gatewayOrderId}`.slice(0, 100);
+    await client.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [user.id, after]);
+    await client.query(`INSERT INTO deposits(id,user_id,amount_cents,reference,note,method,status,reviewed_at,credited_cents)
+      VALUES ($1,$2,$3,$4,$5,'upi','approved',now(),$6)`, [depositId, user.id, order.pay_cents, reference, `Gateway order ${gatewayOrderId}`, credited]);
+    await client.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,deposit_id,note) VALUES ($1,$2,$3,$4,$5,$6)',
+      [randomUUID(), user.id, credited, after, depositId, `Deposit: ${reference}`]);
+    const row = one(await client.query("UPDATE payment_orders SET status='paid',utr=$2,deposit_id=$3,paid_at=now() WHERE id=$1 RETURNING *", [order.id, utr ?? null, depositId]));
+    await audit(client, { ip: null, admin: { username: 'gateway' } }, 'deposit_auto_approve', 'deposit', depositId, { username: user.username, amountCents: Number(order.pay_cents), creditedCents: credited });
+    return { outcome: 'paid', order: row };
+  });
+}
+
+const view = (o, balance) => ({ id: o.id, status: o.status, pay_cents: String(o.pay_cents), credit_cents: String(o.credit_cents), inr: String(o.payable_inr),
+  upi_id: o.upi_id, upi_intent: o.upi_intent, qr_url: `${GATEWAY}/api/qr-image.php?order_id=${encodeURIComponent(o.gateway_order_id)}`,
+  expires_at: o.expires_at, ...(balance !== undefined ? { balance_cents: String(balance) } : {}) });
+
+/** The signed-in shop user's own UPI orders. Amounts come from the admin's settings, never from the browser. */
+export function paymentsRouter(pool, { fetcher = fetch, env = process.env } = {}) {
+  const router = Router();
+  const gateway = createGateway(env, fetcher);
+  const domain = env.PUBLIC_BASE_URL?.replace(/\/+$/, '') ?? (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : null);
+  const activeUser = async req => {
+    const user = (await pool.query("SELECT * FROM users WHERE id=$1 AND status='active'", [req.admin.id])).rows[0];
+    if (!user) throw new ApiError(401, 'Sign in required');
+    return user;
+  };
+  router.post('/', async (req, res) => {
+    const user = await activeUser(req);
+    if (!user.can_add_funds) throw new ApiError(403, 'Add Funds is switched off for this account');
+    const input = z.object({ amount: money }).strict().parse(req.body);
+    const q = quote(user, await publicSettings(pool), input.amount);
+    if (!gateway.ready) throw new ApiError(503, 'UPI payments are not connected yet');
+    const made = await gateway.create(q.inr, domain ? `${domain}/api/webhooks/famgateway` : null);
+    // Only the newest order stays open; an older one that is paid late is still credited when the gateway confirms it.
+    await pool.query("UPDATE payment_orders SET status='cancelled' WHERE user_id=$1 AND status='pending'", [user.id]);
+    const row = one(await pool.query(`INSERT INTO payment_orders(id,user_id,pay_cents,credit_cents,payable_inr,gateway_order_id,upi_id,upi_intent,expires_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [randomUUID(), user.id, q.payCents, q.creditCents, made.payable, made.orderId, made.upiId, made.upiIntent, made.expiresAt]));
+    res.status(201).json(view(row));
+  });
+  router.get('/:id', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    let order = one(await pool.query('SELECT * FROM payment_orders WHERE id=$1 AND user_id=$2', [id, req.admin.id]));
+    const recent = Date.now() - new Date(order.created_at).getTime() < 24 * 3600000;
+    const due = !order.checked_at || Date.now() - new Date(order.checked_at).getTime() > 2500;
+    if (order.status !== 'paid' && gateway.ready && recent && due) {
+      await pool.query('UPDATE payment_orders SET checked_at=now() WHERE id=$1', [id]);
+      const seen = await gateway.verify(order.gateway_order_id);
+      if (seen.state === 'paid') {
+        const done = await settle(pool, { gatewayOrderId: order.gateway_order_id, amount: seen.amount, utr: seen.utr });
+        if (done.outcome === 'mismatch') console.error(`payment_amount_mismatch order=${order.gateway_order_id}`);
+        if (done.order) order = done.order;
+      } else if (seen.state === 'expired' && order.status === 'pending') {
+        order = one(await pool.query("UPDATE payment_orders SET status='expired' WHERE id=$1 AND status='pending' RETURNING *", [id]));
+      }
+    }
+    const balance = one(await pool.query('SELECT balance_cents FROM users WHERE id=$1', [req.admin.id])).balance_cents;
+    res.json(view(order, balance));
+  });
+  router.post('/:id/cancel', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    await pool.query("UPDATE payment_orders SET status='cancelled' WHERE id=$1 AND user_id=$2 AND status='pending'", [id, req.admin.id]);
+    res.json(view(one(await pool.query('SELECT * FROM payment_orders WHERE id=$1 AND user_id=$2', [id, req.admin.id]))));
+  });
+  return router;
+}
+
+/** Gateway callback. Mounted before the JSON parser because the signature covers the exact bytes received. */
+export function paymentWebhook(pool, env = process.env) {
+  return [express.raw({ type: () => true, limit: '64kb' }), async (req, res) => {
+    const key = env.FAMGATEWAY_API_KEY;
+    if (!key) throw new ApiError(503, 'UPI payments are not connected yet');
+    const given = String(req.get('X-FamGateway-Signature') ?? '');
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const expected = createHmac('sha256', key).update(raw).digest();
+    const supplied = /^[a-f0-9]{64}$/i.test(given) ? Buffer.from(given, 'hex') : Buffer.alloc(0);
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new ApiError(401, 'Invalid signature');
+    let event; try { event = JSON.parse(raw.toString('utf8')); } catch { throw new ApiError(400, 'Invalid JSON'); }
+    if (event?.status !== 'success' || typeof event.order_id !== 'string') return res.json({ ok: true, ignored: true });
+    const done = await settle(pool, { gatewayOrderId: event.order_id, amount: event.payable_amount ?? event.amount, utr: event.utr ?? event.transaction_id });
+    if (done.outcome === 'mismatch') console.error(`payment_amount_mismatch order=${String(event.order_id).slice(0, 64)}`);
+    res.json({ ok: true, outcome: done.outcome });
+  }];
+}

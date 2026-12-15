@@ -1,0 +1,259 @@
+import { Ban, Check, CircleDollarSign, KeyRound, Lock, Plus, RectangleHorizontal, Settings, Trash2, TrendingUp, User, Users, Wallet, type LucideIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ListState, Pager, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, type Paged } from "@/components/admin/core";
+
+export type SubSeller = {
+  id: string; username: string; status: string; balance_cents: string;
+  api_enabled?: boolean; can_add_funds?: boolean; use_parent_price?: boolean; keys?: number; spent_cents?: string; special_prices?: number;
+};
+export type SubSellerList = Paged<SubSeller> & { max?: number; bonus_cents?: string; sub_keys?: number };
+export type PriceRow = { plan_id: string; product: string; label: string; own_cents: number; price_cents: number | null };
+type Owner = { balance_cents: string; can_sub_sellers: boolean; parent_id: string | null; settings: { subSellerStartBalance?: number } };
+export const SUB_SELLER_LIMIT = 50;
+
+const I = ({ icon: Icon, plain }: { icon: LucideIcon; plain?: boolean }) => <span className={plain ? "ei p" : "ei"}><Icon aria-hidden="true" /></span>;
+/** "0.3" for 30 cents: the shortest way to write a price in an input. */
+export const shortPrice = (cents: number) => String(cents / 100);
+/** Which price a sub-seller is charged, in the seller's words. */
+export function pricingLabel(sub: Pick<SubSeller, "use_parent_price" | "special_prices">) {
+  if (sub.use_parent_price) return "Your price";
+  return sub.special_prices ? "Special price" : "Default price";
+}
+/** Rows whose price changed, as the server expects them; null when a price is invalid or below the seller's own price. */
+export function changedPrices(rows: PriceRow[], typed: Record<string, string>): { planId: string; price: string | null }[] | string {
+  const out: { planId: string; price: string | null }[] = [];
+  for (const row of rows) {
+    const text = (typed[row.plan_id] ?? "").trim();
+    const before = row.price_cents === null ? "" : shortPrice(row.price_cents);
+    if (text === before) continue;
+    if (!text) { out.push({ planId: row.plan_id, price: null }); continue; }
+    const price = amountInput(text);
+    if (!price) return `${row.product} ${row.label}: enter a price like 1.50`;
+    if (Math.round(Number(price) * 100) < row.own_cents) return `${row.product} ${row.label}: not lower than your price ${money(row.own_cents)}`;
+    out.push({ planId: row.plan_id, price });
+  }
+  return out;
+}
+
+/** One list of plans with a price box each; used for the default prices and for one sub-seller's special prices. */
+function PricesModal({ title, intro, path }: { title: string; intro: string; path: string }) {
+  const { call, closeModal, toast } = useAdmin();
+  const { run, busy } = useAction();
+  const prices = useAdminQuery<{ data: PriceRow[] }>(path);
+  const rows = prices.data?.data;
+  const [typed, setTyped] = useState<Record<string, string> | null>(null);
+  useEffect(() => {
+    if (rows && !typed) setTyped(Object.fromEntries(rows.map((row) => [row.plan_id, row.price_cents === null ? "" : shortPrice(row.price_cents)])));
+  }, [rows, typed]);
+  async function save() {
+    if (!rows || !typed) return;
+    const changed = changedPrices(rows, typed);
+    if (typeof changed === "string") return toast(changed, "bad");
+    if (!changed.length) return closeModal();
+    if (await run(() => call("PUT", path, { body: { prices: changed } }), "Prices saved")) closeModal();
+  }
+  return (
+    <div className="ss-modal">
+      <h3>{title}</h3>
+      <p className="ss-intro">{intro}</p>
+      <ListState query={prices} empty={!rows?.length} icon="price" emptyTitle="No plans to price yet" />
+      {rows?.length && typed ? (
+        <div className="ss-prices">
+          {rows.map((row) => (
+            <label className="ss-price" key={row.plan_id}>
+              <span><b>{row.product}</b><small>{row.label} · your price {money(row.own_cents)}</small></span>
+              <input className="tx" inputMode="decimal" aria-label={`${row.product} ${row.label}`} placeholder={shortPrice(row.own_cents)} value={typed[row.plan_id] ?? ""} onChange={(event) => setTyped({ ...typed, [row.plan_id]: event.target.value })} />
+            </label>
+          ))}
+        </div>
+      ) : null}
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>CLOSE</button><button type="button" className="btn" disabled={busy || !rows?.length} onClick={() => void save()}>SAVE ALL</button></div>
+    </div>
+  );
+}
+
+/** The most a seller can move in one go: their own balance when sending, the sub-seller's when taking back. */
+export const balanceLimit = (direction: "give" | "take", mine: string, theirs: string) => Math.max(0, Number(direction === "give" ? mine : theirs) || 0);
+
+function BalanceModal({ sub, mine }: { sub: SubSeller; mine: string }) {
+  const { call, closeModal, toast } = useAdmin();
+  const { run, busy } = useAction();
+  const [amount, setAmount] = useState("");
+  const [direction, setDirection] = useState<"give" | "take">("give");
+  const give = direction === "give";
+  const limit = balanceLimit(direction, mine, sub.balance_cents);
+  async function send() {
+    const value = amountInput(amount);
+    if (!value || Number(value) <= 0) return toast("Enter an amount like 5 or 2.50", "bad");
+    if (Math.round(Number(value) * 100) > limit) return toast(give ? `You only have ${money(limit)}` : `They only have ${money(limit)}`, "bad");
+    if (await run(() => call("POST", `/sub-sellers/${sub.id}/balance`, { body: { amount: value, direction } }), give ? "Balance sent" : "Balance taken back")) closeModal();
+  }
+  return (
+    <div className="ss-modal ss-bal">
+      <h3>Balance - {sub.username}</h3>
+      <div className="ss-tabs" role="group" aria-label="Direction">
+        <button type="button" className={give ? "on g" : ""} aria-pressed={give} onClick={() => setDirection("give")}><Plus aria-hidden="true" /> Send</button>
+        <button type="button" className={give ? "" : "on r"} aria-pressed={!give} onClick={() => setDirection("take")}>− Take back</button>
+      </div>
+      <p className="ss-intro">{give ? "Your balance" : "Their balance"}: <b>{money(limit)}</b> - you can't {give ? "send" : "take back"} more than this.</p>
+      <label className="ss-lbl" htmlFor="ss-amount">Amount ($)</label>
+      <div className="ss-amt">
+        <input id="ss-amount" className="tx" inputMode="decimal" placeholder="0.00" value={amount} onChange={(event) => setAmount(event.target.value)} />
+        <button type="button" className="ss-max" onClick={() => setAmount((limit / 100).toFixed(2))}>MAX</button>
+      </div>
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>CANCEL</button><button type="button" className="btn" disabled={busy} onClick={() => void send()}>{give ? "SEND" : "TAKE BACK"}</button></div>
+    </div>
+  );
+}
+
+function AccessModal({ sub }: { sub: SubSeller }) {
+  const { call, closeModal } = useAdmin();
+  const { run, busy } = useAction();
+  const [state, setState] = useState({ apiEnabled: Boolean(sub.api_enabled), canAddFunds: Boolean(sub.can_add_funds) });
+  async function flip(key: "apiEnabled" | "canAddFunds", next: boolean) {
+    if (await run(() => call("PATCH", `/sub-sellers/${sub.id}`, { body: { [key]: next } }), "Access saved")) setState({ ...state, [key]: next });
+  }
+  return (
+    <div className="ss-modal">
+      <h3>Access for {sub.username}</h3>
+      <p className="ss-intro">Choose what this sub-seller may use on their own.</p>
+      <div className="sw"><span>API</span><Toggle on={state.apiEnabled} disabled={busy} label="API" onChange={(next) => void flip("apiEnabled", next)} /></div>
+      <div className="sw"><span>Add Funds</span><Toggle on={state.canAddFunds} disabled={busy} label="Add Funds" onChange={(next) => void flip("canAddFunds", next)} /></div>
+      <div className="ss-foot one"><button type="button" className="ss-line" onClick={closeModal}>CLOSE</button></div>
+    </div>
+  );
+}
+
+function PasswordModal({ sub }: { sub: SubSeller }) {
+  const { call, closeModal, toast } = useAdmin();
+  const { run, busy } = useAction();
+  const [password, setPassword] = useState("");
+  async function save() {
+    if (password.length < 6) return toast("Password needs at least 6 characters", "bad");
+    if (await run(() => call("POST", `/sub-sellers/${sub.id}/password`, { body: { password } }), "Password changed")) closeModal();
+  }
+  return (
+    <div className="ss-modal">
+      <h3>New password for {sub.username}</h3>
+      <p className="ss-intro">They are signed out everywhere and must use the new password.</p>
+      <input className="tx" type="password" autoComplete="new-password" aria-label="New password" placeholder="New password" value={password} onChange={(event) => setPassword(event.target.value)} />
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>CLOSE</button><button type="button" className="btn" disabled={busy} onClick={() => void save()}>SAVE</button></div>
+    </div>
+  );
+}
+
+function DeleteModal({ sub }: { sub: SubSeller }) {
+  const { call, closeModal } = useAdmin();
+  const { run, busy } = useAction();
+  async function remove() {
+    if (await run(async () => { await call("DELETE", `/sub-sellers/${sub.id}`); return true; }, "Sub-seller deleted")) closeModal();
+  }
+  return (
+    <div className="ss-modal">
+      <h3>Delete {sub.username}?</h3>
+      <p className="ss-intro">Their remaining balance ({money(sub.balance_cents)}) returns to you. A sub-seller who has bought keys or made payments cannot be deleted; ban them instead.</p>
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>KEEP</button><button type="button" className="ss-danger" disabled={busy} onClick={() => void remove()}>YES, DELETE</button></div>
+    </div>
+  );
+}
+
+export type SubActions = Record<"balance" | "prices" | "yourPrice" | "ban" | "access" | "password" | "remove", (sub: SubSeller) => void>;
+export function SubSellerCard({ sub, busy, on }: { sub: SubSeller; busy?: boolean | undefined; on: SubActions }) {
+  const banned = sub.status === "banned";
+  return (
+    <div className="sub ss-sub" data-testid="sub-seller">
+      <div className="h"><I icon={User} /> <b>{sub.username}</b>{banned ? <span className="tag r">BANNED</span> : null}</div>
+      <div className="ss-facts"><span><I icon={Wallet} /> {money(sub.balance_cents)}</span><span><I icon={KeyRound} /> {sub.keys ?? 0} keys</span><span><I icon={TrendingUp} /> spent {money(sub.spent_cents ?? 0)}</span></div>
+      <div className="ss-facts"><span><I icon={sub.api_enabled ? Check : Ban} /> API</span><span><I icon={sub.can_add_funds ? Check : Ban} /> Add Funds</span><span><I icon={CircleDollarSign} /> {pricingLabel(sub)}</span></div>
+      <div className="ss-btns">
+        <button type="button" className="ib g" onClick={() => on.balance(sub)}><I icon={Wallet} /> Balance</button>
+        <button type="button" className="ib" onClick={() => on.prices(sub)}><I icon={CircleDollarSign} /> Prices</button>
+        <button type="button" className="ib w" disabled={busy} aria-pressed={Boolean(sub.use_parent_price)} onClick={() => on.yourPrice(sub)}><I icon={RectangleHorizontal} plain /> Your price: {sub.use_parent_price ? "ON" : "OFF"}</button>
+      </div>
+      <div className="ss-btns">
+        <button type="button" className="ib r" disabled={busy} onClick={() => on.ban(sub)}><I icon={Ban} plain /> {banned ? "Unban" : "Ban"}</button>
+        <button type="button" className="ib" onClick={() => on.access(sub)}><I icon={Settings} /> Access</button>
+        <button type="button" className="ib o" onClick={() => on.password(sub)}><I icon={Lock} /> Password</button>
+        <button type="button" className="ib r" onClick={() => on.remove(sub)}><I icon={Trash2} /> Delete</button>
+      </div>
+    </div>
+  );
+}
+
+type ViewProps = {
+  allowed: boolean; list: SubSellerList | undefined; start: number; mine: string; busy?: boolean | undefined;
+  form: { username: string; password: string }; onForm: (form: { username: string; password: string }) => void;
+  onCreate: () => void; onDefaults: () => void; on: SubActions;
+};
+export function SubSellersView({ allowed, list, start, mine, busy, form, onForm, onCreate, onDefaults, on }: ViewProps) {
+  const earned = Number(list?.bonus_cents ?? 0);
+  return (
+    <>
+      <div className="page-t portal-title"><I icon={Users} /> Sub-Sellers</div>
+      {allowed ? (
+        <>
+          <div className="card ss-card">
+            <h3><I icon={Wallet} /> Bonus from sub-sellers</h3>
+            <p className="ss-text">Every time a sub-seller buys a key you earn the difference between their price and yours. It is added to your balance straight away.</p>
+            <div className="ss-tiles">
+              <div className="card ss-tile"><span>Total earned</span><b className="g" data-testid="sub-bonus">{money(earned)}</b></div>
+              <div className="card ss-tile"><span>Keys sold by them</span><b>{list?.sub_keys ?? 0}</b></div>
+            </div>
+            {earned ? null : <p className="ss-text">No bonus yet. It shows up here when a sub-seller buys at a price above yours.</p>}
+          </div>
+          <div className="card ss-card">
+            <h3><I icon={CircleDollarSign} /> Default price for all sub-sellers</h3>
+            <p className="ss-text">Set one price per plan and every sub-seller pays it, unless you give someone a special price. It can't be lower than your own price.</p>
+            <button type="button" className="ss-line wide" onClick={onDefaults}>SET DEFAULT PRICES</button>
+          </div>
+          <div className="card ss-card">
+            <h3><I icon={Plus} /> Create Sub-Seller ({list?.total ?? 0}/{list?.max ?? SUB_SELLER_LIMIT})</h3>
+            <div className="ss-pair">
+              <input className="tx" aria-label="Sub-seller username" placeholder="Username" autoComplete="off" value={form.username} onChange={(event) => onForm({ ...form, username: event.target.value })} />
+              <input className="tx" aria-label="Sub-seller password" type="password" placeholder="Password" autoComplete="new-password" value={form.password} onChange={(event) => onForm({ ...form, password: event.target.value })} />
+            </div>
+            <p className="ss-text">The new seller starts with <b className="g">${start}</b>, taken from your balance ({money(mine)}).</p>
+            <button type="button" className="btn" disabled={busy} onClick={onCreate}><I icon={Plus} plain /> CREATE</button>
+          </div>
+        </>
+      ) : <div className="note">Sub-Sellers is switched off for your account.</div>}
+      {(list?.data ?? []).map((sub) => <SubSellerCard key={sub.id} sub={sub} busy={busy} on={on} />)}
+    </>
+  );
+}
+
+export function SubSellersPage() {
+  const { call, toast, openModal } = useAdmin();
+  const { run, busy } = useAction();
+  const overview = useAdminQuery<Owner>("/overview");
+  const [page, setPage] = useState(1);
+  const [form, setForm] = useState({ username: "", password: "" });
+  const subs = useAdminQuery<SubSellerList>("/sub-sellers", { page: String(page), limit: "20" });
+  const mine = overview.data?.balance_cents ?? "0";
+  async function create() {
+    if (!/^[a-zA-Z0-9_-]{3,80}$/.test(form.username.trim())) return toast("Username: 3 or more letters, numbers, _ or -", "bad");
+    if (form.password.length < 6) return toast("Password needs at least 6 characters", "bad");
+    if (await run(() => call("POST", "/sub-sellers", { body: { username: form.username.trim(), password: form.password } }), "Sub-seller created")) setForm({ username: "", password: "" });
+  }
+  const patch = (sub: SubSeller, body: Record<string, unknown>, done: string) => void run(() => call("PATCH", `/sub-sellers/${sub.id}`, { body }), done);
+  const on: SubActions = {
+    balance: (sub) => openModal(<BalanceModal sub={sub} mine={mine} />),
+    prices: (sub) => openModal(<PricesModal title={`Special prices for ${sub.username}`} intro="Only this sub-seller pays these prices. Not lower than your own price. Empty = default price." path={`/sub-sellers/${sub.id}/prices`} />),
+    yourPrice: (sub) => patch(sub, { useParentPrice: !sub.use_parent_price }, sub.use_parent_price ? "Your price switched off" : "They now pay your price"),
+    ban: (sub) => patch(sub, { status: sub.status === "banned" ? "active" : "banned" }, sub.status === "banned" ? "Sub-seller unbanned" : "Sub-seller banned"),
+    access: (sub) => openModal(<AccessModal sub={sub} />),
+    password: (sub) => openModal(<PasswordModal sub={sub} />),
+    remove: (sub) => openModal(<DeleteModal sub={sub} />),
+  };
+  return (
+    <>
+      <SubSellersView
+        allowed={Boolean(overview.data?.can_sub_sellers && !overview.data.parent_id)} list={subs.data} mine={mine} busy={busy}
+        start={overview.data?.settings.subSellerStartBalance ?? 0} form={form} onForm={setForm} onCreate={() => void create()} on={on}
+        onDefaults={() => openModal(<PricesModal title="Default price for sub-sellers" intro="Every sub-seller pays this price, unless you give them a special price or switch “Your price” on for them. Not lower than your own price. Empty = normal price." path="/sub-sellers/default-prices" />)}
+      />
+      <ListState query={subs} empty={!subs.data?.data.length} icon="users" emptyTitle="No sub-sellers yet" />
+      <Pager page={page} total={subs.data?.total ?? 0} limit={20} onPage={setPage} />
+    </>
+  );
+}
