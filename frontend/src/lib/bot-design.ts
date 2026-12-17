@@ -1,0 +1,121 @@
+// A hosted bot's own design, as the website shows and edits it. The standard texts, the buttons of each screen and what a
+// button does all come from the server (`designView` in server/src/bot/design.js); the server checks the same rules again on
+// save (`cleanDesign` there). Keep the two in step.
+import { BUTTON_COLORS } from "./purchase-notify";
+
+export type DesignColor = "none" | "red" | "green" | "blue" | "yellow";
+/** `icon` is the short number of one of the owner's own premium emojis, shown before the button's name. */
+export type DesignButton = { id: string; label: string; color: DesignColor; icon?: number | undefined };
+/** One of the bot owner's saved premium emojis: its short number, Telegram's ID, the normal emoji that stands in for it, and its picture. */
+export type BotEmoji = { n: number; id: string; fallback: string; image: string };
+export type EmojiData = { max: number; bot_username: string; admin_tg_id: string; emojis: BotEmoji[] };
+/** What stands for a premium emoji inside a message: {e12} is the owner's emoji number 12 (`emojiHtml` on the server). */
+export const emojiToken = (n: number): string => `{e${n}}`;
+export type DesignField = { key: string; help: string; sample: string };
+export type DesignScreen = {
+  id: string; title: string; note: string; max_text: number; text: string; rows: DesignButton[][]; custom: boolean;
+  default_text: string; default_rows: DesignButton[][]; fields: DesignField[]; locked: string[]; opens: Record<string, string>;
+  sample_rows: { label: string; color: DesignColor }[][];
+};
+/** `products_full_line`: the owner's one width for every product button of the Shop (missing on a server that does not have the setting yet). */
+export type DesignData = { max_label: number; max_per_row: number; colors: string[]; screens: DesignScreen[]; products_full_line?: boolean };
+
+/** A button in the editor's list. `half` buttons that follow each other sit side by side, two on a line. */
+export type DesignItem = DesignButton & { half: boolean };
+/** One screen while it is being edited: its text, the buttons in order, and the buttons that are switched off. */
+export type ScreenDraft = { text: string; items: DesignItem[]; hidden: DesignButton[] };
+
+/** Every colour a button can have, with the shade the preview paints. "none" is a button as Telegram draws it by itself. */
+export const DESIGN_COLORS: { id: DesignColor; label: string; shade: string }[] = [{ id: "none", label: "No color", shade: "#3b4a5a" }, ...BUTTON_COLORS];
+/** The button's name as Telegram shows it: a yellow button carries a 🟡 before its name. */
+export const designLabel = (b: { label: string; color: DesignColor }): string => `${b.color === "yellow" ? "🟡 " : ""}${b.label || "Button"}`;
+
+/** The saved lines of buttons as the editor's list; buttons of the standard design that are not on the screen are switched off. */
+export function draftOf(text: string, rows: DesignButton[][], standard: DesignButton[][]): ScreenDraft {
+  const items = rows.flatMap((row) => row.map((b) => ({ ...b, half: row.length > 1 })));
+  const used = new Set(items.map((b) => b.id));
+  return { text, items, hidden: standard.flat().filter((b) => !used.has(b.id)) };
+}
+export const standardDraft = (s: DesignScreen): ScreenDraft => draftOf(s.default_text, s.default_rows, s.default_rows);
+
+/** The editor's list as lines of buttons: two half buttons in a row share a line, anything else gets a line of its own. */
+export function rowsOf(items: DesignItem[]): DesignButton[][] {
+  const rows: DesignButton[][] = [];
+  let pair = false;   // true while the last line holds one half button that waits for a neighbour
+  for (const { half, ...button } of items) {
+    const last = rows[rows.length - 1];
+    if (half && pair && last) { last.push(button); pair = false; }
+    else { rows.push([button]); pair = half; }
+  }
+  return rows;
+}
+
+/** A button moved from one place of the list to another. */
+export function moveItem<T>(items: T[], from: number, to: number): T[] {
+  const moved = items[from];
+  if (moved === undefined || to < 0 || to >= items.length || from === to) return items;
+  const next = items.filter((_, i) => i !== from);
+  next.splice(to, 0, moved);
+  return next;
+}
+
+/** What is wrong with one screen, in the owner's words, or null when it can be saved. */
+export function screenProblem(s: DesignScreen, d: ScreenDraft, maxLabel = 40): string | null {
+  const text = d.text.trim();
+  if (!text) return `Write the message for the ${s.title} screen`;
+  if (text.length > s.max_text) return `The ${s.title} message can have at most ${s.max_text} characters`;
+  if (!d.items.length) return `Keep at least one button on the ${s.title} screen`;
+  for (const b of d.items) {
+    if (!b.label.trim()) return "Give every button a name";
+    if (b.label.trim().length > maxLabel) return `A button name can have at most ${maxLabel} characters`;
+  }
+  return null;
+}
+
+/** One screen as it is sent to the server. */
+export const screenBody = (d: ScreenDraft) => ({ text: d.text.trim(), rows: rowsOf(d.items.map((b) => ({ ...b, label: b.label.trim() }))) });
+/** True while the screen looks exactly as the standard one. */
+export const isStandard = (s: DesignScreen, d: ScreenDraft): boolean => JSON.stringify(screenBody(d)) === JSON.stringify({ text: s.default_text, rows: s.default_rows });
+
+export type TextPart = { text: string; emoji?: number; bold?: true; italic?: true; underline?: true; strike?: true; code?: true };
+const STYLE = { b: "bold", i: "italic", u: "underline", s: "strike", code: "code" } as const;
+type Tag = keyof typeof STYLE;
+/**
+ * The message as the bot will show it, with the {words} of the screen filled in with made-up values. Only <b>, <i>, <u>, <s>
+ * and <code> format text, and only when they are closed in order; anything else shows as typed (`designHtml` on the server).
+ * A premium emoji ({e12}) is a part of its own that carries the emoji's number.
+ */
+export function previewParts(text: string, fields: DesignField[]): TextPart[] {
+  const sample = new Map(fields.map((f) => [f.key, f.sample]));
+  const fill = (plain: string) => plain.replace(/\{(\w+)\}/g, (all, key: string) => sample.get(key) ?? all);
+  const parts: TextPart[] = [];
+  const open: Tag[] = [];
+  const add = (part: TextPart) => { for (const tag of open) part[STYLE[tag]] = true; parts.push(part); };
+  const push = (plain: string) => {
+    // Split on {e12}: the odd pieces are emoji numbers.
+    plain.split(/\{e(\d{1,6})\}/).forEach((piece, i) => {
+      if (i % 2) add({ text: "", emoji: Number(piece) });
+      else if (piece) add({ text: fill(piece) });
+    });
+  };
+  const tag = /<(\/?)(b|i|u|s|code)>/g;
+  let last = 0;
+  for (let m = tag.exec(text); m; m = tag.exec(text)) {
+    const name = m[2] as Tag, closing = m[1] === "/", top = open[open.length - 1];
+    const counts = closing ? top === name : top !== "code" && !open.includes(name);
+    push(text.slice(last, counts ? m.index : tag.lastIndex));
+    last = tag.lastIndex;
+    if (!counts) continue;
+    if (closing) open.pop(); else open.push(name);
+  }
+  push(text.slice(last));
+  return parts;
+}
+
+/** Emoji offered with one tap. Any other emoji can be typed into the name from the keyboard. */
+export const QUICK_EMOJI = ["🛍️", "🛒", "👤", "💳", "💰", "📦", "🎁", "🎰", "📖", "🏆", "🚀", "💎", "🛟", "🎫", "🔑", "⚡", "🔥", "⭐", "✅", "🔙"];
+/** Puts an emoji before a button's name; one of the quick emoji already there is replaced. */
+export function withEmoji(label: string, emoji: string, maxLabel = 40): string {
+  const old = QUICK_EMOJI.find((e) => label.startsWith(`${e} `));
+  return `${emoji} ${old ? label.slice(old.length + 1) : label}`.slice(0, maxLabel);
+}

@@ -5,8 +5,8 @@ import { em } from "./emoji";
 
 export type Plan = { id: string; label: string; days: number; price_cents: string };
 export type HostedBot = { id: string; name: string; bot_username: string; admin_telegram_id: string; running: boolean; expires_at: string; created_at: string; last_error: string; token_problem: boolean };
-export type HostingPayment = { id: string; bot_name: string; plan_label: string; days: number; price_cents: string; kind: "new" | "renew"; created_at: string };
-export type Hosting = { enabled: boolean; maxBots: number; plans: Plan[]; bots: HostedBot[]; payments: HostingPayment[] };
+export type HostingPayment = { id: string; bot_name: string; plan_label: string; days: number; price_cents: string; credit_cents?: string; kind: "new" | "renew"; created_at: string };
+export type Hosting = { enabled: boolean; maxBots: number; bot_credit_cents?: string; plans: Plan[]; bots: HostedBot[]; payments: HostingPayment[] };
 
 /** Rupees the way the bot's owner sees them: ₹1,234.5 */
 export const rupee = (value: number | string | null | undefined) =>

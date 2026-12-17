@@ -1,0 +1,164 @@
+import nodeTest, { after } from 'node:test';
+import plain from 'node:test';
+import assert from 'node:assert/strict';
+import { cleanKeys, OWN_LIMITS } from '../src/bot/own-stock.js';
+import { createProduct, createUser, closeAll, harness, REAL, write } from './helper.js';
+
+after(closeAll);
+const test = (name, fn) => nodeTest(name, { skip: !REAL && 'set TEST_DATABASE_URL to a disposable PostgreSQL database' }, fn);
+const TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
+// A stand-in for Telegram that records every call and never sees the network.
+function telegram() {
+  const calls = [];
+  const f = async (url, init) => {
+    const method = String(url).split('/').pop();
+    calls.push({ method, body: init?.body && !(init.body instanceof FormData) ? JSON.parse(init.body) : null });
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: method === 'getMe' ? { is_bot: true, username: 'my_shop_bot' } : true }) };
+  };
+  f.of = method => calls.filter(c => c.method === method);
+  return f;
+}
+const signIn = async (api, username) => {
+  const token = (await api.post('/api/auth/login').set('X-Session-Mode', 'bearer').send({ username, password: 'seller-pass' }).expect(200)).body.token;
+  const auth = r => r.set('Authorization', `Bearer ${token}`);
+  return { get: path => auth(api.get(path)), post: (path, body = {}) => auth(api.post(path)).send(body), del: path => auth(api.delete(path)) };
+};
+// A reseller with a hosted bot and NO product API key saved: own products must work for every reseller as they are.
+async function shop() {
+  const fetcher = telegram();
+  const h = await harness({ fetcher, env: { PUBLIC_URL: 'https://shop-server.example.test', SPIN_DELAY_MS: '0' } });
+  await createUser(h.agent, 'bot_owner', { startingBalance: '10' });
+  await createUser(h.agent, 'other_seller', { startingBalance: '10' });
+  await createProduct(h.agent, { price: '2.00', name: 'Windows Key' });
+  const plan = (await write(h.agent, 'post', '/api/admin/hosting-plans', { label: '1 Day', days: 1, price: '1.00' }).expect(201)).body;
+  await write(h.agent, 'put', '/api/admin/settings', { hosting_enabled: true, hosting_max_bots: 2, inr_per_usd: 25 }).expect(200);
+  const as = await signIn(h.api, 'bot_owner');
+  const bot = (await as.post('/api/me/hosting/bots', { planId: plan.id, name: 'Raj Keys', token: TOKEN, adminId: '8200000001', idempotencyKey: 'own-buy-01' }).expect(201)).body.bot;
+  const secret = fetcher.of('setWebhook')[0].body.secret_token;
+  let n = 0;
+  const from = { id: 555000111, first_name: 'Asha', username: 'asha_k' };
+  const update = payload => h.api.post(`/api/telegram/${bot.id}`).set('X-Telegram-Bot-Api-Secret-Token', secret).send({ update_id: ++n, ...payload });
+  const text = t => update({ message: { message_id: 1, chat: { id: from.id, type: 'private' }, from, text: t } });
+  const press = data => update({ callback_query: { id: 'cb1', from, data, message: { message_id: 7, chat: { id: from.id, type: 'private' } } } });
+  const lastEdit = () => fetcher.of('editMessageText').at(-1).body;
+  const lastSent = () => fetcher.of('sendMessage').filter(c => c.body.chat_id === from.id).at(-1).body.text;
+  const wallet = async () => Number((await h.pool.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, from.id])).rows[0].wallet_paise);
+  const sellerCents = async () => Number((await h.pool.query("SELECT balance_cents FROM users WHERE username='bot_owner'")).rows[0].balance_cents);
+  return { ...h, as, other: await signIn(h.api, 'other_seller'), bot, base: `/api/me/hosting/bots/${bot.id}`, from, text, press, lastEdit, lastSent, wallet, sellerCents };
+}
+const own = async t => (await t.as.get(`${t.base}/ctl/own`).expect(200)).body;
+
+plain('pasted keys are trimmed, emptied of blank lines and repeats; none, more than 500 or an over-long key is refused', () => {
+  assert.deepEqual(cleanKeys(' KEY-1 \r\n\nKEY-2\nKEY-1\n  '), ['KEY-1', 'KEY-2']);
+  assert.deepEqual(cleanKeys([' A ', 'B', 'A', '']), ['A', 'B']);
+  assert.equal(cleanKeys(Array.from({ length: 500 }, (_, i) => `K${i}`)).length, 500);
+  assert.throws(() => cleanKeys(''), /Paste at least one key/);
+  assert.throws(() => cleanKeys(Array.from({ length: 501 }, (_, i) => `K${i}`)), /at most 500 keys at a time/);
+  assert.throws(() => cleanKeys(['x'.repeat(501)]), /at most 500 characters/);
+  assert.deepEqual(OWN_LIMITS, { products: 50, plans: 20, upload: 500, stock: 5000, key_length: 500 });
+});
+
+test('a reseller makes own products with plans and prices, uploads keys, sees stock, and removes keys, plans and products; no other seller can touch them', async () => {
+  const t = await shop();
+  assert.deepEqual((await own(t)).products, []);
+  // A product starts with its first plan and price.
+  await t.as.post(`${t.base}/ctl/own`, { name: '', label: '1 Month', price: 199 }).expect(400);
+  await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: -1 }).expect(400);
+  const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: 199, reseller_price: 150 }).expect(201)).body;
+  await t.as.post(`${t.base}/ctl/own`, { name: 'netflix', label: 'Any', price: 5 }).expect(409);   // same name, whatever the capitals
+  const year = (await t.as.post(`${t.base}/ctl/own/${made.id}/plans`, { label: '1 Year', price: 999 }).expect(201)).body.id;
+  await t.as.post(`${t.base}/ctl/own/${made.id}/plans`, { label: '1 YEAR', price: 5 }).expect(409);
+  let list = await own(t);
+  assert.deepEqual(list.limits, OWN_LIMITS);
+  assert.deepEqual(list.products.map(p => [p.name, p.plans.map(pl => [pl.label, pl.price, pl.stock, pl.sold])]), [['Netflix', [['1 Month', 199, 0, 0], ['1 Year', 999, 0, 0]]]]);
+  // Keys: one per line, repeats and keys already in stock are skipped, at most 500 at a time.
+  const keys = `${t.base}/ctl/own/plans/${made.plan_id}/keys`;
+  assert.deepEqual((await t.as.post(keys, { keys: [' NF-1 ', 'NF-2', 'NF-1', ''] }).expect(201)).body, { added: 2, skipped: 0, stock: 2 });
+  assert.deepEqual((await t.as.post(keys, { keys: ['NF-2', 'NF-3'] }).expect(201)).body, { added: 1, skipped: 1, stock: 3 });
+  await t.as.post(keys, { keys: [] }).expect(400);
+  await t.as.post(keys, { keys: Array.from({ length: 501 }, (_, i) => `K${i}`) }).expect(400);
+  assert.equal((await t.as.post(`${t.base}/ctl/own/plans/${year}/keys`, { keys: Array.from({ length: 500 }, (_, i) => `Y${i}`) }).expect(201)).body.added, 500);
+  list = await own(t);
+  assert.deepEqual(list.products[0].plans.map(pl => pl.stock), [3, 500]);
+  // The product is in the bot's product list as the reseller's own, at the saved prices, with its stock and no cost.
+  const inShop = (await t.as.get(`${t.base}/ctl/products`).expect(200)).body.products.find(p => p.pid === made.id);
+  assert.equal(inShop.own, true);
+  assert.deepEqual(inShop.plans.map(pl => [pl.duration, pl.price, pl.reseller_price, pl.visible, pl.cost, pl.stock]), [['1 Month', 199, 150, true, 0, 3], ['1 Year', 999, 0, true, 0, 500]]);
+  // Unsold keys are listed oldest first; one can be removed, or all after an explicit yes.
+  const unsold = (await t.as.get(keys).expect(200)).body.keys;
+  assert.deepEqual(unsold.map(k => k.key), ['NF-1', 'NF-2', 'NF-3']);
+  await t.as.del(`${keys}/${unsold[1].id}`).expect(204);
+  await t.as.del(`${keys}/${unsold[1].id}`).expect(409);
+  assert.deepEqual((await t.as.get(keys).expect(200)).body.keys.map(k => k.key), ['NF-1', 'NF-3']);
+  await t.as.del(keys).expect(400);
+  assert.deepEqual((await t.as.del(`${keys}?all=yes`).expect(200)).body, { removed: 2 });
+  assert.equal((await own(t)).products[0].plans[0].stock, 0);
+  // Another seller cannot see or change any of it.
+  await t.other.get(`${t.base}/ctl/own`).expect(404);
+  await t.other.post(keys, { keys: ['X'] }).expect(404);
+  await t.other.del(`${t.base}/ctl/own/${made.id}`).expect(404);
+  // Deleting a plan, then the product, takes their prices and unsold keys with them.
+  await t.as.del(`${t.base}/ctl/own/plans/${year}`).expect(204);
+  assert.deepEqual((await own(t)).products[0].plans.map(pl => pl.label), ['1 Month']);
+  await t.as.del(`${t.base}/ctl/own/${made.id}`).expect(204);
+  assert.deepEqual((await own(t)).products, []);
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_own_keys WHERE bot_id=$1', [t.bot.id])).rows[0].n), 0);
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_plan_prices WHERE bot_id=$1', [t.bot.id])).rows[0].n), 0);
+});
+
+test('a sale from own stock gives the oldest uploaded key at once, takes nothing from the reseller\'s shop wallet, and stops selling when the keys run out', async () => {
+  const t = await shop();
+  const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: 199 }).expect(201)).body;
+  const planId = made.plan_id;
+  await t.as.post(`${t.base}/ctl/own/plans/${planId}/keys`, { keys: ['NF-OLD', 'NF-NEW'] }).expect(201);
+  await t.text('/start').expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  await t.pool.query("UPDATE users SET balance_cents=0 WHERE username='bot_owner'");   // an empty shop wallet does not matter for own stock
+  const buy = async () => { await t.press(`payw:${planId}`).expect(200); const confirm = t.lastEdit().reply_markup.inline_keyboard[0][0].callback_data; await t.press(confirm).expect(200); return t.lastSent(); };
+  let said = await buy();
+  assert.match(said, /Payment Successful!/); assert.match(said, /🎮 Game: Netflix\n\n⏳ Duration: 1 Month\n\n📦Quantity :1\n\n🔑 Key: <code>NF-OLD<\/code>/);
+  assert.equal(await t.wallet(), 30100); assert.equal(await t.sellerCents(), 0);
+  let plan = (await own(t)).products[0].plans[0];
+  assert.deepEqual([plan.stock, plan.sold], [1, 1]);
+  assert.equal((await t.pool.query('SELECT own_stock FROM bot_purchases WHERE bot_id=$1', [t.bot.id])).rows[0].own_stock, true);
+  // A delivered key is no longer among the unsold keys, so it cannot be deleted or sold again.
+  assert.deepEqual((await t.as.get(`${t.base}/ctl/own/plans/${planId}/keys`).expect(200)).body.keys.map(k => k.key), ['NF-NEW']);
+  said = await buy();
+  assert.match(said, /<code>NF-NEW<\/code>/);
+  assert.equal(await t.wallet(), 10200);
+  // No key left: the customer is not charged again.
+  await t.press(`payw:${planId}`).expect(200);
+  const row = t.lastEdit().reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data ?? '';
+  if (row.startsWith('buy:')) await t.press(row).expect(200);
+  assert.doesNotMatch(t.lastEdit().text, /Paid ₹/);
+  assert.equal(await t.wallet(), 10200); assert.equal(await t.sellerCents(), 0);
+  plan = (await own(t)).products[0].plans[0];
+  assert.deepEqual([plan.stock, plan.sold], [0, 2]);
+  // Deleting the product afterwards leaves the delivered keys with the customer.
+  await t.as.del(`${t.base}/ctl/own/${made.id}`).expect(204);
+  await t.press('keys').expect(200);
+  assert.match(t.lastEdit().text, /<code>NF-OLD<\/code>/); assert.match(t.lastEdit().text, /<code>NF-NEW<\/code>/);
+});
+
+// What a customer sees after pressing Shop Now: every button label on the screen.
+const buttons = t => (t.lastEdit().reply_markup?.inline_keyboard ?? []).flat();
+test('an own product shows in the bot\'s shop as soon as it is made, with or without keys, with categories off or on', async () => {
+  const t = await shop();
+  const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: 199 }).expect(201)).body;
+  await t.text('/start').expect(200);
+  // No keys yet: the product is listed, and its plan says Out of Stock.
+  await t.press('shop').expect(200);
+  assert.ok(buttons(t).some(b => b.text.includes('NETFLIX') && b.callback_data === `prod:${made.id}`), 'listed in the shop');
+  await t.press(`prod:${made.id}`).expect(200);
+  assert.match(t.lastEdit().text, /1 Month/); assert.match(t.lastEdit().text, /Out of Stock/);
+  // With a key: the plan can be picked.
+  await t.as.post(`${t.base}/ctl/own/plans/${made.plan_id}/keys`, { keys: ['NF-1'] }).expect(201);
+  await t.press(`prod:${made.id}`).expect(200);
+  assert.ok(buttons(t).some(b => b.callback_data === `plan:${made.plan_id}`), 'plan can be picked');
+  // Categories on: an own product not put in a category is under the last ("other") category.
+  await t.pool.query('UPDATE hosted_bots SET category_mode=true WHERE id=$1', [t.bot.id]);
+  await t.press('shop').expect(200);
+  assert.ok(buttons(t).some(b => b.callback_data === 'cat:other'), 'the other category is offered');
+  await t.press('cat:other').expect(200);
+  assert.ok(buttons(t).some(b => b.callback_data === `prod:${made.id}`), 'listed under the other category');
+});

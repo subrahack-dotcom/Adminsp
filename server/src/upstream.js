@@ -37,10 +37,30 @@ export async function upstreamCall(cfg, method, path, body, fetcher = fetch) {
 export const usdCents = item => Math.round(Number(item?.price_usd) * 100);
 export const isDisabled = item => item?.disable === true || item?.disabled === true || item?.disable === 'true' || item?.disabled === 'true';
 
+const catalogItems = async (cfg, fetcher) => { const data = await upstreamCall(cfg, 'GET', '/catalog?include=glory', null, fetcher); return Array.isArray(data?.products) ? data.products : []; };
+const itemName = item => String(item?.product_name ?? '').trim().slice(0, 200);
+const itemValid = item => { const cost = usdCents(item); return Boolean(String(item?.product_id ?? '') && itemName(item) && Number.isFinite(cost) && cost >= 0); };
+
+// What the parent shop offers, one line per product, for the admin to choose what to load. `loaded` marks a product already in this shop.
+export async function catalogPreview(db, cfg, fetcher) {
+  const items = await catalogItems(cfg, fetcher);
+  const have = new Set((await db.query("SELECT source_ref FROM products WHERE source='upstream'")).rows.map(r => r.source_ref));
+  const byName = new Map();
+  for (const item of items) {
+    if (!itemValid(item)) continue;
+    const name = itemName(item), row = byName.get(name) ?? { name, plans: 0, loaded: have.has(name.slice(0, 100)), off: true };
+    row.plans++; row.off = row.off && isDisabled(item); byName.set(name, row);
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // Pulls the parent catalog: one local product per product_name, one plan per parent product_id (duration).
-export async function syncCatalog(client, cfg, fetcher) {
-  const data = await upstreamCall(cfg, 'GET', '/catalog?include=glory', null, fetcher);
-  const items = Array.isArray(data?.products) ? data.products : [];
+// only: the product names the admin chose; every other product is left exactly as it is.
+// knownOnly: refresh the products this shop already has and never add a new product (used by automatic refreshes, so they cannot undo the admin's choice).
+export async function syncCatalog(client, cfg, fetcher, { only = null, knownOnly = false } = {}) {
+  const all = await catalogItems(cfg, fetcher);
+  const wanted = only ? new Set([...only].map(name => String(name).trim().slice(0, 200))) : null;
+  const items = wanted ? all.filter(item => wanted.has(itemName(item))) : all;
   let created = 0, updated = 0, skipped = 0;
   const productState = new Map(); // product id -> true while every plan seen is disabled
   try {
@@ -50,6 +70,7 @@ export async function syncCatalog(client, cfg, fetcher) {
       if (!ref || !name || !Number.isFinite(cost) || cost < 0) { skipped++; continue; }
       const off = isDisabled(item);
       let product = (await client.query("SELECT id FROM products WHERE source='upstream' AND source_ref=$1", [name.slice(0, 100)])).rows[0];
+      if (!product && knownOnly) continue;
       if (!product) {
         const id = randomUUID();
         await client.query("INSERT INTO products(id,name,sku,badge,source,source_ref,active,price_cents) VALUES ($1,$2,$3,'','upstream',$4,true,0)", [id, name, `up-${id}`.slice(0, 100), name.slice(0, 100)]);

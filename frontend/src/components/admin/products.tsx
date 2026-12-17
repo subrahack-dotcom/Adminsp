@@ -3,6 +3,7 @@ import { saveMarginAndApply } from "@/lib/source-margins";
 import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, type Paged } from "./core";
 import { Confirm, PricesModal } from "./users";
 import { parentBalanceText, type ParentBalanceReply } from "@/lib/parent-balance";
+import { ParentLoadBox } from "./parent-load";
 
 type Plan = { id: string; label: string; price_cents: string; reseller_price_cents: string | null; source_plan_id: string; stock: string };
 export type Product = { id: string; name: string; badge: string; source: string; source_ref: string; active: boolean; reset_enabled: boolean; plans: Plan[] };
@@ -286,10 +287,6 @@ function ParentShopCard() {
     setToken(""); setDurationMargins(null); setPct(null); setFixed(null); setUrl(null);
     toast(`Parent shop saved. Updated ${updated} plan prices.`, "ok"); await info.refetch();
   });
-  const sync = () => act("sync", async () => {
-    const r = await call<{ created: number; updated: number; total: number }>("POST", "/sources/upstream/sync");
-    toast(`Synced ${r.total} plans (${r.created} new, ${r.updated} updated)`, "ok"); await info.refetch();
-  });
   const checkBalance = () => act("bal", async () => {
     const [r, settings] = await Promise.all([call<ParentBalanceReply>("GET", "/sources/upstream/balance"), call<{ inr_per_usd: number | null }>("GET", "/settings")]);
     setBalance(parentBalanceText(r, settings.inr_per_usd));
@@ -307,7 +304,7 @@ function ParentShopCard() {
     </div>
     <div className="note" style={{ marginTop: 6 }}>Priority: individual plan → duration → default. Save puts the margins on all Parent shop prices right away, replacing prices edited directly in Products. Own stock, custom user prices and past orders stay unchanged.</div>
     <h4>Margins by duration</h4>
-    {!d.durations?.length ? <div className="note">Sync your catalog first to see all hours and days together.</div> : d.durations.map(duration => {
+    {!d.durations?.length ? <div className="note">Load products first to see all hours and days together.</div> : d.durations.map(duration => {
       const m = (durationMargins ?? d.durationMargins ?? {})[duration.key];
       return <div className="source-margin-row" key={duration.key}><div><b>{duration.label}</b><div className="note">{duration.count} plans · {m ? `${m.pct}% + $${m.fixed.toFixed(2)}` : "Default margin"}</div></div>
         <button className="ib" disabled={!!busy} onClick={() => openModal(<MarginEditor title={`Margin · ${duration.label}`} margin={m ?? { pct: d.markupPct, fixed: d.markupFixed }} onSave={async margin => {
@@ -315,11 +312,11 @@ function ParentShopCard() {
           toast("Duration margin ready. Save Parent shop to keep it.", "ok");
         }} />)}>Edit margin</button></div>;
     })}
-    {dirty ? <div className="note">Unsaved settings — press Save before Apply or Sync.</div> : null}
+    {dirty ? <div className="note">Unsaved settings — press Save before Apply or Load.</div> : null}
     <IndividualMargins />
     <div className="acts" style={{ marginTop: 12 }}>
       <button className="btn sm" disabled={!!busy} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save"}</button>
-      <button className="btn sm ghost" disabled={!!busy || !d.connected || dirty} onClick={() => void sync()}>{busy === "sync" ? "Syncing…" : "Sync products & prices"}</button>
+      <button className="btn sm ghost" disabled={!!busy || !d.connected || dirty} onClick={() => openModal(<ParentLoadBox onDone={() => void info.refetch()} />)}>Load products & prices</button>
       <button className="btn sm ghost" disabled={!!busy || !d.plans || dirty} onClick={() => openModal(<Confirm title="Apply saved margins" yes="Apply prices" text="Recalculate all Parent shop prices from the last synced USD costs? Individual margin exceptions are respected. Direct price edits in Products will be replaced; own stock and past orders stay unchanged." onYes={() => act("apply", async () => { const out = await call<{ updated: number }>("POST", "/sources/upstream/apply-margins"); toast(`Updated ${out.updated} plan prices`, "ok"); await info.refetch(); })} />)}>{busy === "apply" ? "Applying…" : "Apply saved margins"}</button>
       <button className="btn sm ghost" disabled={!!busy || !d.connected} onClick={() => void checkBalance()}>{busy === "bal" ? "Checking…" : "Parent balance"}</button>
     </div>

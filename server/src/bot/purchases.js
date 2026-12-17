@@ -12,9 +12,13 @@ import { ApiError } from '../errors.js';
 import { placeOrder, settleOrder } from '../orders.js';
 import { logEvent } from '../routes/bot-shop.js';
 import { publicSettings } from '../settings.js';
+import { SERVER_VERSION } from '../version.js';
 import { upstreamCall, upstreamConfig } from '../upstream.js';
+import { queuePurchaseAlert } from './alerts.js';
 import { findPlan } from './catalog.js';
 import { directCall, directConfig, directOn } from './direct.js';
+import { queueNotices } from './notify.js';
+import { giveOwnKey, lockOwnKey, ownKeyOf } from './own-stock.js';
 import { payReferral } from './rewards.js';
 
 const WALLET_MAX = 99999999999;
@@ -35,7 +39,7 @@ export async function newBuyNonce(pool, botId, tgUserId) {
  * `guildId` is the Guild ID saved with a UPI payment; without it a Glory plan uses the one the customer typed for this plan ('guild' when there is none).
  */
 export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildId = null) {
-  return transaction(pool, async client => {
+  const reserved = await transaction(pool, async client => {
     const user = (await client.query('SELECT * FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2 FOR UPDATE', [bot.id, tgUserId])).rows[0];
     if (!user || user.is_banned) return { problem: 'gone' };
     if (nonce !== null && (!user.buy_nonce || user.buy_nonce !== nonce)) return { problem: 'stale' };
@@ -43,36 +47,48 @@ export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildI
     if (!found || !found.product.available) return { problem: 'gone' };
     const guild = !found.plan.guild ? '' : guildId ?? (user.glory_plan_id === found.plan.id ? user.glory_guild_id : '');
     if (found.plan.guild && !/^\d{1,30}$/.test(guild)) return { problem: 'guild' };
+    // The bot owner's own stock: one unsold key is set aside in this same step, so the money is only taken when a key is really there.
+    const ownKey = found.plan.own ? await lockOwnKey(client, bot.id, found.plan.id) : null;
+    if (found.plan.own && !ownKey) return { problem: 'gone' };
     const coupon = await bestCoupon(client, bot.id, tgUserId);
     const price = coupon ? couponPricePaise(found.plan.paise, coupon.percent) : found.plan.paise;
     const wallet = Number(user.wallet_paise);
     if (wallet < price) return { problem: 'short', price, wallet };
     await client.query("UPDATE bot_users SET wallet_paise=$3,buy_nonce='',glory_plan_id=NULL,glory_guild_id='' WHERE bot_id=$1 AND tg_user_id=$2", [bot.id, tgUserId, wallet - price]);
     if (coupon) await client.query('UPDATE bot_coupons SET used_at=now() WHERE bot_id=$1 AND code=$2', [bot.id, coupon.code]);
-    const purchase = (await client.query('INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,coupon_code,guild_id,direct_ref) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *',
-      [randomUUID(), bot.id, tgUserId, found.plan.id, `${found.product.name} — ${found.plan.label}`.slice(0, 300), price, coupon?.code ?? '', guild, found.plan.ref ?? ''])).rows[0];
+    // nonce === null: the server buys right after a UPI payment made for this plan.
+    const purchase = (await client.query('INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,coupon_code,guild_id,direct_ref,paid_by,own_stock) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *',
+      [randomUUID(), bot.id, tgUserId, found.plan.id, `${found.product.name} — ${found.plan.label}`.slice(0, 300), price, coupon?.code ?? '', guild, found.plan.ref ?? '', nonce === null ? 'upi' : 'wallet', Boolean(ownKey)])).rows[0];
+    if (ownKey) await giveOwnKey(client, ownKey.id, purchase.id);
     return { purchase, wallet: wallet - price };
   });
+  if (reserved.purchase) await queuePurchaseAlert(pool, 'payment', reserved.purchase);
+  return reserved;
 }
 
 const walletOf = async (db, p) => Number((await db.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [p.bot_id, p.tg_user_id])).rows[0]?.wallet_paise ?? 0);
 
 /** Marks a pending purchase delivered: the sale is recorded and the buyer's referrer earns once. */
 export async function completePurchase(pool, bot, id, sellerOrderId, key) {
-  return transaction(pool, async client => {
+  const done = await transaction(pool, async client => {
     const p = (await client.query('SELECT * FROM bot_purchases WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!p || p.status !== 'pending') return { state: p?.status ?? 'refunded', purchase: p, changed: false };
-    const purchase = (await client.query("UPDATE bot_purchases SET status='completed',key_text=$2,seller_order_id=$3,settled_at=now() WHERE id=$1 RETURNING *", [id, key, sellerOrderId])).rows[0];
+    const purchase = (await client.query("UPDATE bot_purchases SET status='completed',key_text=$2,seller_order_id=$3,settled_at=now(),served_by=$4 WHERE id=$1 RETURNING *", [id, key, sellerOrderId, SERVER_VERSION])).rows[0];
     await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,plan_id,item,price_paise) VALUES ($1,$2,$3,$4,$5,$6)', [p.id, p.bot_id, p.tg_user_id, p.plan_id, p.item, p.price_paise]);
     await payReferral(client, bot, p.tg_user_id, p.id, p.price_paise);
     await logEvent(client, p.bot_id, `Sold ${p.item} to user ${p.tg_user_id} for ₹${(Number(p.price_paise) / 100).toFixed(2)}`);
+    // Purchase notifications: only a purchase that delivered a key is announced (a Glory launch has no key).
+    const note = key ? (await queueNotices(client, purchase)).why : 'A Guild Glory order delivers no key, so it is not announced.';
+    if (note) await client.query('UPDATE bot_purchases SET notice_note=$2 WHERE id=$1', [id, note]);
     return { state: 'completed', purchase, wallet: await walletOf(client, p), changed: true };
   });
+  if (done.changed) await queuePurchaseAlert(pool, 'purchase', done.purchase);
+  return done;
 }
 
 /** Gives a pending purchase's money (and coupon) back to the customer, once. */
 export async function refundPurchase(pool, id, reason) {
-  return transaction(pool, async client => {
+  const done = await transaction(pool, async client => {
     const p = (await client.query('SELECT * FROM bot_purchases WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!p || p.status !== 'pending') return { state: p?.status ?? 'refunded', purchase: p, changed: false };
     const wallet = Number((await client.query('UPDATE bot_users SET wallet_paise=LEAST($4::bigint,wallet_paise+$3) WHERE bot_id=$1 AND tg_user_id=$2 RETURNING wallet_paise', [p.bot_id, p.tg_user_id, p.price_paise, WALLET_MAX])).rows[0]?.wallet_paise ?? 0);
@@ -81,12 +97,22 @@ export async function refundPurchase(pool, id, reason) {
     await logEvent(client, p.bot_id, `Order not delivered, ₹${(Number(p.price_paise) / 100).toFixed(2)} returned to user ${p.tg_user_id} (${p.item}): ${reason}`);
     return { state: 'refunded', purchase, wallet, changed: true };
   });
+  if (done.changed) await queuePurchaseAlert(pool, 'refund', done.purchase, { reason });
+  return done;
 }
 
 const sellerOrderKey = id => `bot-${id}`;
 
+/** A sale from the bot owner's own stock: the key set aside when the customer paid is delivered. Nothing is ordered from this shop and the owner's wallet here is not used. */
+async function fulfilOwn(pool, bot, purchase) {
+  const key = await ownKeyOf(pool, purchase.id);
+  // The owner deleted the product in the same moment: the customer gets the money back.
+  return key ? completePurchase(pool, bot, purchase.id, null, key) : refundPurchase(pool, purchase.id, 'The key is no longer in your own stock');
+}
+
 /** Step 2 and 3. Returns { state: 'completed' | 'pending' | 'refunded', purchase, wallet }. */
 export async function fulfilPurchase(pool, fetcher, bot, purchase) {
+  if (purchase.own_stock) return fulfilOwn(pool, bot, purchase);
   if (purchase.direct_ref) return fulfilDirect(pool, fetcher, bot, purchase);
   const seller = (await pool.query("SELECT * FROM users WHERE id=$1 AND status='active'", [bot.user_id])).rows[0];
   if (!seller) return refundPurchase(pool, purchase.id, 'The shop account is not active');
@@ -205,6 +231,7 @@ async function followLaunch(pool, fetcher, order) {
 
 /** Looks again at a purchase that is still pending. `changed` is true when it was settled just now; `step` is a Glory launch's new state when it moved on without finishing. */
 export async function reconcilePurchase(pool, fetcher, bot, purchase) {
+  if (purchase.own_stock) return fulfilOwn(pool, bot, purchase);   // the server stopped between taking the money and giving the key
   if (purchase.direct_ref) return reconcileDirect(pool, fetcher, bot, purchase);
   let order = purchase.seller_order_id
     ? (await pool.query('SELECT * FROM purchase_orders WHERE id=$1', [purchase.seller_order_id])).rows[0]

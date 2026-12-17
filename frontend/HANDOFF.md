@@ -3,7 +3,7 @@
 Written 2026-12-14 08:34 UTC by the previous agent. The owner is short on credits: read this file, then continue. Do not repeat the research below; all of it is saved in this repository.
 
 ## The project in five lines
-- Seller/admin shop panel. Frontend: this TanStack Start app. Backend: the owner's own Express + PostgreSQL server in `server/`, deployed on Railway at https://project-revival-production-19355883.up.railway.app.
+- Seller/admin shop panel. Frontend: this TanStack Start app. Backend: the owner's own Express + PostgreSQL server in `server/`, deployed on Railway at https://adminshops.up.railway.app.
 - Owner's hard rules (`docs/handoff/memory/`): the Railway server stays; never use Lovable Cloud; keep everything as files in this repo; reply to the owner in Hindi, in plain non-technical words.
 - The shop resells a "real Admin Shop": reseller -> owner's Railway server -> real shop -> back. Resellers must never see the real shop's name or address.
 - Architecture rules: `AGENTS.md`. Open tasks: `roadmap.md`. Migration record: `.lovable/migrate-external-project/ledger.json`.

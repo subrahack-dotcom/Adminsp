@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useAdmin, useAdminQuery } from "@/components/admin/core";
 import { CategoriesTab, ProductsTab, UsersTab } from "./bot-catalog";
+import { AlertsTab } from "./bot-alerts";
+import { DesignTab } from "./bot-design";
+import { NotifyTab } from "./bot-notify";
+import { ButtonsEditor, ButtonsPreview } from "./message-buttons";
+import { buttonsProblem, tidyButtons, type NotifyButton } from "@/lib/purchase-notify";
 import { em } from "./emoji";
 import { REMOVE_SHOP_KEY_FIRST, apiKeyBoxes } from "@/lib/bot-load-source";
 import { Busy, LoadError, Loading, rupee, useShopAction } from "./shared";
 
-type Info = { id: string; shop_name: string; bot_username: string; admin_tg_id: string; running: boolean };
+type Info = { id: string; shop_name: string; bot_username: string; admin_tg_id: string; running: boolean; notify_allowed?: boolean; alerts_allowed?: boolean };
 type Dashboard = {
   revenue_inr: number; revenue_today_inr: number; orders_today: number; revenue_month_inr: number; orders_month: number; orders: number;
   users: number; resellers: number; banned: number; wallet_inr: number; plans_live: number; plans_total: number;
@@ -13,9 +18,11 @@ type Dashboard = {
   recent: { item: string; user_id: string; date: string; price_inr: number }[];
 };
 type Settings = { settings: Record<string, string>; api_auto: boolean; direct_allowed: boolean; direct_on: boolean };
-type BroadcastState = { state: "idle" | "running" | "done"; total: number; sent: number; failed: number; blocked: number };
-type TabId = "dash" | "prod" | "cat" | "users" | "pay" | "bc" | "ctl";
-const TABS: [TabId, string][] = [["dash", "📊 Sales"], ["prod", "📦 Products"], ["cat", "🗂 Categories"], ["users", "👥 Users"], ["pay", "💳 Payment"], ["bc", "📣 Broadcast"], ["ctl", "🛠 Control"]];
+type BroadcastState = { state: "idle" | "running" | "done"; total: number; sent: number; failed: number; blocked: number; max_buttons?: number; button_colors?: string[]; can_test?: boolean };
+type TabId = "dash" | "prod" | "cat" | "users" | "pay" | "dsg" | "bc" | "ntf" | "alr" | "ctl";
+const TABS: [TabId, string][] = [["dash", "📊 Sales"], ["prod", "📦 Products"], ["cat", "🗂 Categories"], ["users", "👥 Users"], ["pay", "💳 Payment"], ["dsg", "🎨 Design"], ["bc", "📣 Broadcast"], ["ntf", "🔔 Notify"], ["alr", "🚨 Alerts"], ["ctl", "🛠 Control"]];
+/** The Notify tab exists only on bots the admin opened purchase notifications for, the Alerts tab only on bots the admin opened admin alerts for. */
+export const botTabs = (notifyAllowed: boolean, alertsAllowed = false) => TABS.filter(([id]) => (id !== "ntf" || notifyAllowed) && (id !== "alr" || alertsAllowed));
 
 function SalesTab({ base }: { base: string }) {
   const q = useAdminQuery<Dashboard>(`${base}/ctl/dashboard`);
@@ -97,12 +104,13 @@ function PaymentTab({ base }: { base: string }) {
   return <PaymentForm base={base} data={q.data} />;
 }
 
-function BroadcastTab({ base }: { base: string }) {
+export function BroadcastTab({ base }: { base: string }) {
   const { call, toast } = useAdmin();
   const { act, busy } = useShopAction();
   const dash = useAdminQuery<Dashboard>(`${base}/ctl/dashboard`);
   const status = useAdminQuery<BroadcastState>(`${base}/broadcast`);
   const [text, setText] = useState("");
+  const [buttons, setButtons] = useState<NotifyButton[]>([]);
   const x = status.data;
   const running = x?.state === "running";
   const refetch = status.refetch;
@@ -113,19 +121,33 @@ function BroadcastTab({ base }: { base: string }) {
   }, [running, refetch]);
   if (!dash.data) return dash.error ? <LoadError error={dash.error} /> : <Loading />;
   const users = dash.data.users, done = x ? x.sent + x.failed + x.blocked : 0;
-  return <div className="card"><h3>{em("📣")} Broadcast</h3>
+  // Buttons need the new server; an older one does not say how many it takes, so the editor stays hidden there.
+  const maxButtons = x?.max_buttons ?? 0;
+  /** The message as it will be sent, or nothing (after saying why) when it is not ready. */
+  const ready = () => {
+    const message = text.trim(); if (!message) { toast("Write a message first", "bad"); return null; }
+    const problem = buttonsProblem(buttons, maxButtons || 2); if (problem) { toast(problem, "bad"); return null; }
+    return buttons.length ? { text: message, buttons: tidyButtons(buttons) } : { text: message };
+  };
+  return <><div className="card"><h3>{em("📣")} Broadcast</h3>
     <div className="note" style={{ marginBottom: 8 }}>Your message goes to all <b>{users}</b> users of your bot, as a normal message from your bot.</div>
     <textarea className="tx" maxLength={3500} placeholder="Write your message…" aria-label="Broadcast message" style={{ minHeight: 150 }} value={text} onChange={(e) => setText(e.target.value)} />
     <div className="note" style={{ textAlign: "right", margin: "4px 0 8px" }}>{text.length} / 3500</div>
+    <ButtonsPreview buttons={buttons} testId="broadcast-buttons-preview" style={{ marginBottom: 10 }} />
+    {x?.can_test ? <><button className="ib" style={{ height: 38, padding: "0 12px", marginBottom: 6 }} disabled={busy !== null} onClick={() => {
+      const body = ready(); if (body) void act("test", () => call("POST", `${base}/broadcast/test`, { body }), "Test sent to your bot admin Telegram");
+    }}><Busy on={busy === "test"} text="SENDING">{em("🧪")} Send a test to me only</Busy></button>
+    <div className="note" style={{ marginBottom: 10 }}>The test goes only to the bot admin's Telegram. No user gets it.</div></> : null}
     <button className="btn" disabled={busy !== null || running} onClick={async () => {
-      const message = text.trim(); if (!message) return toast("Write a message first", "bad");
+      const body = ready(); if (!body) return;
       if (!window.confirm(`Send this message to ${users} users now?`)) return;
-      if (await act("go", () => call("POST", `${base}/broadcast`, { body: { text: message } }), "Broadcast started")) setText("");
+      if (await act("go", () => call("POST", `${base}/broadcast`, { body }), "Broadcast started")) { setText(""); setButtons([]); }
     }}><Busy on={busy === "go"} text="SENDING">{em("📣")} SEND TO ALL USERS</Busy></button>
     <div style={{ marginTop: 12 }}>{x && x.state !== "idle" ? <div className="card" style={{ margin: 0 }}><b>{em(running ? "⏳ Sending…" : "✅ Finished")}</b>
       <div style={{ height: 8, borderRadius: 6, background: "var(--line)", margin: "8px 0", overflow: "hidden" }}><div style={{ height: "100%", width: `${x.total ? Math.round((done * 100) / x.total) : 0}%`, background: "#4ade80" }} /></div>
       <div className="note">{em(`✅ delivered ${x.sent} · 🚫 blocked the bot ${x.blocked} · ⚠ failed ${x.failed} · total ${x.total}`)}</div></div> : null}</div>
-  </div>;
+  </div>
+  {maxButtons ? <ButtonsEditor buttons={buttons} max={maxButtons} colors={x?.button_colors ?? []} onChange={setButtons} /> : null}</>;
 }
 
 function ControlTab({ base }: { base: string }) {
@@ -154,14 +176,17 @@ export function BotPanel({ botId, onBack }: { botId: string; onBack: () => void 
     <div className="bh"><div className="bh-av">🤖</div><div className="bh-m"><b>{info.data.shop_name || "Bot"}</b><span>@{info.data.bot_username || "-"}</span></div>
       <span className={`tag ${info.data.running ? "g" : "r"}`}>{info.data.running ? "RUNNING" : "OFFLINE"}</span></div>
     <div className="bh-meta"><span>🛡 Bot admin <b>{info.data.admin_tg_id}</b></span></div>
-    <div className="bt-tabs" ref={tabs}>{TABS.map(([id, label]) => <button key={id} className={id === tab ? "chip on" : "chip"} onClick={(e) => pick(id, e.currentTarget)}>{em(label)}</button>)}</div>
+    <div className="bt-tabs" ref={tabs}>{botTabs(Boolean(info.data.notify_allowed), Boolean(info.data.alerts_allowed)).map(([id, label]) => <button key={id} className={id === tab ? "chip on" : "chip"} onClick={(e) => pick(id, e.currentTarget)}>{em(label)}</button>)}</div>
     <div>
       {tab === "dash" ? <SalesTab base={base} /> : null}
       {tab === "prod" ? <ProductsTab base={base} /> : null}
       {tab === "cat" ? <CategoriesTab base={base} /> : null}
       {tab === "users" ? <UsersTab base={base} /> : null}
       {tab === "pay" ? <PaymentTab base={base} /> : null}
+      {tab === "dsg" ? <DesignTab base={base} /> : null}
       {tab === "bc" ? <BroadcastTab base={base} /> : null}
+      {tab === "ntf" && info.data.notify_allowed ? <NotifyTab base={base} shop={info.data.shop_name} /> : null}
+      {tab === "alr" && info.data.alerts_allowed ? <AlertsTab base={base} /> : null}
       {tab === "ctl" ? <ControlTab base={base} /> : null}
     </div>
   </>;

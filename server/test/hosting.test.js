@@ -1,7 +1,8 @@
 import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
-import { extendedExpiry, hostingPriceCents, botTokenSchema } from '../src/routes/hosting.js';
+import { extendedExpiry, hostingPriceCents, botTokenSchema, splitHostingCharge } from '../src/routes/hosting.js';
+import { cleanCreditCode, newCreditCode } from '../src/bot-credit.js';
 import { createUser, closeAll, harness, REAL, write } from './helper.js';
 
 after(closeAll);
@@ -72,4 +73,77 @@ test('a token Telegram refuses is not charged', async () => {
   await as.post('/api/me/hosting/bots', { planId: plan.id, name: 'Bad', token: TOKEN, adminId: '8200000001', idempotencyKey: 'bad-token-1' }).expect(400);
   assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '1000');
   assert.equal((await as.get('/api/me/hosting').expect(200)).body.bots.length, 0);
+});
+
+plain('a hosting price is paid from bot credit first, then the wallet', () => {
+  assert.deepEqual(splitHostingCharge(500, 0, 500), { fromCredit: 0, fromWallet: 500 });
+  assert.deepEqual(splitHostingCharge(500, 800, 0), { fromCredit: 500, fromWallet: 0 });
+  assert.deepEqual(splitHostingCharge(500, 200, 300), { fromCredit: 200, fromWallet: 300 });
+  assert.throws(() => splitHostingCharge(500, 200, 299), /Not enough balance/);
+});
+test('bot credit comes only from the admin and buys only bot hosting', async () => {
+  const fetcher = telegram();
+  const { api, agent, pool } = await harness({ fetcher });
+  const user = await createUser(agent, 'credit_one', { startingBalance: '2' });
+  const plan = (await write(agent, 'post', '/api/admin/hosting-plans', { label: '3 Days', days: 3, price: '4.00' }).expect(201)).body;
+  await write(agent, 'put', '/api/admin/settings', { hosting_enabled: true, hosting_max_bots: 2 }).expect(200);
+  const as = await signIn(api, 'credit_one');
+  // A seller cannot give themselves bot credit.
+  const mine = await as.post(`/api/admin/users/${user.id}/bot-credit`, { amount: '5', direction: 'credit', note: 'x', idempotencyKey: 'self-credit-1' });
+  assert.ok([401, 403].includes(mine.status));
+  const give = { amount: '5.00', direction: 'credit', note: 'Bot credit from admin', idempotencyKey: 'give-credit-1' };
+  await write(agent, 'post', `/api/admin/users/${user.id}/bot-credit`, give).expect(200);
+  await write(agent, 'post', `/api/admin/users/${user.id}/bot-credit`, give).expect(200);   // same press again: not added twice
+  const seen = (await agent.get(`/api/admin/users/${user.id}`).expect(200)).body;
+  assert.equal(String(seen.bot_credit_cents), '500'); assert.equal(String(seen.balance_cents), '200');   // the wallet is untouched
+  assert.equal((await as.get('/api/me/hosting').expect(200)).body.bot_credit_cents, '500');
+  // $4 plan: all from bot credit, the wallet stays.
+  const made = (await as.post('/api/me/hosting/bots', { planId: plan.id, name: 'Credit Shop', token: TOKEN, adminId: '8200000001', idempotencyKey: 'credit-buy-1' }).expect(201)).body;
+  assert.equal(made.bot_credit_cents, '100'); assert.equal(made.balance_cents, '200');
+  // Renewal: $1 of credit left, the other $3 would come from the wallet, which has only $2.
+  await as.post(`/api/me/hosting/bots/${made.bot.id}/renew`, { planId: plan.id, idempotencyKey: 'credit-renew-1' }).expect(402);
+  await write(agent, 'post', `/api/admin/users/${user.id}/balance`, { amount: '1.00', direction: 'credit', note: 'top up', idempotencyKey: 'wallet-top-1' }).expect(200);
+  const renewed = (await as.post(`/api/me/hosting/bots/${made.bot.id}/renew`, { planId: plan.id, idempotencyKey: 'credit-renew-2' }).expect(200)).body;
+  assert.equal(renewed.bot_credit_cents, '0'); assert.equal(renewed.balance_cents, '0');
+  const pays = (await as.get('/api/me/hosting').expect(200)).body.payments;
+  assert.deepEqual(pays.map(p => [String(p.price_cents), String(p.credit_cents)]).sort(), [['400', '100'], ['400', '400']]);
+  // The admin can take credit back, never below zero.
+  await write(agent, 'post', `/api/admin/users/${user.id}/bot-credit`, { amount: '1', direction: 'debit', note: 'take', idempotencyKey: 'take-credit-1' }).expect(409);
+  const history = (await agent.get(`/api/admin/users/${user.id}/bot-credit`).expect(200)).body;
+  assert.equal(history.total, 3);
+  assert.equal(Number((await pool.query('SELECT bot_credit_cents FROM users WHERE id=$1', [user.id])).rows[0].bot_credit_cents), 0);
+});
+
+plain('a bot credit code is easy to type and read back the same', () => {
+  assert.match(newCreditCode(), /^BOT-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+  assert.notEqual(newCreditCode(), newCreditCode());
+  assert.equal(cleanCreditCode('  bot-abcd-efgh-jkmn '), 'BOT-ABCD-EFGH-JKMN');
+});
+test('the admin makes a bot credit code; a seller redeems it once into bot credit, not the wallet', async () => {
+  const { api, agent } = await harness({ fetcher: telegram() });
+  const one = await createUser(agent, 'redeem_one', { startingBalance: '2' });
+  await createUser(agent, 'redeem_two');
+  const as = await signIn(api, 'redeem_one'), other = await signIn(api, 'redeem_two');
+  // Only the admin makes codes.
+  assert.ok([401, 403].includes((await as.post('/api/admin/bot-credit-codes', { amount: '5' })).status));
+  await write(agent, 'post', '/api/admin/bot-credit-codes', { amount: '0' }).expect(400);
+  const [code, spare] = (await write(agent, 'post', '/api/admin/bot-credit-codes', { amount: '7.50', count: 2 }).expect(201)).body.data;
+  assert.equal(String(code.amount_cents), '750'); assert.notEqual(code.code, spare.code);
+  await as.post('/api/me/hosting/redeem', { code: 'BOT-AAAA-AAAA-AAAA' }).expect(400);
+  const got = (await as.post('/api/me/hosting/redeem', { code: ` ${code.code.toLowerCase()} ` }).expect(200)).body;
+  assert.deepEqual(got, { added_cents: '750', bot_credit_cents: '750' });
+  // Used once: not again by the same seller, not by another.
+  await as.post('/api/me/hosting/redeem', { code: code.code }).expect(400);
+  await other.post('/api/me/hosting/redeem', { code: code.code }).expect(400);
+  const seen = (await agent.get(`/api/admin/users/${one.id}`).expect(200)).body;
+  assert.equal(String(seen.bot_credit_cents), '750'); assert.equal(String(seen.balance_cents), '200');
+  const list = (await agent.get('/api/admin/bot-credit-codes').expect(200)).body.data;
+  assert.equal(list.find(c => c.id === code.id).redeemed_by, 'redeem_one'); assert.equal(list.find(c => c.id === spare.id).redeemed_by, null);
+  // A used code stays as a record; an unused one can be deleted and then no longer works.
+  await write(agent, 'delete', `/api/admin/bot-credit-codes/${code.id}`).expect(409);
+  await write(agent, 'delete', `/api/admin/bot-credit-codes/${spare.id}`).expect(204);
+  await other.post('/api/me/hosting/redeem', { code: spare.code }).expect(400);
+  // Giving by hand still works next to codes.
+  await write(agent, 'post', `/api/admin/users/${one.id}/bot-credit`, { amount: '1', direction: 'credit', note: 'by hand', idempotencyKey: 'hand-credit-1' }).expect(200);
+  assert.equal((await as.get('/api/me/hosting').expect(200)).body.bot_credit_cents, '850');
 });

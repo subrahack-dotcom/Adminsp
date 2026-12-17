@@ -10,6 +10,13 @@ export function stripStyles(body) {
   return { ...body, reply_markup: { ...body.reply_markup, inline_keyboard: rows.map(row => row.map(({ style, icon_custom_emoji_id, ...rest }) => rest)) } };
 }
 
+// Removes only the premium emoji icons: a bot Telegram does not let use them keeps its button colours.
+export function stripIcons(body) {
+  const rows = body?.reply_markup?.inline_keyboard;
+  if (!rows || !rows.some(row => row.some(b => b.icon_custom_emoji_id))) return null;
+  return { ...body, reply_markup: { ...body.reply_markup, inline_keyboard: rows.map(row => row.map(({ icon_custom_emoji_id, ...rest }) => rest)) } };
+}
+
 // A picture given as bytes (`photo`) is uploaded as a form; everything else goes as JSON.
 function payload(body) {
   if (!(body?.photo instanceof Uint8Array)) return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
@@ -34,8 +41,11 @@ async function call(fetcher, token, method, body) {
 export async function tg(fetcher, token, method, body = {}) {
   let res = await call(fetcher, token, method, body);
   if (!res.ok && res.status === 400 && !res.description.includes('message is not modified')) {
-    const plain = stripStyles(body);
-    if (plain) res = await call(fetcher, token, method, plain);
+    for (const plain of [stripIcons(body), stripStyles(body)]) {
+      if (!plain) continue;
+      res = await call(fetcher, token, method, plain);
+      if (res.ok || res.status !== 400 || res.description.includes('message is not modified')) break;
+    }
   }
   if (!res.ok) {
     if (res.description.includes('message is not modified')) return null;

@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../db/pool.js';
 import { createPanelPay, PanelPayError } from '../panelpay.js';
+import { queueAlert } from './alerts.js';
 
 export const MIN_DEPOSIT_PAISE = 100;        // ₹1
 export const MAX_DEPOSIT_PAISE = 10000000;   // ₹1,00,000
@@ -49,12 +50,13 @@ export async function openDeposit(pool, fetcher, bot, user, amountPaise) {
   } catch (error) { return error instanceof PanelPayError ? { problem: error.code, detail: error.detail } : { problem: 'unreachable', detail: '' }; }
   const deposit = (await pool.query(`INSERT INTO bot_deposits(id,bot_id,tg_user_id,amount_paise,gateway_order_id,expires_at)
     VALUES ($1,$2,$3,$4,$5,now()+make_interval(mins => $6)) RETURNING *`, [id, bot.id, user.tg_user_id, paise, made.orderId, ORDER_MINUTES])).rows[0];
+  await queueAlert(pool, bot.id, 'deposit', deposit.id, deposit.tg_user_id, { amount_paise: deposit.amount_paise, reference: deposit.gateway_order_id });
   return { deposit, paymentUrl: made.paymentUrl, upiLink: made.upiLink, note: made.note };
 }
 
 /** Adds the money to the customer's wallet exactly once; a second confirmation changes nothing. */
 export async function creditDeposit(pool, id) {
-  return transaction(pool, async client => {
+  const done = await transaction(pool, async client => {
     const d = (await client.query('SELECT * FROM bot_deposits WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!d || d.status === 'paid') return { credited: false, deposit: d };
     const user = (await client.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2 FOR UPDATE', [d.bot_id, d.tg_user_id])).rows[0];
@@ -63,6 +65,8 @@ export async function creditDeposit(pool, id) {
     const deposit = (await client.query("UPDATE bot_deposits SET status='paid',paid_at=now(),checked_at=now() WHERE id=$1 RETURNING *", [id])).rows[0];
     return { credited: true, deposit, wallet };
   });
+  if (done.credited) await queueAlert(pool, done.deposit.bot_id, 'topup', done.deposit.id, done.deposit.tg_user_id, { amount_paise: done.deposit.amount_paise, reference: done.deposit.gateway_order_id });
+  return done;
 }
 
 /**

@@ -6,8 +6,15 @@ import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
 import { publicSettings } from '../settings.js';
 import { audit, idSchema, one } from '../validation.js';
+import { ALERT_KINDS, MAX_ALERT_IDS, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
+import { SCREENS, cleanDesign, designView } from '../bot/design.js';
+import { emojiView } from '../bot/emojis.js';
 import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.js';
+import { applyDefaultCategories, defaultCategories, defaultCategoryOf } from '../bot/default-categories.js';
+import { ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
+import { BUTTON_COLORS, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
 import { completePurchase, refundPurchase } from '../bot/purchases.js';
+import { tg, TelegramError } from '../bot/telegram.js';
 import { syncCatalog, upstreamConfig } from '../upstream.js';
 
 export const MAX_CATEGORIES = 30;
@@ -53,11 +60,13 @@ export async function sellerCatalog(pool, userId) {
 // the real shop's own catalogue (ordered straight there) together with this shop's own uploaded stock (still bought through the seller's account).
 export async function shopCatalog(pool, bot) {
   const own = await sellerCatalog(pool, bot.user_id);
-  if (!directOn(bot)) return own;
-  return [...await directCatalog(pool, bot.id), ...own.filter(p => p.source === 'stock')].sort((a, b) => a.name.localeCompare(b.name));
+  const fromShop = directOn(bot) ? [...await directCatalog(pool, bot.id), ...own.filter(p => p.source === 'stock')].sort((a, b) => a.name.localeCompare(b.name)) : own;
+  // The bot owner's own products (their own uploaded keys) are always on the list, whichever API the bot uses and even with no API key set.
+  const mine = await ownCatalog(pool, bot.id);
+  return mine.length ? [...fromShop, ...mine].sort((a, b) => a.name.localeCompare(b.name)) : fromShop;
 }
 
-// Load products first re-reads the main shop's parent catalogue, so a product the parent marks disable: true shows as maintenance at once.
+// Load products first re-reads the main shop's parent catalogue (only the products the admin already loaded), so a product the parent marks disable: true shows as maintenance at once.
 // Best effort and at most once a minute: if the parent cannot be reached, the last saved states are used.
 let lastRefresh = 0;
 async function refreshMainShop(pool, fetcher) {
@@ -67,7 +76,7 @@ async function refreshMainShop(pool, fetcher) {
     await transaction(pool, async client => {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))");
       const cfg = await upstreamConfig(client);
-      if (cfg.url && cfg.token) await syncCatalog(client, cfg, fetcher);
+      if (cfg.url && cfg.token) await syncCatalog(client, cfg, fetcher, { knownOnly: true });   // never adds a product the admin did not choose to load
     });
   } catch (error) { console.warn('Main shop refresh during Load failed:', error?.message ?? error); }
 }
@@ -86,9 +95,9 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const prices = new Map((await pool.query('SELECT * FROM bot_plan_prices WHERE bot_id=$1', [bot.id])).rows.map(r => [r.plan_id, r]));
     const flags = new Map((await pool.query('SELECT * FROM bot_products WHERE bot_id=$1', [bot.id])).rows.map(r => [r.product_id, r]));
     const sold = new Map((await pool.query('SELECT plan_id,count(*) AS n FROM bot_orders WHERE bot_id=$1 AND plan_id IS NOT NULL GROUP BY plan_id', [bot.id])).rows.map(r => [r.plan_id, Number(r.n)]));
-    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, name: p.name, emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out),
+    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, name: p.name, own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out),
       plans: p.plans.map(pl => { const set = prices.get(pl.id); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price,
-        reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0, cost: costRupees(pl.cost_cents, settings.inr_per_usd), sold: sold.get(pl.id) ?? 0 }; }) }; });
+        reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0, cost: costRupees(pl.cost_cents, settings.inr_per_usd), sold: sold.get(pl.id) ?? 0, ...(pl.own ? { stock: pl.stock } : {}) }; }) }; });
   };
   const planOf = async (bot, planId) => {
     const found = (await shopCatalog(pool, bot)).some(p => p.plans.some(pl => pl.id === planId));
@@ -99,7 +108,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   };
   const botUser = async (bot, uid) => one(await pool.query('SELECT * FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, tgId.parse(uid)]));
 
-  router.get('/info', (req, res) => { const b = req.bot; res.json({ id: b.id, shop_name: b.name, bot_username: b.bot_username, admin_tg_id: String(b.admin_telegram_id), running: b.running && new Date(b.expires_at) > new Date() }); });
+  router.get('/info', (req, res) => { const b = req.bot; res.json({ id: b.id, shop_name: b.name, bot_username: b.bot_username, admin_tg_id: String(b.admin_telegram_id), running: b.running && new Date(b.expires_at) > new Date(), notify_allowed: Boolean(b.notify_allowed), alerts_allowed: Boolean(b.alerts_allowed) }); });
 
   // ---- bot card actions ----
   router.post('/restart', async (req, res) => {
@@ -172,15 +181,32 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   // Load products: every plan goes on sale at the price of the API in use, and a plan already on sale is moved to that price too.
   // Owner's rule: after Load the bot shows exactly the source's price (this shop's price with its margins, or the real shop's price).
   // Reseller prices and per-customer prices are the bot owner's own and stay.
-  router.post('/ctl/products/load', async (req, res) => {
-    const settings = await publicSettings(pool);
+  // Reads the API in use (the key must be set) and gives back what it offers now, with the bot owner's own products left out: those are never loaded.
+  const readSource = async bot => {
     // A bot on the real admin shop's API first reads that shop's catalogue with its owner's token; its price there is the real shop's price, with no margin of this shop.
-    const direct = directOn(req.bot);
+    const direct = directOn(bot);
     // Owner's rule: products load only from an API whose key is set. Real Admin Shop token first, else this shop's API key, else nothing.
-    if (!direct && !String(req.bot.settings?.store_api_key ?? '').trim()) throw new ApiError(400, req.bot.direct_api ? 'API key is not set, so products cannot be loaded. Add your Real Admin Shop API token or your Shop Collection API key in the Payment tab first.' : 'API key is not set, so products cannot be loaded. Add your Shop Collection API key in the Payment tab first.');
-    if (direct) await loadDirect(pool, fetcher, req.bot);
+    if (!direct && !String(bot.settings?.store_api_key ?? '').trim()) throw new ApiError(400, bot.direct_api ? 'API key is not set, so products cannot be loaded. Add your Real Admin Shop API token or your Shop Collection API key in the Payment tab first.' : 'API key is not set, so products cannot be loaded. Add your Shop Collection API key in the Payment tab first.');
+    if (direct) await loadDirect(pool, fetcher, bot);
     else await refreshMainShop(pool, fetcher);
-    const catalog = await shopCatalog(pool, req.bot);
+    return { direct, catalog: await shopCatalog(pool, bot) };
+  };
+  // The list the Load pop-up shows: every product of the API in use, whether it is already on sale in this bot, and the admin's default category for it.
+  router.post('/ctl/products/load/preview', async (req, res) => {
+    const { direct, catalog } = await readSource(req.bot);
+    const priced = new Set((await pool.query('SELECT plan_id FROM bot_plan_prices WHERE bot_id=$1 AND price_paise>0', [req.bot.id])).rows.map(r => r.plan_id));
+    const defaults = await defaultCategories(pool);
+    res.json({ source: direct ? 'real' : 'shop', products: catalog.filter(p => !p.own).map(p => ({ pid: p.id, name: p.name, plans: p.plans.length,
+      loaded: p.plans.some(pl => priced.has(pl.id)), category: defaultCategoryOf(defaults, p)?.name ?? '' })) });
+  });
+  // `pids` (from the pop-up) loads only the chosen products; without it every product is loaded.
+  router.post('/ctl/products/load', async (req, res) => {
+    const { pids } = z.object({ pids: z.array(idSchema).max(5000).optional() }).strict().parse(req.body ?? {});
+    if (pids && !pids.length) throw new ApiError(400, 'Choose at least one product to load');
+    const settings = await publicSettings(pool);
+    const { direct, catalog: all } = await readSource(req.bot);
+    const catalog = pids ? all.filter(p => !p.own && pids.includes(p.id)) : all;
+    if (pids && !catalog.length) throw new ApiError(404, 'These products are no longer in the shop. Open Load products again.');
     const plans = catalog.flatMap(p => p.plans);
     let added = 0;
     for (const pl of plans) {
@@ -191,7 +217,10 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       added += done.rowCount;
     }
     if (added) await logEvent(pool, req.bot.id, `Products loaded from the shop: ${added} plan price(s) set`);
-    res.json({ ok: true, products: catalog.length, plans: plans.length, added, source: direct ? 'real' : 'shop' });
+    // The admin's default categories: made in this bot by themselves, with the loaded products inside.
+    const sorted = await applyDefaultCategories(pool, req.bot, catalog, MAX_CATEGORIES);
+    if (sorted.created || sorted.placed) await logEvent(pool, req.bot.id, `Default categories: ${sorted.created} made, ${sorted.placed} product(s) placed`);
+    res.json({ ok: true, products: catalog.length, plans: plans.length, added, source: direct ? 'real' : 'shop', categories_added: sorted.created, placed: sorted.placed });
   });
   // Launch plans are ordinary plans in this shop, so there is no separate launch price list.
   router.get('/ctl/glory', (req, res) => res.json({ plans: [] }));
@@ -221,6 +250,9 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       [req.bot.id, pid, input.maintenance ?? null, input.stock_out ?? null]);
     res.json({ ok: true });
   });
+
+  // ---- The bot owner's own products and their uploaded keys ----
+  ownStockRoutes(router, pool, { logEvent });
 
   // ---- Orders the real admin shop left without a clear answer (only bots on the real shop's API) ----
   // The real shop may or may not have made the key, so nothing is retried: the bot owner looks in their real-shop account and decides.
@@ -385,18 +417,151 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     res.json({ ok: true });
   });
 
+  // A trial send goes to the bot admin's own Telegram only, so the owner sees a message exactly as customers would before anyone else gets it.
+  const sendToBotAdmin = async (bot, body, buttons) => {
+    try { await tg(fetcher, bot.bot_token, 'sendMessage', noticeMessage(Number(bot.admin_telegram_id), body, buttons)); }
+    catch (error) {
+      if (!(error instanceof TelegramError) || !error.status) throw new ApiError(502, 'Telegram could not be reached. Try again.');
+      throw new ApiError(400, `Telegram answered: ${error.description.replace(/\s+/g, ' ').slice(0, 150)}. Open your bot${bot.bot_username ? ` @${bot.bot_username}` : ''} in Telegram from the bot admin account (ID ${bot.admin_telegram_id}) and press Start once, then try again.`);
+    }
+  };
+
+  // ---- Design: the bot owner's own texts and buttons for the bot's screens. Looks only; what a button does is never part of it. ----
+  router.get('/ctl/design', (req, res) => res.json(designView(req.bot)));
+  router.post('/ctl/design', async (req, res) => {
+    const next = cleanDesign(req.body);
+    await pool.query('UPDATE hosted_bots SET design=$2::jsonb WHERE id=$1', [req.bot.id, JSON.stringify(next)]);
+    const changed = SCREENS.filter(s => next.screens[s.id]).map(s => s.title);
+    await logEvent(pool, req.bot.id, changed.length ? `Bot design saved. Your own design is used on: ${changed.join(', ')}` : 'Bot design saved: every screen uses the standard design');
+    res.json({ ok: true, ...designView({ ...req.bot, design: next }) });
+  });
+  // One width for every product button of the bot's Shop: all on a half line (two side by side) or all on a full line. Saved at once.
+  router.post('/ctl/design/products-line', async (req, res) => {
+    const { full } = z.object({ full: z.boolean() }).strict().parse(req.body);
+    await pool.query('UPDATE hosted_bots SET products_full_line=$2 WHERE id=$1', [req.bot.id, full]);
+    await logEvent(pool, req.bot.id, `Product buttons are now shown on a ${full ? 'full' : 'half'} line`);
+    res.json({ ok: true, products_full_line: full });
+  });
+
+  // ---- The owner's own premium emojis: sent to the bot in Telegram by the bot admin, listed and removed here. Only this bot's. ----
+  router.get('/ctl/emojis', async (req, res) => res.json(await emojiView(pool, req.bot)));
+  router.delete('/ctl/emojis/:n', async (req, res) => {
+    const n = z.coerce.number().int().min(1).max(999999).parse(req.params.n);
+    const gone = await pool.query('DELETE FROM bot_emojis WHERE bot_id=$1 AND n=$2', [req.bot.id, n]);
+    if (!gone.rowCount) throw new ApiError(404, 'This emoji is not in your list any more');
+    res.json({ ok: true, ...(await emojiView(pool, req.bot)) });
+  });
+
+  // ---- Purchase notifications (closed until the shop admin opens them for this bot) ----
+  const NOTIFY_CLOSED = 'Purchase notifications are not open for this bot yet. Ask the admin to turn them on.';
+  // The last real events and how each ended, so the owner sees whether anything was sent after a real purchase (a test is not in this list).
+  const recent = async (table, id) => (await pool.query(`SELECT kind,state,created_at FROM ${table} WHERE bot_id=$1 ORDER BY created_at DESC,id LIMIT 5`, [id])).rows;
+  // The bot's newest delivered sale and whether anything was made for it: `sent` when a row exists in `table`, `old_server` when the sale
+  // was delivered by a copy of the server older than this check (it stamps no version), `note` why no purchase message was made.
+  const lastSale = async (table, id) => {
+    const p = (await pool.query(`SELECT p.item,p.settled_at,p.notice_note,
+      EXISTS(SELECT 1 FROM ${table} n WHERE n.bot_id=p.bot_id AND ${table === 'bot_admin_alerts' ? "n.kind='purchase' AND n.ref=p.id::text" : 'n.purchase_id=p.id'}) AS sent,
+      (p.served_by='' AND p.settled_at > (SELECT applied_at FROM schema_migrations WHERE name='024_sale_served_by.sql')) AS old_server
+      FROM bot_purchases p WHERE p.bot_id=$1 AND p.status='completed' ORDER BY p.settled_at DESC NULLS LAST LIMIT 1`, [id])).rows[0];
+    return p ? { item: p.item, at: p.settled_at, sent: p.sent, old_server: p.old_server === true, note: table === 'bot_admin_alerts' ? '' : p.notice_note } : null;
+  };
+  router.get('/ctl/notify', async (req, res) => res.json({ allowed: Boolean(req.bot.notify_allowed), ...savedNotify(req.bot), fields: NOTICE_FIELDS, max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, default_text: DEFAULT_TEXT, can_test_me: true,
+    ...(req.bot.notify_allowed ? { recent: await recent('bot_purchase_notices', req.bot.id), last_sale: await lastSale('bot_purchase_notices', req.bot.id) } : { recent: [] }) }));
+  router.post('/ctl/notify', async (req, res) => {
+    if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
+    const next = cleanNotify(req.body);
+    await pool.query('UPDATE hosted_bots SET notify=$2::jsonb WHERE id=$1', [req.bot.id, JSON.stringify(next)]);
+    await logEvent(pool, req.bot.id, `Purchase notifications saved: broadcast ${next.broadcast_on ? 'on' : 'off'}, group ${next.group_on ? 'on' : 'off'}`);
+    res.json({ ok: true });
+  });
+  // Sends the saved message with a made-up buyer to the saved group right now, so the owner sees it arrive (or reads why Telegram refused it).
+  router.post('/ctl/notify/test', async (req, res) => {
+    if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
+    const cfg = savedNotify(req.bot);
+    if (!cfg.group_chat) throw new ApiError(400, 'Save a Group ID first');
+    if (!cfg.text) throw new ApiError(400, 'Save the purchase message first');
+    try {
+      const worked = await sendToGroup(id => tg(fetcher, req.bot.bot_token, 'sendMessage', noticeMessage(id, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot), cfg.group_topic)), cfg.group_chat);
+      // The ID was typed without its minus or "-100": the spelling Telegram accepted is saved, so real purchases use it straight away.
+      if (worked !== cfg.group_chat) await pool.query(`UPDATE hosted_bots SET notify=jsonb_set(notify,'{group_chat}',to_jsonb($2::text)) WHERE id=$1`, [req.bot.id, worked]);
+    }
+    catch (error) {
+      const said = error instanceof TelegramError && error.status ? `Telegram answered: ${error.description.replace(/\s+/g, ' ').slice(0, 150)}` : 'Telegram could not be reached. Try again.';
+      throw new ApiError(400, `${said} ${error instanceof TelegramError && error.status ? groupHint(error.description) : ''}`.trim());
+    }
+    res.json({ ok: true, warning: notifyOffReason(cfg, 'group') });
+  });
+
+  // The same sample, sent to the bot admin alone: how the "broadcast to all bot users" message looks in a private chat.
+  router.post('/ctl/notify/test-me', async (req, res) => {
+    if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
+    const cfg = savedNotify(req.bot);
+    if (!cfg.text) throw new ApiError(400, 'Save the purchase message first');
+    await sendToBotAdmin(req.bot, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot));
+    res.json({ ok: true, warning: notifyOffReason(cfg, 'me') });
+  });
+
+  // ---- Admin alerts (closed until the shop admin opens them for this bot). The alert bot's token never goes back to the screen. ----
+  const ALERTS_CLOSED = 'Admin alerts are not open for this bot yet. Ask the admin to turn them on.';
+  const alertsView = bot => { const a = savedAlerts(bot); return { allowed: Boolean(bot.alerts_allowed), on: a.on, token_hint: maskSecret(a.token), bot_username: a.bot_username, send_admin: a.send_admin,
+    extra_ids: a.extra_ids, events: a.events, kinds: ALERT_KINDS, max_ids: MAX_ALERT_IDS, admin_tg_id: String(bot.admin_telegram_id) }; };
+  router.get('/ctl/alerts', async (req, res) => res.json(req.bot.alerts_allowed ? { ...alertsView(req.bot), recent: await recent('bot_admin_alerts', req.bot.id), last_sale: await lastSale('bot_admin_alerts', req.bot.id) } : { allowed: false }));
+  router.post('/ctl/alerts', async (req, res) => {
+    if (!req.bot.alerts_allowed) throw new ApiError(403, ALERTS_CLOSED);
+    const { tokenChanged, ...next } = cleanAlerts(req.body, req.bot);
+    if (tokenChanged) {
+      // A bot that already sells as a hosted shop cannot be the alert bot: its messages would land in a shop.
+      if ((await pool.query('SELECT 1 FROM hosted_bots WHERE bot_token=$1', [next.token])).rows.length) throw new ApiError(400, 'This bot is already a hosted shop bot. Make a new bot in @BotFather for alerts.');
+      let answer;
+      try { answer = await (await fetcher(`https://api.telegram.org/bot${next.token}/getMe`, { signal: AbortSignal.timeout(8000) })).json(); }
+      catch { throw new ApiError(502, 'Could not reach Telegram to check the alert bot token. Try again.'); }
+      if (!answer?.ok || !answer.result?.is_bot) throw new ApiError(400, 'Telegram did not accept this alert bot token. Copy it again from @BotFather.');
+      next.bot_username = String(answer.result.username ?? '').slice(0, 64);
+    }
+    await pool.query('UPDATE hosted_bots SET alerts=$2::jsonb WHERE id=$1', [req.bot.id, JSON.stringify(next)]);
+    await logEvent(pool, req.bot.id, `Admin alerts saved: ${next.on ? 'on' : 'off'}${tokenChanged ? `, alert bot @${next.bot_username}` : ''}`);
+    res.json({ ok: true, ...alertsView({ ...req.bot, alerts: next }) });
+  });
+  // Sends a made-up alert to every receiver right now, and says which of them it did not reach.
+  router.post('/ctl/alerts/test', async (req, res) => {
+    if (!req.bot.alerts_allowed) throw new ApiError(403, ALERTS_CLOSED);
+    const cfg = savedAlerts(req.bot);
+    if (!cfg.token) throw new ApiError(400, 'Save the alert bot token first');
+    const to = alertRecipients(req.bot, cfg);
+    if (!to.length) throw new ApiError(400, 'Choose who gets the alerts first');
+    const failed = [];
+    for (const id of to) {
+      try { await tg(fetcher, cfg.token, 'sendMessage', alertMessage(id, `🧪 TEST\n${sampleAlert()}`)); }
+      catch (error) {
+        failed.push({ id, reason: !(error instanceof TelegramError) || !error.status ? 'Telegram could not be reached' : error.status === 401 || error.status === 404 ? 'Telegram rejected the alert bot token'
+          : `Telegram answered: ${error.description.replace(/\s+/g, ' ').slice(0, 120)}` });
+      }
+    }
+    if (failed.length === to.length) throw new ApiError(400, `The test reached nobody. ${failed[0].reason}. Each receiver must open your alert bot${cfg.bot_username ? ` @${cfg.bot_username}` : ''} in Telegram and press Start once.`);
+    res.json({ ok: true, sent: to.length - failed.length, failed, warning: alertsOffReason(req.bot, cfg) });
+  });
+
   // ---- Broadcast ----
   const lastBroadcast = async id => (await pool.query('SELECT state,total,sent,failed,blocked FROM bot_broadcasts WHERE bot_id=$1 ORDER BY created_at DESC,id LIMIT 1', [id])).rows[0];
-  router.get('/broadcast', async (req, res) => res.json((await lastBroadcast(req.bot.id)) ?? { state: 'idle', total: 0, sent: 0, failed: 0, blocked: 0 }));
+  router.get('/broadcast', async (req, res) => res.json({ ...((await lastBroadcast(req.bot.id)) ?? { state: 'idle', total: 0, sent: 0, failed: 0, blocked: 0 }), max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, can_test: true }));
+  const broadcastSchema = z.object({ text: z.string().trim().min(1).max(3500), buttons: z.array(z.unknown()).optional() }).strict();
+  // Sends the typed message to the bot admin alone, as a trial; nothing is queued and no customer gets it.
+  router.post('/broadcast/test', async (req, res) => {
+    const { text, buttons: typed } = broadcastSchema.parse(req.body);
+    await sendToBotAdmin(req.bot, text, noticeButtons({ buttons: cleanButtons(typed) }, req.bot));
+    res.json({ ok: true });
+  });
   router.post('/broadcast', async (req, res) => {
-    const { text } = z.object({ text: z.string().trim().min(1).max(3500) }).strict().parse(req.body);
+    const { text, buttons: typed } = broadcastSchema.parse(req.body);
+    // Up to two link buttons under the message: open this bot, a chat with a username, or the owner's own link.
+    const buttons = noticeButtons({ buttons: cleanButtons(typed) }, req.bot);
     await transaction(pool, async client => {
       await client.query('SELECT id FROM hosted_bots WHERE id=$1 FOR UPDATE', [req.bot.id]);
       if ((await client.query("SELECT 1 FROM bot_broadcasts WHERE bot_id=$1 AND state='running'", [req.bot.id])).rows.length) throw new ApiError(409, 'A broadcast is already being sent');
       const total = Number((await client.query('SELECT count(*) AS total FROM bot_users WHERE bot_id=$1 AND is_banned=false', [req.bot.id])).rows[0].total);
       // With nobody to send to there is nothing for the bot to do, so it is finished at once.
-      await client.query('INSERT INTO bot_broadcasts(id,bot_id,body,state,total) VALUES ($1,$2,$3,$4,$5)', [randomUUID(), req.bot.id, text, total ? 'running' : 'done', total]);
-      await logEvent(client, req.bot.id, `Broadcast queued for ${total} users`);
+      await client.query('INSERT INTO bot_broadcasts(id,bot_id,body,state,total,buttons) VALUES ($1,$2,$3,$4,$5,$6)', [randomUUID(), req.bot.id, text, total ? 'running' : 'done', total, JSON.stringify(buttons)]);
+      await logEvent(client, req.bot.id, `Broadcast queued for ${total} users${buttons.length ? ` with ${buttons.length} button(s)` : ''}`);
     });
     res.status(201).json({ ok: true });
   });

@@ -1,4 +1,4 @@
-import { saveUpstream, syncCatalog, upstreamCall, upstreamConfig } from '../upstream.js';
+import { catalogPreview, saveUpstream, syncCatalog, upstreamCall, upstreamConfig } from '../upstream.js';
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -173,8 +173,19 @@ export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
     });
     res.json({ updated });
   });
+  // The parent shop's products for the Load pop-up: nothing is saved here.
+  router.get('/upstream/catalog', async (req, res) => res.json({ products: await catalogPreview(pool, await upstreamConfig(pool), fetcher) }));
+  // Loads the chosen products (names) and leaves every other product as it is; with no names it loads everything.
   router.post('/upstream/sync', async (req, res) => {
-    const out = await transaction(pool, async client => { await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))"); const cfg = await upstreamConfig(client); const r = await syncCatalog(client, cfg, fetcher); await audit(client, req, 'upstream_sync', 'setting', 'upstream', r); return r; });
+    const input = z.object({ names: z.array(z.string().trim().min(1).max(200)).min(1, 'Choose at least one product').max(5000).optional() }).strict().parse(req.body ?? {});
+    const out = await transaction(pool, async client => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))");
+      const cfg = await upstreamConfig(client);
+      const r = await syncCatalog(client, cfg, fetcher, { only: input.names ?? null });
+      if (input.names && !r.total) throw new ApiError(404, 'The chosen products are no longer in the parent shop. Open Load again.');
+      await audit(client, req, 'upstream_sync', 'setting', 'upstream', { ...r, chosen: input.names ? input.names.length : 'all' });
+      return r;
+    });
     res.json(out);
   });
   const describe = p => ({ id: p.id, name: p.name, variables: p.variables, configured: p.variables.every(v => Boolean(env[v])),

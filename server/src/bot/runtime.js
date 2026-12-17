@@ -3,7 +3,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { logEvent } from '../routes/bot-shop.js';
 import { idSchema } from '../validation.js';
+import { ALERT_MAX_AGE_MS, alertMessage, alertRecipients, savedAlerts, takeFreshAlert } from './alerts.js';
 import { checkDeposit } from './deposits.js';
+import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
 import { depositPaidText, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage } from './screens.js';
 import { tg, TelegramError } from './telegram.js';
@@ -15,6 +17,7 @@ export function publicUrl(env) {
 }
 const safeEqual = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const NO_ADDRESS = 'The server has no public address yet; ask the admin';
 
 export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pause = 1100 }) {
   const spinDelay = Number(env.SPIN_DELAY_MS ?? 2000) || 0;   // how long "Spinning...." stays on screen
@@ -29,7 +32,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   };
   async function start(bot) {
     const url = urlFor(bot);
-    if (!url) return fail(bot, 'The server has no public address yet; ask the admin', false);
+    if (!url) return fail(bot, NO_ADDRESS, false);
     const secret = bot.webhook_secret || randomBytes(24).toString('hex');
     try {
       const hook = { url, secret_token: secret, allowed_updates: ['message', 'callback_query'] };
@@ -63,7 +66,27 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       return;
     }
     if (bot.token_problem) return;
-    if (!bot.running || bot.restart_requested_at || bot.webhook_url !== urlFor(bot)) await start(bot);
+    if (!bot.running || bot.restart_requested_at || bot.webhook_url !== urlFor(bot)) { await noteTakeover(bot); await start(bot); }
+  }
+
+  // Two copies of this server on one database (an old deployment left running beside the new one) keep undoing each other: each
+  // re-registers every bot to its own address, so part of the customers' messages land on the other copy. A purchase handled by an
+  // older copy sends no purchase message and no admin alert, while every test from the website still works. Nothing here can stop
+  // the other copy, so the bot's log says it plainly. Once is normal (the server moved or got its address); three times in a row is not.
+  const takeovers = new Map();   // bot id -> { at: [times this server found the bot taken away], told }
+  async function noteTakeover(bot) {
+    if (!base || bot.restart_requested_at) return;
+    const elsewhere = bot.running && bot.webhook_url && bot.webhook_url !== urlFor(bot);   // registered to another address
+    const switchedOff = !bot.running && bot.last_error === NO_ADDRESS;                      // marked offline by a copy that has no address
+    if (!elsewhere && !switchedOff) return;
+    const now = Date.now();
+    const seen = takeovers.get(bot.id) ?? { at: [], told: 0 };
+    seen.at = [...seen.at.filter(t => now - t < 15 * 60000), now];
+    takeovers.set(bot.id, seen);
+    if (seen.at.length < 3 || now - seen.told < 30 * 60000) return;
+    seen.told = now;
+    console.error(`bot_taken_over ${bot.id} another server on this database keeps re-registering this bot`);
+    await logEvent(pool, bot.id, 'Another copy of the shop server keeps taking this bot over, so some purchases send no purchase message and no admin alert. Tell the admin: an old server is still running on the same database and must be stopped.');
   }
 
   async function broadcast(job) {
@@ -78,7 +101,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
         if (!users.length) break;
         let sent = 0; let failed = 0; let blocked = 0;
         for (const u of users) {
-          try { await call(bot, 'sendMessage', { chat_id: Number(u.tg_user_id), text: job.body }); sent += 1; }
+          try { await call(bot, 'sendMessage', { chat_id: Number(u.tg_user_id), text: job.body, ...(job.buttons?.length ? { reply_markup: { inline_keyboard: [job.buttons] } } : {}) }); sent += 1; }
           catch (error) { if (error instanceof TelegramError && error.status === 403) blocked += 1; else failed += 1; }
         }
         cursor = users.at(-1).tg_user_id;
@@ -130,6 +153,86 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     }
   }
 
+  // Purchase notifications queued when a key was delivered: one message to a group, or the same message to every other customer of the bot.
+  async function sendNotice(n) {
+    const bot = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [n.bot_id])).rows[0];
+    const finish = state => pool.query('UPDATE bot_purchase_notices SET state=$2 WHERE id=$1', [n.id, state]);
+    // Closed by the admin in the meantime, or too old to still be news: dropped without sending, and shown as not delivered.
+    if (!bot || !bot.notify_allowed || Date.now() - new Date(n.created_at).getTime() > NOTICE_MAX_AGE_MS) return finish('failed');
+    if (!bot.running) return;   // tried again on a later round
+    if (n.kind === 'group') {
+      try { await sendToGroup(id => call(bot, 'sendMessage', noticeMessage(id, n.body, n.buttons, n.topic)), n.chat); await finish('done'); }
+      catch (error) {
+        if (!(error instanceof TelegramError) || !error.status) return;   // Telegram was not reached: tried again on a later round
+        await finish('failed');
+        await logEvent(pool, bot.id, `Purchase notification could not be sent to the group: Telegram answered "${error.description.replace(/\s+/g, ' ').slice(0, 150)}". ${groupHint(error.description)}`);
+      }
+      return;
+    }
+    let cursor = n.cursor_id;
+    for (;;) {
+      const users = (await pool.query('SELECT tg_user_id FROM bot_users WHERE bot_id=$1 AND is_banned=false AND tg_user_id<>$3 AND tg_user_id>$2 ORDER BY tg_user_id LIMIT 25', [bot.id, cursor, n.buyer])).rows;
+      if (!users.length) break;
+      for (const u of users) await call(bot, 'sendMessage', noticeMessage(Number(u.tg_user_id), n.body, n.buttons)).catch(() => {});
+      cursor = users.at(-1).tg_user_id;
+      await pool.query('UPDATE bot_purchase_notices SET cursor_id=$2 WHERE id=$1', [n.id, cursor]);
+      if (users.length < 25) break;
+      await wait(pause);   // stay under Telegram's sending limit
+    }
+    await finish('done');
+  }
+  // Sends everything waiting, group messages first. One run at a time; a call while it runs joins that run.
+  let noticing = null;
+  async function drainNotices() {
+    const seen = [];
+    for (;;) {
+      const open = (await pool.query(`SELECT * FROM bot_purchase_notices WHERE state='queued' AND NOT (id = ANY($1::uuid[])) ORDER BY (kind='group') DESC,created_at LIMIT 20`, [seen])).rows;
+      if (!open.length) break;
+      for (const n of open) { seen.push(n.id); await sendNotice(n).catch(error => console.error(`bot_notice_failed ${n.id} ${error.message}`)); }
+    }
+  }
+  const notices = () => (noticing ??= drainNotices().finally(() => { noticing = null; }));
+  // Never awaited by a customer's request or by the periodic round: a long customer list must not hold up payments and keys.
+  const kickNotices = () => { notices().catch(error => console.error(`bot_notices_failed ${error.message}`)); };
+
+  // Admin alerts queued by the bots: sent through the owner's own alert bot to the bot admin and the Telegram IDs the owner added, nobody else.
+  const alertLogged = new Map();   // bot + recipient -> when the owner's log last said this one cannot be reached
+  async function sendAlert(a) {
+    const bot = (await pool.query('SELECT id,admin_telegram_id,alerts_allowed,alerts FROM hosted_bots WHERE id=$1', [a.bot_id])).rows[0];
+    const finish = state => pool.query("UPDATE bot_admin_alerts SET state=$2,body='' WHERE id=$1", [a.id, state]);
+    const cfg = savedAlerts(bot);
+    const to = bot ? alertRecipients(bot, cfg) : [];
+    // Closed by the admin or switched off by the owner in the meantime, or too old to still be news: dropped without sending, and shown as not delivered.
+    if (!bot?.alerts_allowed || !cfg.on || !cfg.token || !to.length || Date.now() - new Date(a.created_at).getTime() > ALERT_MAX_AGE_MS) return finish('failed');
+    let sent = 0; let unreachable = false;
+    for (const id of to) {
+      try { await tg(fetcher, cfg.token, 'sendMessage', alertMessage(id, a.body)); sent += 1; }
+      catch (error) {
+        if (!(error instanceof TelegramError) || !error.status) { unreachable = true; continue; }
+        const key = `${bot.id}:${id}`;
+        if (Date.now() - (alertLogged.get(key) ?? 0) > 10 * 60000) {
+          alertLogged.set(key, Date.now());
+          const why = error.status === 401 || error.status === 404 ? 'Telegram rejected the alert bot token. Paste it again in Alerts.'
+            : `Telegram answered "${error.description.replace(/\s+/g, ' ').slice(0, 120)}". That account must open your alert bot and press Start once.`;
+          await logEvent(pool, bot.id, `Admin alert could not be sent to ${id}: ${why}`);
+        }
+      }
+    }
+    if (!sent && unreachable) return;   // Telegram was not reached at all: tried again on a later round
+    await finish(sent ? 'done' : 'failed');
+  }
+  let alerting = null;
+  async function drainAlerts() {
+    const seen = [];
+    for (;;) {
+      const open = (await pool.query("SELECT * FROM bot_admin_alerts WHERE state='queued' AND NOT (id = ANY($1::uuid[])) ORDER BY created_at LIMIT 20", [seen])).rows;
+      if (!open.length) break;
+      for (const a of open) { seen.push(a.id); await sendAlert(a).catch(error => console.error(`bot_alert_failed ${a.id} ${error.message}`)); }
+    }
+  }
+  const alerts = () => (alerting ??= drainAlerts().finally(() => { alerting = null; }));
+  const kickAlerts = () => { takeFreshAlert(); alerts().catch(error => console.error(`bot_alerts_failed ${error.message}`)); };
+
   // Runs at startup and every few seconds: starts, restarts and stops bots, then sends waiting broadcasts.
   async function sweep() {
     const due = await pool.query(`SELECT id FROM hosted_bots WHERE
@@ -141,6 +244,10 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     await deposits().catch(error => console.error(`bot_deposits_failed ${error.message}`));
     await purchases().catch(error => console.error(`bot_purchases_failed ${error.message}`));
     await pool.query("DELETE FROM bot_updates WHERE created_at<now()-interval '2 days'");
+    await pool.query("DELETE FROM bot_purchase_notices WHERE created_at<now()-interval '2 days'");
+    await pool.query("DELETE FROM bot_admin_alerts WHERE created_at<now()-interval '2 days'");
+    kickNotices();
+    kickAlerts();
   }
 
   // Telegram posts every message and button press of a bot here. Only Telegram knows that bot's secret.
@@ -153,6 +260,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       // Answer 200 even on failure: Telegram would otherwise resend the same update for hours.
       try { await handleUpdate(pool, bot, req.body, (method, body) => call(bot, method, body), fetcher, { spinDelay }); }
       catch (error) { console.error(`bot_update_failed ${bot.id} ${error.message}`); }
+      if (takeFresh()) kickNotices();   // a key was just delivered: announce it now
+      if (takeFreshAlert()) kickAlerts();
     }
     res.json({ ok: true });
   }
@@ -169,6 +278,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   const tellPurchase = async (bot, outcome) => {
     const done = purchaseMessage(outcome);
     await call(bot, 'sendMessage', { chat_id: Number(outcome.purchase.tg_user_id), text: done.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: done.keyboard } }).catch(() => {});
+    if (takeFresh()) kickNotices();
+    if (takeFreshAlert()) kickAlerts();
   };
-  return { sync: refresh, stop, sweep, webhook, tellPurchase, enabled: Boolean(base) };
+  return { sync: refresh, stop, sweep, webhook, tellPurchase, notices, alerts, enabled: Boolean(base) };
 }

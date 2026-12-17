@@ -6,9 +6,11 @@ import { parseAmountPaise } from '../src/bot/deposits.js';
 import { parseChangePaise } from '../src/bot/admin.js';
 import { couponPricePaise } from '../src/bot/purchases.js';
 import { settleOrder } from '../src/orders.js';
-import { publicUrl } from '../src/bot/runtime.js';
+import { createBotRuntime, publicUrl } from '../src/bot/runtime.js';
 import { commissionPaise, parseOdds, payReferral, pickPrize, resellerFeePaise } from '../src/bot/rewards.js';
 import { stripStyles } from '../src/bot/telegram.js';
+import { ALERT_LINE, alertText, istStamp } from '../src/bot/alerts.js';
+import { DEFAULT_TEXT, buttonUrl, cleanNotify, maskKey, noticeValues, renderNotice } from '../src/bot/notify.js';
 import { createProduct, createUser, closeAll, harness, mapUpstream, REAL, write } from './helper.js';
 
 after(closeAll);
@@ -175,6 +177,32 @@ test('a product disabled in the main shop shows as a maintenance button even whe
   assert.equal(markup.includes('maintenance'), true);
 });
 
+test("the owner's one Design setting puts every product on a half line or every product on a full line, maintenance ones included", async () => {
+  const t = await hostedBot();
+  for (const name of ['Second Key', 'Third Key', 'Fourth Key']) {
+    const extra = await createProduct(t.agent, { price: '2.00', name });
+    await t.pool.query('UPDATE products SET disabled=true WHERE id=$1', [extra.id]);   // shown as maintenance buttons
+  }
+  const widths = async () => {
+    await t.update(t.press('shop')).expect(200);
+    return t.fetcher.of('editMessageText').at(-1).body.reply_markup.inline_keyboard.slice(0, -1).map(row => row.length);   // without the Back row
+  };
+  await t.update(t.text('/start')).expect(200);
+  const half = await widths(); const count = half.reduce((a, b) => a + b, 0);
+  assert.equal(count >= 3, true);
+  assert.deepEqual(half, count % 2 ? [...Array((count - 1) / 2).fill(2), 1] : Array(count / 2).fill(2));   // standard: half line, two side by side
+  const line = `/api/me/hosting/bots/${t.bot.id}/ctl/design/products-line`;
+  assert.equal((await t.as.post(line, { full: true }).expect(200)).body.products_full_line, true);
+  assert.deepEqual(await widths(), Array(count).fill(1));
+  const view = (await t.as.get(`/api/me/hosting/bots/${t.bot.id}/ctl/design`).expect(200)).body;
+  assert.equal(view.products_full_line, true);
+  assert.deepEqual(view.screens.find(s => s.id === 'shop').sample_rows.map(row => row.length), [1, 1]);
+  await t.as.post(line, { full: false }).expect(200);
+  assert.deepEqual(await widths(), half);
+  await t.as.post(line, { full: 'yes' }).expect(400);
+  await t.as.post(line, {}).expect(400);
+});
+
 test('a product switched off in the main shop shows as under maintenance in the bot and cannot be bought', async () => {
   const t = await hostedBot();
   const planId = t.product.plans[0].id;
@@ -212,7 +240,8 @@ test('a bot goes offline when its plan ends, when switched off, and when deleted
   await t.app.locals.botRuntime.sweep();
   const sale = t.fetcher.of('sendMessage').filter(c => c.body.text === 'Sale today');
   assert.equal(sale.length, 1); assert.equal(sale[0].body.chat_id, t.from.id);
-  assert.deepEqual((await t.as.get(`/api/me/hosting/bots/${t.bot.id}/broadcast`).expect(200)).body, { state: 'done', total: 1, sent: 1, failed: 0, blocked: 0 });
+  assert.deepEqual((await t.as.get(`/api/me/hosting/bots/${t.bot.id}/broadcast`).expect(200)).body, { state: 'done', total: 1, sent: 1, failed: 0, blocked: 0, max_buttons: 2, button_colors: ['red', 'green', 'blue', 'yellow'], can_test: true });
+  assert.equal(sale[0].body.reply_markup, undefined);   // no buttons were asked for
   await t.app.locals.botRuntime.sweep();
   assert.equal(t.fetcher.of('sendMessage').filter(c => c.body.text === 'Sale today').length, 1);
   // Switched off by the owner, then on again.
@@ -643,7 +672,10 @@ test('Pay with Wallet takes the price once, delivers a key from own stock throug
   assert.equal(await walletOf(t, t.from.id), 50000);
   // Confirm & Buy: ₹120 leaves the customer's wallet, the owner's wallet ($9 after paying for hosting) pays the owner's price ($2), the key arrives.
   await t.update(t.press(confirm)).expect(200);
-  assert.match(lastEdit().text, /PURCHASE SUCCESSFUL/); assert.match(lastEdit().text, /<code>KEY-1<\/code>/); assert.match(lastEdit().text, /New balance: ₹380\.00/);
+  // The key comes in the next message, in the owner's own wording, with the key in mono style so a tap copies it.
+  assert.match(lastEdit().text, /Paid ₹120\.00 from your wallet/); assert.match(lastEdit().text, /New balance: ₹380\.00/); assert.equal(lastEdit().reply_markup, undefined);
+  assert.match(t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id).at(-1).body.text,
+    /^✅ Payment Successful!\n\n🎮 Game: [^\n]+\n\n⏳ Duration: [^\n]+\n\n📦Quantity :1\n\n🔑 Key: <code>KEY-1<\/code>\n\n🙏 Thank you for your purchase!$/);
   assert.equal(await walletOf(t, t.from.id), 38000); assert.equal(await sellerCents(t), 700);
   // Pressing the same Confirm again buys nothing more.
   await t.update(t.press(confirm)).expect(200);
@@ -669,7 +701,7 @@ test('Pay with Wallet takes the price once, delivers a key from own stock throug
   await t.pool.query("UPDATE users SET balance_cents=1000 WHERE username='bot_owner'");
   await t.update(t.press(`payw:${planId}`)).expect(200);
   await t.update(t.press(confirmButton(lastEdit()))).expect(200);
-  assert.match(lastEdit().text, /<code>KEY-2<\/code>/);
+  assert.ok(t.fetcher.of('sendMessage').some(c => c.body.text?.includes('🔑 Key: <code>KEY-2</code>')), 'the key came in its own message');
   assert.equal(await walletOf(t, t.from.id), 27200);
   await t.update(t.press(`payw:${planId}`)).expect(200);
   await t.update(t.press(confirmButton(lastEdit()))).expect(200);
@@ -692,7 +724,7 @@ test('a UPI payment for a plan delivers its key as soon as the money arrives, on
   await t.pool.query('UPDATE bot_deposits SET checked_at=NULL');
   await t.app.locals.botRuntime.sweep();
   const got = t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id).at(-1).body.text;
-  assert.match(got, /PURCHASE SUCCESSFUL/); assert.match(got, /<code>KEY-1<\/code>/);
+  assert.match(got, /^✅ Payment Successful!\n\n🎮 Game: [^\n]+\n\n⏳ Duration: [^\n]+\n\n📦Quantity :1\n\n🔑 Key: <code>KEY-1<\/code>\n\n🙏 Thank you for your purchase!$/);
   assert.equal(await walletOf(t, t.from.id), 0); assert.equal(await sellerCents(t), 700);
   await t.pool.query('UPDATE bot_deposits SET checked_at=NULL');
   await t.app.locals.botRuntime.sweep();
@@ -717,7 +749,7 @@ test('an API order left unfinished keeps the customer\'s payment waiting; the ke
   const first = (await t.pool.query('SELECT seller_order_id FROM bot_purchases WHERE bot_id=$1', [t.bot.id])).rows[0].seller_order_id;
   await settleOrder(t.pool, first, { action: 'complete', key: 'API-KEY-9' }, null);
   await t.app.locals.botRuntime.sweep();
-  assert.match(toCustomer(), /PURCHASE SUCCESSFUL/); assert.match(toCustomer(), /<code>API-KEY-9<\/code>/);
+  assert.match(toCustomer(), /Payment Successful!/); assert.match(toCustomer(), /🔑 Key: <code>API-KEY-9<\/code>/);
   await buy();
   const second = (await t.pool.query("SELECT seller_order_id FROM bot_purchases WHERE bot_id=$1 AND status='pending'", [t.bot.id])).rows[0].seller_order_id;
   await settleOrder(t.pool, second, { action: 'refund' }, null);
@@ -874,7 +906,7 @@ test('a bot on the Real Admin Shop API loads the real shop\'s products at the re
   await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
   const buy = async () => { await t.update(t.press(`payw:${planId}`)).expect(200); await t.update(t.press(confirmButton(lastEdit()))).expect(200); };
   await buy();
-  assert.match(lastEdit().text, /PURCHASE SUCCESSFUL/); assert.match(lastEdit().text, /<code>REAL-KEY-1<\/code>/);
+  assert.match(toCustomer(), /Payment Successful!/); assert.match(toCustomer(), /🔑 Key: <code>REAL-KEY-1<\/code>/);
   const order = asked.at(-1);
   assert.equal(order.auth, 'Bearer owner-real-token'); assert.equal(order.body.product_id, 71); assert.equal(order.body.quantity, 1);
   assert.equal(await walletOf(t, t.from.id), 44000); assert.equal(await sellerCents(t), before);
@@ -976,6 +1008,355 @@ test('a bot on the Real Admin Shop API also sells this shop\'s own stock, paid f
   await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1', [t.bot.id]);
   const before = await sellerCents(t); const calls = asked.length;
   await t.update(t.press(`payw:${t.product.plans[0].id}`)).expect(200); await t.update(t.press(confirmButton(lastEdit()))).expect(200);
-  assert.match(lastEdit().text, /<code>KEY-1<\/code>/);
+  assert.ok(t.fetcher.of('sendMessage').some(c => c.body.text?.includes('🔑 Key: <code>KEY-1</code>')), 'the key came in its own message');
   assert.equal(await sellerCents(t), before - 200); assert.equal(asked.length, calls);   // own stock: the owner's wallet pays $2.00, the real shop is not called
+});
+
+plain('a purchase message fills in the buyer and the item, and its buttons open the bot, a chat or the owner\'s link', () => {
+  const bot = { name: 'Raj Keys', bot_username: 'my_shop_bot', settings: {} };
+  const values = noticeValues(bot, { name: 'Asha', username: 'asha_k' }, { item: 'Windows Key — 1 Day', price_paise: 12000 });
+  assert.equal(renderNotice('{name} ({username}, {masked_name}) bought {product} / {plan} for {price} at {shop} {other}', values), 'Asha (@asha_k, As***a) bought Windows Key / 1 Day for ₹120.00 at Raj Keys {other}');
+  // The starter message is the owner's layout; the key shows only its last 3 characters and the time is India time.
+  const sold = noticeValues({ name: 'PANEL ARMY', settings: {} }, { name: 'Anirudh Bhati' }, { item: 'DEMON X KERNEL ROOT — 1 day', price_paise: 9600, key_text: 'ABCDEFGHIJKLMNOPQRSTUVWXYD35', settled_at: new Date('2026-12-15T11:54:54Z') });
+  assert.equal(renderNotice(DEFAULT_TEXT, sold), ['🔔 ᴘᴜʀᴄʜᴀꜱᴇ ᴄᴏɴꜰɪʀᴍᴇᴅ', '━━━━━━━━━━━━━━━━━━', '👤 ᴄᴜꜱᴛᴏᴍᴇʀ: Anirudh Bhati', '📦 ᴘᴀɴᴇʟ: DEMON X KERNEL ROOT', '⏳ ᴘʟᴀɴ ᴅᴜʀᴀᴛɪᴏɴ: 1 day', '━━━━━━━━━━━━━━━━━━',
+    '🔑 ᴋᴇʏ: **********************D35', '🕒 ᴅᴇʟɪᴠᴇʀᴇᴅ: 2026-12-15 17:24:54', '━━━━━━━━━━━━━━━━━━', '💎 ᴛʜᴀɴᴋ ʏᴏᴜ ꜰᴏʀ ᴄʜᴏᴏꜱɪɴɢ PANEL ARMY!'].join('\n\n'));
+  assert.equal(maskKey('KEY-1'), '********'); assert.equal(maskKey('ABC-123-XYZ'), '********XYZ');
+  assert.ok(!renderNotice(DEFAULT_TEXT, sold).includes('ABCDEFGH'));
+  assert.equal(buttonUrl({ kind: 'bot', value: '' }, bot), 'https://t.me/my_shop_bot?start=shop');
+  assert.equal(buttonUrl({ kind: 'dm', value: '@raj_help' }, bot), 'https://t.me/raj_help');
+  assert.equal(buttonUrl({ kind: 'link', value: 'https://example.com/x' }, bot), 'https://example.com/x');
+  const base = { broadcast_on: false, group_on: false, text: 'Hi', group_chat: '', group_topic: '', buttons: [] };
+  const button = (kind, value) => ({ label: 'Go', kind, value });
+  assert.equal(cleanNotify({ ...base, buttons: [button('dm', 'raj_help')] }).buttons[0].value, '@raj_help');
+  assert.throws(() => cleanNotify({ ...base, buttons: [button('bot', ''), button('bot', ''), button('bot', '')] }));          // at most two buttons
+  assert.throws(() => cleanNotify({ ...base, buttons: [button('link', 'http://example.com')] }), /https/);
+  assert.throws(() => cleanNotify({ ...base, buttons: [button('dm', 'a b')] }), /username/);
+  assert.throws(() => cleanNotify({ ...base, group_on: true }), /Group ID/);
+  assert.throws(() => cleanNotify({ ...base, group_chat: 'my group' }), /Group ID/);
+  assert.throws(() => cleanNotify({ ...base, broadcast_on: true, text: '' }), /message/);
+});
+
+test('purchase notifications stay closed until the admin opens them; then only a delivered key is announced, once, to the group topic and to the other customers', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const lastEdit = () => t.fetcher.of('editMessageText').at(-1).body;
+  const planId = t.product.plans[0].id;
+  const GROUP = -1001234567890;
+  const other = { id: 555000222, first_name: 'Ravi' };
+  const announced = () => t.fetcher.of('sendMessage').filter(c => String(c.body.text).startsWith('New sale:'));
+  const buy = async () => {
+    await t.update(t.press(`payw:${planId}`)).expect(200);
+    await t.update(t.press(confirmButton(lastEdit()))).expect(200);
+    await t.app.locals.botRuntime.notices();
+  };
+  const config = { broadcast_on: true, group_on: true, text: 'New sale: {name} bought {product} ({plan}) for {price}', group_chat: String(GROUP), group_topic: '77',
+    buttons: [{ label: 'Open bot', kind: 'bot', value: '' }, { label: 'Support', kind: 'dm', value: 'raj_help' }] };
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 120, reseller_price: 100 }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  await t.update({ message: { message_id: 1, chat: { id: other.id, type: 'private' }, from: other, text: '/start' } }).expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  // Closed: the owner cannot set it, the screen says so, and a purchase is announced nowhere.
+  assert.equal((await t.as.get(`${base}/info`).expect(200)).body.notify_allowed, false);
+  assert.equal((await t.as.get(`${base}/ctl/notify`).expect(200)).body.allowed, false);
+  await t.as.post(`${base}/ctl/notify`, config).expect(403);
+  await t.as.post(`${base}/ctl/notify/test`).expect(403);
+  await t.pool.query('UPDATE hosted_bots SET notify=$2::jsonb WHERE id=$1', [t.bot.id, JSON.stringify(config)]);   // even with a message somehow saved
+  await buy();
+  assert.ok(t.fetcher.of('sendMessage').some(c => c.body.text?.includes('🔑 Key: <code>KEY-1</code>')), 'the key came in its own message');
+  assert.equal(announced().length, 0);
+  // Only the main admin opens it.
+  await t.as.post(`/api/admin/hosted-bots/${t.bot.id}/notify`, { on: true }).expect(403);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/notify`, { on: true }).expect(200);
+  assert.equal((await t.as.get(`${base}/info`).expect(200)).body.notify_allowed, true);
+  await t.as.post(`${base}/ctl/notify`, { ...config, buttons: [...config.buttons, { label: 'Third', kind: 'bot', value: '' }] }).expect(400);
+  await t.as.post(`${base}/ctl/notify`, config).expect(200);
+  // The test button sends the sample to the group topic at once.
+  await t.as.post(`${base}/ctl/notify/test`).expect(200);
+  assert.equal(announced().length, 1); assert.equal(announced()[0].body.chat_id, GROUP); assert.match(announced()[0].body.text, /Rahul bought Sample Product \(7 Days\)/);
+  // A delivered key: one message in the group topic and one to the other customer; the buyer gets only their key, and the key is in no announcement.
+  await buy();
+  assert.ok(t.fetcher.of('sendMessage').some(c => c.body.text?.includes('🔑 Key: <code>KEY-2</code>')), 'the key came in its own message');
+  const sale = announced().slice(1);
+  assert.deepEqual(sale.map(c => c.body.chat_id).sort(), [GROUP, other.id].sort());
+  const group = sale.find(c => c.body.chat_id === GROUP);
+  assert.equal(group.body.text, 'New sale: Asha bought Windows Key (1 Day) for ₹120.00'); assert.equal(group.body.message_thread_id, 77);
+  assert.deepEqual(group.body.reply_markup.inline_keyboard, [[{ text: 'Open bot', url: 'https://t.me/my_shop_bot?start=shop' }, { text: 'Support', url: 'https://t.me/raj_help' }]]);
+  assert.equal(sale.some(c => JSON.stringify(c.body).includes('KEY-')), false);
+  // Stock is empty now: the purchase fails and is refunded, and nothing is announced. Another round sends nothing twice.
+  await buy();
+  assert.match(lastEdit().text, /PURCHASE FAILED/);
+  await t.app.locals.botRuntime.sweep(); await t.app.locals.botRuntime.notices();
+  assert.equal(announced().length, 3);
+  // In a group the bot tells only its own admin the Group ID and Topic ID.
+  const ask = from => t.update({ message: { message_id: 9, chat: { id: GROUP, type: 'supergroup' }, from, text: '/id', is_topic_message: true, message_thread_id: 77 } }).expect(200);
+  await ask(other);
+  assert.equal(t.fetcher.of('sendMessage').filter(c => /Group ID/.test(c.body.text)).length, 0);
+  await ask({ id: 8200000001, first_name: 'Owner' });
+  const told = t.fetcher.of('sendMessage').filter(c => /Group ID/.test(c.body.text));
+  assert.equal(told.length, 1); assert.match(told[0].body.text, /-1001234567890/); assert.match(told[0].body.text, /Topic ID: <code>77<\/code>/);
+  // Closed again by the admin: the owner's screen is shut.
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/notify`, { on: false }).expect(200);
+  await t.as.post(`${base}/ctl/notify`, config).expect(403);
+});
+
+test('a trial send reaches the bot admin alone: nothing is queued and no customer gets it', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const ADMIN = 8200000001;
+  await t.update(t.text('/start')).expect(200);
+  const sends = () => t.fetcher.of('sendMessage').filter(c => /Sale today|Rahul bought/.test(String(c.body.text)));
+  // Broadcast: the typed message and its buttons go to the bot admin; no broadcast is started.
+  assert.equal((await t.as.get(`${base}/broadcast`).expect(200)).body.can_test, true);
+  await t.as.post(`${base}/broadcast/test`, { text: '  ' }).expect(400);
+  await t.as.post(`${base}/broadcast/test`, { text: 'Sale today', buttons: [{ label: 'Open bot', kind: 'bot', value: '' }] }).expect(200);
+  assert.deepEqual(sends().map(c => c.body.chat_id), [ADMIN]);
+  assert.equal(sends()[0].body.text, 'Sale today');
+  assert.deepEqual(sends()[0].body.reply_markup.inline_keyboard, [[{ text: 'Open bot', url: 'https://t.me/my_shop_bot?start=shop' }]]);
+  assert.equal((await t.as.get(`${base}/broadcast`).expect(200)).body.state, 'idle');
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_broadcasts WHERE bot_id=$1', [t.bot.id])).rows[0].n), 0);
+  // Purchase message: closed until the admin opens notifications, then the saved sample goes to the bot admin, with no group needed.
+  await t.as.post(`${base}/ctl/notify/test-me`).expect(403);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/notify`, { on: true }).expect(200);
+  assert.equal((await t.as.get(`${base}/ctl/notify`).expect(200)).body.can_test_me, true);
+  await t.as.post(`${base}/ctl/notify`, { broadcast_on: true, group_on: false, text: '{name} bought {product}', group_chat: '', group_topic: '', buttons: [] }).expect(200);
+  await t.as.post(`${base}/ctl/notify/test-me`).expect(200);
+  assert.deepEqual(sends().map(c => c.body.chat_id), [ADMIN, ADMIN]);
+  assert.match(sends()[1].body.text, /^Rahul bought Sample Product/);
+});
+
+test('a broadcast from the website can carry one or two link buttons, never three, and never an incomplete one', async () => {
+  const t = await hostedBot();
+  const path = `/api/me/hosting/bots/${t.bot.id}/broadcast`;
+  await t.update(t.text('/start')).expect(200);
+  const bot = { label: 'Open shop', kind: 'bot', value: '' }; const dm = { label: 'Support', kind: 'dm', value: 'raj_help' }; const link = { label: 'Channel', kind: 'link', value: 'https://t.me/raj_channel' };
+  await t.as.post(path, { text: 'Offer', buttons: [bot, dm, link] }).expect(400);
+  await t.as.post(path, { text: 'Offer', buttons: [{ label: 'Site', kind: 'link', value: 'http://example.com' }] }).expect(400);
+  await t.as.post(path, { text: 'Offer', buttons: [{ label: 'Chat', kind: 'dm', value: '' }] }).expect(400);
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_broadcasts WHERE bot_id=$1', [t.bot.id])).rows[0].n), 0);
+  await t.as.post(path, { text: 'Offer', buttons: [bot, dm] }).expect(201);
+  await t.app.locals.botRuntime.sweep();
+  const offer = t.fetcher.of('sendMessage').filter(c => c.body.text === 'Offer');
+  assert.equal(offer.length, 1);
+  assert.deepEqual(offer[0].body.reply_markup.inline_keyboard, [[{ text: 'Open shop', url: 'https://t.me/my_shop_bot?start=shop' }, { text: 'Support', url: 'https://t.me/raj_help' }]]);
+  await t.as.post(path, { text: 'Link only', buttons: [link] }).expect(201);
+  await t.app.locals.botRuntime.sweep();
+  assert.deepEqual(t.fetcher.of('sendMessage').find(c => c.body.text === 'Link only').body.reply_markup.inline_keyboard, [[{ text: 'Channel', url: 'https://t.me/raj_channel' }]]);
+});
+
+plain('an alert reads like the owner\'s sample: who, what, how it was paid, the reference and the IST time', () => {
+  const user = { tg_user_id: 5400113187, username: 'Pinkbitcoins', name: 'Anirudh Bhati' };
+  const at = new Date('2026-12-15T11:54:53Z');
+  assert.equal(istStamp(at), '15-Dec-2026 05:24:53 PM IST');
+  assert.equal(alertText('purchase', user, { item: 'Demon X Kernel Root — 1 day', price_paise: 2300, paid_by: 'wallet', id: '4d5c5a39-1c90-d9d5-aaaa-000000000000', key: '6EFEDC969421BB88A4C3CD35' }, at),
+    ['✉️ NEW PURCHASE SUCCESS ALERT', ALERT_LINE, '👤 User Id: 5400113187', '👤 User Name: @Pinkbitcoins', '👤 Name: Anirudh Bhati', '✅ Product: DEMON X KERNEL ROOT', '⏱ Validity: 1 day', '💰 Paid: ₹23.00',
+      '🚫 Paid by: Wallet', '🔑 Key Issued: 6EFEDC969421BB88A4C3CD35', '🆔 Order ID: ORD-4D5C5A391C90D9D5', '🕒 15-Dec-2026 05:24:53 PM IST', ALERT_LINE].join('\n'));
+  const deposit = alertText('deposit', user, { amount_paise: 9600, reference: 'ord_T1' }, at);
+  assert.match(deposit, /^🚨 NEW DEPOSIT ALERT\n/); assert.match(deposit, /💰 Amount: ₹96\.00\n🚫 Paid by: UPI\n🆔 Reference: ord_T1\n⏳ Status: Awaiting payment verification/);
+  assert.match(alertText('topup', user, { amount_paise: 9600, reference: 'ord_T1' }, at), /NEW WALLET TOP-UP SUCCESS ALERT[\s\S]*🎉 Status: Payment Verified/);
+  assert.match(alertText('payment', user, { price_paise: 2300, paid_by: 'upi', id: '4d5c5a39-1c90-d9d5-aaaa-000000000000' }, at), /NEW PAYMENT SUCCESS ALERT[\s\S]*Paid by: UPI\n🆔 Reference: ORD-4D5C5A391C90D9D5/);
+  assert.match(alertText('new_user', { tg_user_id: 1, name: 'A' }, { total: 118 }, at), /👤 User Name: -[\s\S]*Total Bot Users: 118/);
+});
+
+test('admin alerts stay closed until the admin opens them; then deposits, top-ups, new users, payments, purchases and refunds reach only the bot admin and the IDs the owner set, through the second bot', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const ALERT_TOKEN = '987654321:BBHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
+  const ADMIN = 8200000001; const EXTRA = 7300000002;
+  const planId = t.product.plans[0].id;
+  const lastEdit = () => t.fetcher.of('editMessageText').at(-1).body;
+  const alerts = () => t.fetcher.calls.filter(c => c.method === 'sendMessage' && c.token === ALERT_TOKEN);
+  const titled = title => alerts().filter(c => c.body.text.startsWith(title, 2) || c.body.text.startsWith(title, 3));
+  const flush = () => t.app.locals.botRuntime.alerts();
+  const buy = async () => {
+    await t.update(t.press(`payw:${planId}`)).expect(200);
+    await t.update(t.press(confirmButton(lastEdit()))).expect(200);
+    await flush();
+  };
+  const config = { on: true, token: ALERT_TOKEN, send_admin: true, extra_ids: [String(EXTRA)], events: {} };
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 120, reseller_price: 100 }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  // Closed: the owner's screen is shut and nothing is sent, even with settings somehow saved.
+  assert.equal((await t.as.get(`${base}/info`).expect(200)).body.alerts_allowed, false);
+  assert.deepEqual((await t.as.get(`${base}/ctl/alerts`).expect(200)).body, { allowed: false });
+  await t.as.post(`${base}/ctl/alerts`, config).expect(403);
+  await t.as.post(`${base}/ctl/alerts/test`).expect(403);
+  await t.pool.query('UPDATE hosted_bots SET alerts=$2::jsonb WHERE id=$1', [t.bot.id, JSON.stringify({ ...config, bot_username: 'x' })]);
+  await buy();
+  assert.ok(t.fetcher.of('sendMessage').some(c => c.body.text?.includes('🔑 Key: <code>KEY-1</code>')), 'the key came in its own message');
+  assert.equal(alerts().length, 0);
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_admin_alerts')).rows[0].n), 0);
+  await t.pool.query("UPDATE hosted_bots SET alerts='{}' WHERE id=$1", [t.bot.id]);
+  // Only the main admin opens it.
+  await t.as.post(`/api/admin/hosted-bots/${t.bot.id}/alerts`, { on: true }).expect(403);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/alerts`, { on: true }).expect(200);
+  assert.equal((await t.as.get(`${base}/info`).expect(200)).body.alerts_allowed, true);
+  // The owner's form: a second bot's token, and at least one receiver.
+  await t.as.post(`${base}/ctl/alerts`, { ...config, token: '' }).expect(400);
+  await t.as.post(`${base}/ctl/alerts`, { ...config, token: TOKEN }).expect(400);
+  await t.as.post(`${base}/ctl/alerts`, { ...config, extra_ids: ['abc'] }).expect(400);
+  await t.as.post(`${base}/ctl/alerts`, { ...config, extra_ids: ['71000001', '71000002', '71000003', '71000004', '71000005', '71000006'] }).expect(400);
+  await t.as.post(`${base}/ctl/alerts`, { ...config, send_admin: false, extra_ids: [] }).expect(400);
+  const saved = (await t.as.post(`${base}/ctl/alerts`, config).expect(200)).body;
+  assert.equal(saved.bot_username, 'my_shop_bot'); assert.equal(saved.token_hint, '••••••••Dsaw');
+  const shown = (await t.as.get(`${base}/ctl/alerts`).expect(200)).body;
+  assert.ok(!JSON.stringify(shown).includes(ALERT_TOKEN)); assert.deepEqual(shown.extra_ids, [String(EXTRA)]); assert.equal(shown.events.purchase, true);
+  // Saving again with an empty token keeps the saved one.
+  await t.as.post(`${base}/ctl/alerts`, { ...config, token: '' }).expect(200);
+  // The test button reaches both receivers through the alert bot.
+  assert.equal((await t.as.post(`${base}/ctl/alerts/test`).expect(200)).body.sent, 2);
+  assert.deepEqual(alerts().map(c => c.body.chat_id).sort(), [EXTRA, ADMIN].sort());
+  const before = alerts().length;
+  // A new customer.
+  const other = { id: 555000222, first_name: 'Ravi' };
+  await t.update({ message: { message_id: 1, chat: { id: other.id, type: 'private' }, from: other, text: '/start' } }).expect(200);
+  await t.update({ message: { message_id: 2, chat: { id: other.id, type: 'private' }, from: other, text: '/start' } }).expect(200);
+  await flush();
+  assert.equal(titled('NEW USER ALERT').length, 2); assert.match(titled('NEW USER ALERT')[0].body.text, /User Id: 555000222[\s\S]*Name: Ravi[\s\S]*Total Bot Users: 2/);
+  // A delivered key: the payment, then the purchase with its key.
+  await buy();
+  assert.ok(t.fetcher.of('sendMessage').some(c => c.body.text?.includes('🔑 Key: <code>KEY-2</code>')), 'the key came in its own message');
+  assert.equal(titled('NEW PAYMENT SUCCESS ALERT').length, 2);
+  const sale = titled('NEW PURCHASE SUCCESS ALERT');
+  assert.equal(sale.length, 2);
+  assert.match(sale[0].body.text, /User Id: 555000111\n👤 User Name: @asha_k\n👤 Name: Asha\n✅ Product: WINDOWS KEY\n⏱ Validity: 1 Day\n💰 Paid: ₹120\.00\n🚫 Paid by: Wallet\n🔑 Key Issued: KEY-2\n🆔 Order ID: ORD-[0-9A-F]{16}\n/);
+  // Stock is empty: the order is refunded and the admin is told.
+  await buy();
+  assert.match(lastEdit().text, /PURCHASE FAILED/);
+  assert.equal(titled('ORDER REFUNDED ALERT').length, 2);
+  // A deposit, and the top-up when the gateway has the money.
+  const gw = t.fetcher.gateway; gw.key = 'owner-panelpay-key';
+  await t.as.post(`${base}/ctl/settings`, { values: { fampay_api_key: 'owner-panelpay-key', payment_provider: 'fampay' } }).expect(200);
+  await t.update(t.press('amt:50')).expect(200);
+  await flush();
+  assert.match(titled('NEW DEPOSIT ALERT')[0].body.text, /Amount: ₹50\.00[\s\S]*Reference: ord_T1\n⏳ Status: Awaiting payment verification/);
+  gw.orders.get('ord_T1').status = 'captured';
+  await t.app.locals.botRuntime.sweep(); await flush();
+  assert.equal(titled('NEW WALLET TOP-UP SUCCESS ALERT').length, 2);
+  // Nobody but the two receivers ever got one, never through the shop bot, and another round sends nothing twice.
+  await t.app.locals.botRuntime.sweep(); await flush();
+  assert.equal(alerts().length, before + 14);
+  assert.ok(alerts().every(c => c.body.chat_id === ADMIN || c.body.chat_id === EXTRA));
+  assert.equal(t.fetcher.calls.filter(c => c.token === TOKEN && /ALERT/.test(String(c.body?.text ?? c.body?.caption ?? ''))).length, 0);
+  // The sent text (it held a key) is not kept.
+  assert.equal(Number((await t.pool.query("SELECT count(*) AS n FROM bot_admin_alerts WHERE body<>''")).rows[0].n), 0);
+  // A kind the owner switched off is not sent.
+  await t.as.post(`${base}/ctl/alerts`, { ...config, token: '', events: { refund: false, payment: false } }).expect(200);
+  await buy();
+  assert.equal(alerts().length, before + 14);
+  // Closed again by the admin: nothing more is sent and the owner's screen is shut.
+  await t.as.post(`${base}/ctl/alerts`, { ...config, token: '' }).expect(200);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/alerts`, { on: false }).expect(200);
+  await buy();
+  assert.equal(alerts().length, before + 14);
+  await t.as.post(`${base}/ctl/alerts`, config).expect(403);
+});
+
+// Polls instead of asking the runtime to send: this is what a real server does after a customer's button press.
+const until = async (seen, ms = 3000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (seen()) return true; await new Promise(r => setTimeout(r, 20)); } return seen(); };
+
+test('a real purchase sends the group message, the broadcast and the admin alerts by itself, with nothing but the customer\'s button press', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const ALERT_TOKEN = '987654321:BBHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
+  const GROUP = -1001234567890;
+  const planId = t.product.plans[0].id;
+  const other = { id: 555000222, first_name: 'Ravi' };
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 120, reseller_price: 100 }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  await t.update({ message: { message_id: 1, chat: { id: other.id, type: 'private' }, from: other, text: '/start' } }).expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/notify`, { on: true }).expect(200);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/alerts`, { on: true }).expect(200);
+  // Exactly what the website's forms send.
+  await t.as.post(`${base}/ctl/notify`, { broadcast_on: true, group_on: true, text: 'New sale: {name} bought {product}', group_chat: String(GROUP), group_topic: '77', buttons: [] }).expect(200);
+  await t.as.post(`${base}/ctl/alerts`, { on: true, token: ALERT_TOKEN, send_admin: true, extra_ids: [], events: { deposit: true, topup: true, new_user: true, payment: true, purchase: true, refund: true } }).expect(200);
+  await t.update(t.press(`payw:${planId}`)).expect(200);
+  await t.update(t.press(confirmButton(t.fetcher.of('editMessageText').at(-1).body))).expect(200);
+  const sale = () => t.fetcher.of('sendMessage').filter(c => String(c.body.text).startsWith('New sale: Asha'));
+  const alerts = () => t.fetcher.calls.filter(c => c.method === 'sendMessage' && c.token === ALERT_TOKEN).map(c => c.body.text);
+  assert.ok(await until(() => sale().length === 2 && alerts().length === 2), `sent by itself: ${sale().length} purchase messages, ${alerts().length} alerts`);
+  assert.deepEqual(sale().map(c => c.body.chat_id).sort(), [GROUP, other.id].sort());
+  assert.equal(sale().find(c => c.body.chat_id === GROUP).body.message_thread_id, 77);
+  assert.ok(alerts().some(x => x.includes('NEW PAYMENT SUCCESS ALERT')) && alerts().some(x => x.includes('NEW PURCHASE SUCCESS ALERT')));
+  // The owner's screen lists them as sent.
+  assert.deepEqual((await t.as.get(`${base}/ctl/notify`).expect(200)).body.recent.map(r => r.state), ['done', 'done']);
+  assert.deepEqual((await t.as.get(`${base}/ctl/alerts`).expect(200)).body.recent.map(r => r.state), ['done', 'done']);
+  // The newest sale is shown as handled by this server and announced.
+  const sold = async path => (await t.as.get(`${base}${path}`).expect(200)).body.last_sale;
+  assert.deepEqual([(await sold('/ctl/notify')).sent, (await sold('/ctl/notify')).old_server, (await sold('/ctl/alerts')).sent], [true, false, true]);
+  // A sale with both destinations off says why it was not announced.
+  await t.as.post(`${base}/ctl/notify`, { broadcast_on: false, group_on: false, text: 'New sale: {name} bought {product}', group_chat: String(GROUP), group_topic: '77', buttons: [] }).expect(200);
+  await t.update(t.press(`payw:${planId}`)).expect(200);
+  await t.update(t.press(confirmButton(t.fetcher.of('editMessageText').at(-1).body))).expect(200);
+  assert.ok(await until(() => alerts().length === 4), `${alerts().length} alerts after the second sale`);
+  const quiet = await sold('/ctl/notify');
+  assert.equal(quiet.sent, false); assert.equal(quiet.old_server, false); assert.match(quiet.note, /both switched off/);
+  assert.equal(sale().length, 2);
+  // A sale delivered by a copy of the server that stamps no version (an older deployment on the same database) is named as such.
+  await t.pool.query("UPDATE bot_purchases SET served_by='' WHERE bot_id=$1", [t.bot.id]);
+  assert.equal((await sold('/ctl/notify')).old_server, true);
+  assert.equal((await sold('/ctl/alerts')).old_server, true);
+  // Unlocking reseller is a payment too: the bot admin is told what it was for. It delivers no key, so it is not announced to customers.
+  await t.as.post(`${base}/ctl/settings`, { values: { reseller_enabled: '1', reseller_upgrade_price: '250' } }).expect(200);
+  await t.update(t.press('rslb')).expect(200);
+  assert.ok(await until(() => alerts().length === 5), `${alerts().length} alerts after the reseller upgrade`);
+  assert.match(alerts()[4], /NEW PAYMENT SUCCESS ALERT[\s\S]*Amount: ₹250\.00\n🚫 Paid by: Wallet\n🆔 Reference: ORD-[0-9A-F]{16}\n📝 For: Reseller upgrade\n/);
+  assert.equal(sale().length, 2);
+  await t.update(t.press('rslb')).expect(200);   // already a reseller: no second payment, no second alert
+  await t.app.locals.botRuntime.alerts();
+  assert.equal(alerts().length, 5);
+});
+
+test('a second copy of the server on the same database that keeps taking a bot over is named in that bot\'s log, once per copy', async () => {
+  const t = await hostedBot();
+  const mine = t.app.locals.botRuntime;
+  const old = createBotRuntime({ pool: t.pool, fetcher: t.fetcher, env: { PUBLIC_URL: 'https://old-server.example.test' } });
+  const warned = async () => (await t.pool.query("SELECT count(*) AS n FROM bot_events WHERE bot_id=$1 AND line LIKE 'Another copy of the shop server%'", [t.bot.id])).rows[0].n;
+  // The server moving to a new address once is normal and is not reported.
+  await old.sweep(); await mine.sweep();
+  assert.equal(Number(await warned()), 0);
+  for (let i = 0; i < 4; i++) { await old.sweep(); await mine.sweep(); }
+  assert.equal(Number(await warned()), 2);   // each copy says it once (the stand-in for the old server runs today's code too)
+  assert.equal((await t.pool.query('SELECT webhook_url FROM hosted_bots WHERE id=$1', [t.bot.id])).rows[0].webhook_url, `${BASE}/api/telegram/${t.bot.id}`);
+  // A copy that has no address of its own switches the bot off again and again: reported the same way, still once.
+  const blind = createBotRuntime({ pool: t.pool, fetcher: t.fetcher, env: {} });
+  for (let i = 0; i < 4; i++) { await blind.sweep(); await mine.sweep(); }
+  assert.equal(Number(await warned()), 2);
+});
+
+test('a button under a broadcast or a purchase message is sent in the colour its owner chose', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  await t.update(t.text('/start')).expect(200);
+  const status = (await t.as.get(`${base}/broadcast`).expect(200)).body;
+  assert.deepEqual(status.button_colors, ['red', 'green', 'blue', 'yellow']);
+  const open = color => ({ label: 'Open shop', kind: 'bot', value: '', ...(color ? { color } : {}) });
+  const link = color => ({ label: 'Channel', kind: 'link', value: 'https://t.me/raj_channel', color });
+  await t.as.post(`${base}/broadcast`, { text: 'Offer', buttons: [open('pink')] }).expect(400);   // not a colour that can be chosen
+  // Broadcast: red, green and blue are Telegram's own button colours; yellow has none, so it gets a yellow mark before its name.
+  const keys = async (text, buttons) => {
+    await t.as.post(`${base}/broadcast`, { text, buttons }).expect(201);
+    await t.app.locals.botRuntime.sweep();
+    return t.fetcher.of('sendMessage').find(c => c.body.text === text).body.reply_markup.inline_keyboard;
+  };
+  const shop = 'https://t.me/my_shop_bot?start=shop';
+  assert.deepEqual(await keys('Red and green', [open('red'), link('green')]), [[{ text: 'Open shop', url: shop, style: 'danger' }, { text: 'Channel', url: 'https://t.me/raj_channel', style: 'success' }]]);
+  assert.deepEqual(await keys('Blue and yellow', [open('blue'), link('yellow')]), [[{ text: 'Open shop', url: shop, style: 'primary' }, { text: '🟡 Channel', url: 'https://t.me/raj_channel' }]]);
+  assert.deepEqual(await keys('No colour', [open()]), [[{ text: 'Open shop', url: shop }]]);
+  // Purchase message: the colour is saved with the button and used for the message to all users and to a group or topic alike.
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/notify`, { on: true }).expect(200);
+  const config = { broadcast_on: true, group_on: true, text: '{name} bought {product}', group_chat: '-1001234567890', group_topic: '77', buttons: [open('green'), { label: 'Support', kind: 'dm', value: 'raj_help', color: 'yellow' }] };
+  await t.as.post(`${base}/ctl/notify`, { ...config, buttons: [open('orange')] }).expect(400);
+  await t.as.post(`${base}/ctl/notify`, config).expect(200);
+  const saved = (await t.as.get(`${base}/ctl/notify`).expect(200)).body;
+  assert.deepEqual(saved.button_colors, ['red', 'green', 'blue', 'yellow']);
+  assert.deepEqual(saved.buttons, [open('green'), { label: 'Support', kind: 'dm', value: '@raj_help', color: 'yellow' }]);
+  const coloured = [[{ text: 'Open shop', url: shop, style: 'success' }, { text: '🟡 Support', url: 'https://t.me/raj_help' }]];
+  await t.as.post(`${base}/ctl/notify/test-me`).expect(200);
+  await t.as.post(`${base}/ctl/notify/test`).expect(200);
+  const samples = t.fetcher.of('sendMessage').filter(c => /^Rahul bought/.test(String(c.body.text)));
+  assert.equal(samples.length, 2);
+  assert.equal(samples[1].body.message_thread_id, 77);   // the topic
+  for (const s of samples) assert.deepEqual(s.body.reply_markup.inline_keyboard, coloured);
 });

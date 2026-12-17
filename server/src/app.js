@@ -1,4 +1,5 @@
 import express from 'express';
+import { SERVER_VERSION } from './version.js';
 import helmet from 'helmet';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
@@ -14,6 +15,7 @@ import { keysRouter, apiMonitorRouter } from './routes/keys.js';
 import { salesRouter } from './routes/sales.js';
 import { logsRouter } from './routes/logs.js';
 import { adminHostedBotsRouter } from './routes/hosting.js';
+import { botCreditCodesRouter } from './bot-credit.js';
 import { hostingPlansRouter, managersRouter, settingsRouter, sourcesRouter } from './routes/manage.js';
 import { resellerRouter } from './routes/reseller.js';
 import { portalRouter } from './routes/portal.js';
@@ -21,7 +23,7 @@ import { paymentWebhook } from './payments.js';
 import { adminOrdersRouter } from './routes/orders.js';
 import { createBotRuntime } from './bot/runtime.js';
 
-export const SERVER_VERSION = '2026-12-14.maint-3';
+export { SERVER_VERSION };
 export function createApp({ pool, config, fetcher = fetch, env = process.env }) {
   const app = express();
   app.disable('x-powered-by');
@@ -82,6 +84,7 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env }) 
   app.use('/api/admin/settings', allow('settings'), settingsRouter(pool));
   app.use('/api/admin/hosting-plans', allow('settings'), hostingPlansRouter(pool));
   app.use('/api/admin/hosted-bots', allow('settings'), adminHostedBotsRouter(pool));
+  app.use('/api/admin/bot-credit-codes', allow('balances'), botCreditCodesRouter(pool));
   app.use('/api/admin/managers', allow(), managersRouter(pool));
   app.use('/api/admin/sources', allow(), sourcesRouter(pool, process.env, fetcher));
   app.get('/api/admin/dashboard', allow('dashboard'), async (req, res) => {

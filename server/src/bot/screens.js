@@ -1,10 +1,11 @@
 // The hosted Telegram shop bot: one code for every bot, personalised by its own row in hosted_bots.
 // Screens, texts and button layout follow the owner's demo bot (docs/handoff/demo-bot/bot.ts).
 import { logEvent } from '../routes/bot-shop.js';
-import { botCatalog, customerPricePaise, findPlan as planOf } from './catalog.js';
+import { botCatalog, customerPricePaise, findPlan as planOf, productRows } from './catalog.js';
 import { upstreamCall, upstreamConfig } from '../upstream.js';
 import { directConfig } from './direct.js';
 import { bestCoupon, buyAfterPayment, couponPricePaise, fulfilPurchase, newBuyNonce, reconcilePurchase, reservePurchase } from './purchases.js';
+import { queueAlert } from './alerts.js';
 import { checkDeposit, openDeposit, parseAmountPaise, paymentBlock } from './deposits.js';
 import { qrPng } from './qr.js';
 import { istDate, parseOdds, pickPrize, referralPct, resellerFeePaise, buyReseller, spinOnce, spinOpen } from './rewards.js';
@@ -12,6 +13,8 @@ import { DIVIDER, escapeHtml, header, istDay, istMonth, maskName, rupees, smallC
 import { ADMIN_ACTIONS, adminAction, adminText, adminWait } from './admin.js';
 import { latestOpenTicket, openTicket, ticketMessage } from './tickets.js';
 import { BACK_MENU, blue, green, isAdmin, red, send, show } from './ui.js';
+import { screenKeyboard, screenLook, screenText } from './design.js';
+import { emojiBook, emojisInMessage, keepEmojis, usesEmojis } from './emojis.js';
 
 
 // A saved emoji is either a Telegram custom emoji ID (digits) or "unicode:<emoji>".
@@ -22,31 +25,30 @@ export { botCatalog, customerPricePaise };
 
 /* ───────────── screens ───────────── */
 
-async function mainMenu(ctx, fresh = false) {
-  const text = [
-    `🏧 — <b>${escapeHtml(ctx.shopName.toUpperCase())}</b> — 🏧`, '',
-    `👋 Hello, ${escapeHtml(ctx.user.name || 'there')}!`, '',
-    '🔑 Premium digital keys, instant delivery.', '',
-    '— 🛍️ Wide product catalog', '— ⚡ Instant key delivery', '— 💳 100% secure payments', '— 🎁 Referrals & spin-to-win', '— 🛡️ 24/7 admin support', '',
-    'Tap any button below to begin.',
-  ].join('\n');
-  const keyboard = [
-    [green('Shop Now', 'shop')],
-    [green('My Profile', 'profile'), green('Add Balance', 'addbal')],
-    [blue('All Orders', 'orders'), blue('Referral', 'ref')],
-    [green('Lucky Spin', 'spin'), green('How To Buy', 'howto')],
-    [red('Top Buyers', 'top')],
-    [green('Services', 'svcs')],
-    [green('Unlock Reseller', 'reseller'), blue('Support', 'support')],
-    ...(isAdmin(ctx) ? [[blue('Admin Panel', 'adm')]] : []),   // only the bot's own admin sees this
-  ];
-  return fresh ? send(ctx, text, keyboard) : show(ctx, text, keyboard);
+/**
+ * Shows one screen in the bot owner's own design (server/src/bot/design.js): `values` fill the {words} of its text, `special` gives a
+ * button another target, `before` / `after` are rows the bot adds itself, `more` is text the bot adds under the owner's text.
+ * A design Telegram refuses can never stop the bot: the standard screen is shown instead and the owner is told in the bot's log.
+ */
+async function paint(ctx, id, values = {}, { fresh = false, special = {}, before = [], after = [], more = '', via = null } = {}) {
+  const out = via ?? (fresh ? send : show);
+  const build = (look, book = null) => [screenText(look, values, book) + more, [...before, ...screenKeyboard(look, special, book, values), ...after]];
+  const look = screenLook(ctx.bot, id);
+  if (!look.custom) return out(ctx, ...build(look));
+  try { return await out(ctx, ...build(look, usesEmojis(look) ? await emojiBook(ctx.pool, ctx.bot.id) : null)); }
+  catch (error) {
+    await logEvent(ctx.pool, ctx.bot.id, `Your design for the "${id}" screen could not be shown, so the standard one was used: ${error.message}`.slice(0, 480)).catch(() => {});
+    return out(ctx, ...build(screenLook(ctx.bot, id, true)));
+  }
 }
 
-// A part of the demo bot that is not switched on yet. It never pretends to work.
-const soon = (ctx, emoji, title, back = 'menu') => show(ctx, [header(emoji, title), '', '🛠️ This part of the shop is being set up.', 'Please check back shortly.'].join('\n'), [[red('Back', back)]]);
+const mainMenu = (ctx, fresh = false) => paint(ctx, 'menu', { shop: ctx.shopName, SHOP: ctx.shopName.toUpperCase(), name: ctx.user.name || 'there' },
+  { fresh, after: isAdmin(ctx) ? [[blue('Admin Panel', 'adm')]] : [] });   // only the bot's own admin sees the Admin Panel button
 
-const shopHeader = ctx => `🏧 <b>${escapeHtml(ctx.shopName.toUpperCase())}</b>\n${DIVIDER}\n<i>Pick a product:</i>\n`;
+// A part of the demo bot that is not switched on yet. It never pretends to work.
+
+// The product list: the owner's own top text and Back button around the buttons the bot makes from the catalogue.
+const shopList = (ctx, more, rows, back) => paint(ctx, 'shop', { shop: ctx.shopName, SHOP: ctx.shopName.toUpperCase() }, { more: `\n${more}`, before: rows, special: { back: { callback_data: back } } });
 
 async function categoryGroups(ctx, products) {
   const cats = (await ctx.pool.query('SELECT id,name,emoji_id FROM bot_categories WHERE bot_id=$1 ORDER BY created_at,id', [ctx.bot.id])).rows;
@@ -66,18 +68,17 @@ async function shopScreen(ctx, categoryId = '') {
     const group = groups.find(g => g.id === categoryId);
     if (!group) {
       const keyboard = groups.map(g => [blue(`${emojiText(g.emoji_id)}${smallCaps(g.name)}`, `cat:${g.id}`, emojiIcon(g.emoji_id))]);
-      keyboard.push(BACK_MENU);
-      return show(ctx, `${shopHeader(ctx)}\n📁 <b>Choose a category</b>${groups.length ? '' : '\n\n<i>No products here yet.</i>'}`, keyboard);
+      return shopList(ctx, `\n📁 <b>Choose a category</b>${groups.length ? '' : '\n\n<i>No products here yet.</i>'}`, keyboard, 'menu');
     }
     list = group.products; title = `\n📁 <b>${escapeHtml(smallCaps(group.name))}</b>`; back = 'shop';
   }
-  const keyboard = [];
-  // A product under maintenance gets its own red row; pressing it only shows a popup and never opens the product.
-  const open = list.filter(p => !p.maintenance);
-  for (let i = 0; i < open.length; i += 2) keyboard.push(open.slice(i, i + 2).map(p => blue(`${emojiText(p.emoji)}${p.name.toUpperCase()}`, `prod:${p.id}`, emojiIcon(p.emoji))));
-  for (const p of list.filter(p => p.maintenance)) keyboard.push([red(`🛠️ ${p.name.toUpperCase()} • maintenance`, `pm:${p.id}`)]);
-  keyboard.push([red('Back', back)]);
-  return show(ctx, `${shopHeader(ctx)}${title}${list.length ? '' : '\n\n<i>No products here yet.</i>'}`, keyboard);
+  // Each product keeps its place in the list and its own width (half or full line). A product under maintenance is red;
+  // pressing it only shows a popup and never opens the product.
+  const button = (p, alone) => p.maintenance
+    ? red(alone ? `🛠️ ${p.name.toUpperCase()} • maintenance` : `🛠️ ${p.name.toUpperCase()}`, `pm:${p.id}`)
+    : blue(`${emojiText(p.emoji)}${p.name.toUpperCase()}`, `prod:${p.id}`, emojiIcon(p.emoji));
+  const keyboard = productRows(list).map(row => row.map(p => button(p, row.length === 1)));
+  return shopList(ctx, `${title}${list.length ? '' : '\n\n<i>No products here yet.</i>'}`, keyboard, back);
 }
 
 async function productScreen(ctx, productId) {
@@ -88,8 +89,9 @@ async function productScreen(ctx, productId) {
   const keyboard = [];
   for (const plan of product.plans) {
     const price = rupees(plan.paise);
-    lines.push(`${product.available ? '✅' : '❌'} <b>${escapeHtml(plan.label)}</b>`, `— 📦 Stock: ${product.available ? 'In Stock' : product.maintenance ? '🛠 Under Maintenance' : 'Out of Stock'}`, `— 💰 Price: ${price}`, '');
-    if (product.available) keyboard.push([green(`${plan.label} — ${price}`, `plan:${plan.id}`)]);
+    const inStock = product.available && plan.stock !== 0;   // an own-stock plan with no key left is out of stock by itself
+    lines.push(`${inStock ? '✅' : '❌'} <b>${escapeHtml(plan.label)}</b>`, `— 📦 Stock: ${inStock ? 'In Stock' : product.maintenance ? '🛠 Under Maintenance' : 'Out of Stock'}`, `— 💰 Price: ${price}`, '');
+    if (inStock) keyboard.push([green(`${plan.label} — ${price}`, `plan:${plan.id}`)]);
   }
   lines.push('🎯 <b>SELECT YOUR PLAN:</b>', DIVIDER);
   keyboard.push([red('Back', 'shop')]);
@@ -104,17 +106,16 @@ const recentOrders = async ctx => (await ctx.pool.query('SELECT item,price_paise
 
 async function profileScreen(ctx) {
   const s = await orderStats(ctx); const u = ctx.user;
-  const text = [header('👤', 'MY PROFILE'), `— 🆔 ID: <code>${u.tg_user_id}</code>`, `— 📛 Name: ${escapeHtml(u.name)}`, `— 💼 Balance: ${rupees(u.wallet_paise)}`,
-    `— 📦 Orders: ${Number(s.orders)}`, `— 💎 Lifetime spent: ${rupees(s.spent)}`, `— 📥 Total deposited: ${rupees(s.deposited)}`, `— 🎁 Ref Balance: ${rupees(u.ref_balance_paise)}`, `— 📅 Joined: ${istDay(u.created_at)} IST`, '', u.is_reseller ? '💎 Reseller account' : '👤 Standard account'].join('\n');
-  return show(ctx, text, [[green('Add Balance', 'addbal'), green('My Keys', 'keys')], BACK_MENU]);
+  return paint(ctx, 'profile', { id: u.tg_user_id, name: u.name, balance: rupees(u.wallet_paise), orders: Number(s.orders), spent: rupees(s.spent), deposited: rupees(s.deposited),
+    ref_balance: rupees(u.ref_balance_paise), joined: istDay(u.created_at), account: u.is_reseller ? '💎 Reseller account' : '👤 Standard account' });
 }
 
 async function keysScreen(ctx) {
   const keys = (await ctx.pool.query("SELECT item,key_text,guild_id,created_at FROM bot_purchases WHERE bot_id=$1 AND tg_user_id=$2 AND status='completed' ORDER BY created_at DESC,id LIMIT 10", [ctx.bot.id, ctx.user.tg_user_id])).rows;
-  const lines = [header('🔑', 'MY KEYS'), ''];
+  const lines = [];
   if (!keys.length) lines.push('No keys yet. Buy your first product from the shop.');
   for (const k of keys) lines.push(`— 📦 ${escapeHtml(k.item.toUpperCase())} · ${istDay(k.created_at)}`, k.guild_id ? `🛡 Guild <code>${escapeHtml(k.guild_id)}</code> — launch done` : `<code>${escapeHtml(k.key_text)}</code>`, '');
-  return show(ctx, lines.join('\n').trimEnd(), [[blue('Glory Status', 'gst')], [red('Back', 'profile')]]);
+  return paint(ctx, 'keys', {}, { more: `\n\n${lines.join('\n').trimEnd()}` });
 }
 
 /* Guild Glory status: the real shop moves a launch through pending, running, done or failed. */
@@ -155,10 +156,8 @@ async function historyScreen(ctx) {
   const rows = [...orders.map(o => ({ at: o.created_at, line: `— 🛒 ${istDay(o.created_at)} · ${escapeHtml(o.item.toUpperCase())} · −${rupees(o.price_paise)}` })),
     ...deposits.map(d => ({ at: d.created_at, line: `— 📥 ${istDay(d.created_at)} · Deposit ${rupees(d.amount_paise)} · ${d.status === 'paid' ? 'approved' : d.status}` }))]
     .sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 10);
-  const text = [header('📜', 'ALL HISTORY'), '', `— 💎 Total spent: ${rupees(s.spent)} (${Number(s.orders)} orders)`,
-    `— 📥 Total deposited: ${rupees(s.deposited)} (${Number(s.deposits)} deposits)`, '',
-    rows.length ? rows.map(r => r.line).join('\n') : 'No orders or deposits yet.'].join('\n');
-  return show(ctx, text, [BACK_MENU]);
+  return paint(ctx, 'orders', { spent: rupees(s.spent), orders: Number(s.orders), deposited: rupees(s.deposited), deposits: Number(s.deposits) },
+    { more: `\n\n${rows.length ? rows.map(r => r.line).join('\n') : 'No orders or deposits yet.'}` });
 }
 
 async function topBuyersScreen(ctx) {
@@ -169,11 +168,11 @@ async function topBuyersScreen(ctx) {
   const top = rows.slice(0, 10).map((r, i) => `${medals[i] ?? `${i + 1}.`} ${escapeHtml(maskName(r.name || 'User'))} — ${rupees(r.spent)}`);
   const mine = rows.findIndex(r => String(r.tg_user_id) === String(ctx.user.tg_user_id));
   const prize = Math.round(Number(ctx.settings.top_buyer_prize || 0) * 100);   // set by the bot's owner; no line when there is no prize
-  const text = [header('🏆', 'MONTHLY TOP BUYERS'), `📅 <b>${month.label} (IST)</b>`, ...(prize > 0 ? [`🎁 #1 Buyer wins ${rupees(prize)} after month end`] : []), '🔄 Rankings reset on the 1st', '',
+  const more = [...(prize > 0 ? [`🎁 #1 Buyer wins ${rupees(prize)} after month end`] : []), '🔄 Rankings reset on the 1st', '',
     top.length ? top.join('\n') : 'No completed purchases this month yet.', DIVIDER, '👤 <b>Your Ranking</b>',
     `${escapeHtml(ctx.user.name)} | 💎 ${ctx.user.is_reseller ? 'Reseller' : 'User'}`,
     mine >= 0 ? `#${mine + 1} — ${rupees(rows[mine].spent)}` : 'Unranked — make your first purchase!'].join('\n');
-  return show(ctx, text, [[blue('Refresh', 'top')], BACK_MENU]);
+  return paint(ctx, 'top', { month: month.label }, { more: `\n${more}` });
 }
 
 /* ───────────── referral, lucky spin, video guide, unlock reseller ───────────── */
@@ -182,19 +181,14 @@ async function referralScreen(ctx) {
   const s = (await ctx.pool.query(`SELECT (SELECT count(*) FROM bot_users WHERE bot_id=$1 AND referred_by=$2) AS referrals,
     (SELECT COALESCE(sum(amount_paise),0) FROM bot_referral_earnings WHERE bot_id=$1 AND referrer_id=$2) AS earned`, [ctx.bot.id, ctx.user.tg_user_id])).rows[0];
   const link = `https://t.me/${ctx.bot.bot_username}?start=ref_${ctx.user.tg_user_id}`;
-  const text = [header('🎁', 'REFERRAL PROGRAM'), `💰 Earn ${referralPct(ctx.settings)}% commission on every purchase made by your referrals.`, '',
-    '📊 <b>Your Stats</b>', `👥 Referrals: ${Number(s.referrals)}`, `💵 Earned: ${rupees(s.earned)}`, `💼 Ref balance: ${rupees(ctx.user.ref_balance_paise)}`, '',
-    '🔗 <b>Your link</b>', `<code>${link}</code> (tap to copy)`, '', '📤 Share & earn!'].join('\n');
   const share = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`Get digital keys instantly at ${ctx.shopName}`)}`;
-  return show(ctx, text, [[{ text: 'Share Now ↗', url: share, style: 'success' }], BACK_MENU]);
+  return paint(ctx, 'ref', { percent: referralPct(ctx.settings), referrals: Number(s.referrals), earned: rupees(s.earned), ref_balance: rupees(ctx.user.ref_balance_paise), link }, { special: { share: { url: share } } });
 }
 
 const SPIN_CLOSED = [header('🎰', 'LUCKY SPIN'), '', '🔒 Lucky Spin is closed in this shop right now.', 'Please check back later.'].join('\n');
 async function spinScreen(ctx) {
   if (!spinOpen(ctx.settings)) return show(ctx, SPIN_CLOSED, [BACK_MENU]);
-  const text = [header('🎰', 'LUCKY SPIN'), '🎡 Spin the wheel for rewards!', '🎁 <b>Possible prizes:</b>', '— 💰 Free balance', '— 🎟️ Discount coupon', '— 😅 Better luck tomorrow', '',
-    '— ⏰ 1 FREE spin per day', `— 💼 Your balance: ${rupees(ctx.user.wallet_paise)}`, '', "🍀 Try your luck — it's free!"].join('\n');
-  return show(ctx, text, [[green('Spin Now', 'spinnow')], BACK_MENU]);
+  return paint(ctx, 'spin', { balance: rupees(ctx.user.wallet_paise) });
 }
 async function doSpin(ctx) {
   if (!spinOpen(ctx.settings)) return show(ctx, SPIN_CLOSED, [BACK_MENU]);
@@ -211,18 +205,19 @@ async function doSpin(ctx) {
 }
 
 // The guide is a video the bot's own admin sends to the bot in Telegram; customers see it under How To Buy.
-const GUIDE_INTRO = [header('📖', 'HOW TO USE — VIDEO GUIDE'), '', 'Follow the video guide to learn how to purchase and use products.'].join('\n');
 const setSettings = (ctx, values) => ctx.pool.query('UPDATE hosted_bots SET settings=settings||$2::jsonb WHERE id=$1', [ctx.bot.id, JSON.stringify(values)]);
 async function howToScreen(ctx) {
   const admin = isAdmin(ctx); const video = ctx.settings.howto_video;
   if (video) {
     try {
-      await ctx.tg('sendVideo', { chat_id: ctx.chatId, video, caption: GUIDE_INTRO, parse_mode: 'HTML', reply_markup: { inline_keyboard: [...(admin ? [[red('Remove Video', 'hv:del')]] : []), BACK_MENU] } });
+      // The owner's words go above the video as its caption.
+      await paint(ctx, 'howto', {}, { before: admin ? [[red('Remove Video', 'hv:del')]] : [],
+        via: (c, caption, keyboard) => c.tg('sendVideo', { chat_id: c.chatId, video, caption, parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } }) });
       return;
     } catch (error) { await logEvent(ctx.pool, ctx.bot.id, `How To Use video could not be sent: ${error.message}`.slice(0, 480)); }
   }
   const note = admin ? '\n\n👑 <b>Admin:</b> send a video to this chat to set it as the guide.' : '';
-  return show(ctx, `${GUIDE_INTRO}\n\n⏳ Video guide is not configured yet.${note}`, [BACK_MENU]);
+  return paint(ctx, 'howto', {}, { more: `\n\n⏳ Video guide is not configured yet.${note}` });
 }
 async function offerGuideVideo(ctx, video) {
   if (typeof video.file_id !== 'string' || video.file_id.length > 250) return mainMenu(ctx, true);
@@ -251,11 +246,14 @@ const RESELLER_CLOSED = [RESELLER_TITLE, '', '🔒 The reseller program is not o
 async function resellerScreen(ctx) {
   const fee = resellerFeePaise(ctx.settings); const is = ctx.user.is_reseller;
   if (!is && fee <= 0) return show(ctx, RESELLER_CLOSED, [BACK_MENU]);
-  const text = [RESELLER_TITLE, '', ...(fee > 0 ? [`💰 <b>Upgrade Price: ${rupees(fee)}</b>`, ''] : []), '🚀 <b>Instant Reseller Upgrade!</b>', ...(fee > 0 ? [`├ 💰 Pay just ${rupees(fee)} once`] : []),
-    '├ ⚡ Instant reseller activation', '├ 💎 Unlock exclusive seller pricing', '├ 🌐 Best For Your Website And Bots', '├ 💰 Bulk Keys Available', '└ 🚀 Low Prices All', '', DIVIDER,
-    '🚀 <b>No Manual Approval Required!</b>', '💰 Pay → ⚡ Instant Upgrade → 🚀 Start Selling', '', `🚀 <b>Bot username:</b> @${escapeHtml(ctx.bot.bot_username)}`, '',
-    `👛 Wallet: ${rupees(ctx.user.wallet_paise)}`, '', is ? '✅ You are a reseller. Reseller prices are active.' : 'The price is taken from your wallet one time only.'].join('\n');
-  return show(ctx, text, is ? [BACK_MENU] : [[green(`Unlock Reseller (${rupees(fee)})`, 'rslc')], [green('Add Balance', 'addbal')], BACK_MENU]);
+  // The owner's own design shows the price, so it is used whenever there is one; a reseller sees only Back.
+  if (fee > 0) return paint(ctx, 'reseller', { price: rupees(fee), bot: ctx.bot.bot_username, balance: rupees(ctx.user.wallet_paise) },
+    { more: `\n\n${is ? '✅ You are a reseller. Reseller prices are active.' : 'The price is taken from your wallet one time only.'}`, special: is ? { unlock: null, addbal: null } : {} });
+  // A reseller in a shop that has no price set: the same page without the price lines.
+  const text = [RESELLER_TITLE, '', '🚀 <b>Instant Reseller Upgrade!</b>', '├ ⚡ Instant reseller activation', '├ 💎 Unlock exclusive seller pricing', '├ 🌐 Best For Your Website And Bots',
+    '├ 💰 Bulk Keys Available', '└ 🚀 Low Prices All', '', DIVIDER, '🚀 <b>No Manual Approval Required!</b>', '💰 Pay → ⚡ Instant Upgrade → 🚀 Start Selling', '',
+    `🚀 <b>Bot username:</b> @${escapeHtml(ctx.bot.bot_username)}`, '', `👛 Wallet: ${rupees(ctx.user.wallet_paise)}`, '', '✅ You are a reseller. Reseller prices are active.'].join('\n');
+  return show(ctx, text, [BACK_MENU]);
 }
 // Money leaves the wallet here, so the customer confirms first.
 async function resellerConfirm(ctx) {
@@ -292,12 +290,10 @@ export const depositPaidText = (amountPaise, walletPaise) => [header('✅', 'PAY
 async function addBalanceScreen(ctx) {
   const block = paymentBlock(ctx.settings);
   if (block) return show(ctx, [header('💳', 'ADD BALANCE'), '', PAY_PROBLEMS[block]].join('\n'), [BACK_MENU]);
-  const text = [header('💳', 'ADD BALANCE'), '', '🇮🇳 UPI India Payment', '✅ Select an INR amount below:'].join('\n');
   const amounts = [10, 20, 50, 100, 200, 500];
   const keyboard = [];
   for (let i = 0; i < amounts.length; i += 2) keyboard.push(amounts.slice(i, i + 2).map(a => green(`₹${a}`, `amt:${a}`)));
-  keyboard.push([green('Custom Amount (INR)', 'amtc')], BACK_MENU);
-  return show(ctx, text, keyboard);
+  return paint(ctx, 'addbal', {}, { before: keyboard });
 }
 
 // Shows one payment to the customer: the UPI QR to scan, or a Pay Now link when the gateway gave no UPI link.
@@ -423,8 +419,12 @@ export function purchaseMessage(outcome) {
     return { text: [done ? header('✅', 'GLORY LAUNCH DONE') : header('⏳', 'LAUNCH REQUEST RECEIVED'), '', `📦 ${escapeHtml(p.item.toUpperCase())}`, `🛡 Guild ID: <code>${escapeHtml(p.guild_id)}</code>`, `💵 Paid: ${rupees(p.price_paise)}`, '',
       ...(done ? ['Your launch is complete.'] : ['Your launch request has been sent. You will get a message here when it is done.', 'Please do not buy the same plan again while you wait.'])].join('\n'), keyboard: done ? [BACK_MENU] : [[blue('Check Status', 'gst')], BACK_MENU] };
   }
-  if (outcome.state === 'completed') return { text: [header('✅', 'PURCHASE SUCCESSFUL'), '', `📦 ${escapeHtml(p.item.toUpperCase())}`, `💵 Paid: ${rupees(p.price_paise)}`, `💼 New balance: ${rupees(outcome.wallet)}`, '',
-    '🔑 <b>Your key</b> (tap to copy):', `<code>${escapeHtml(p.key_text)}</code>`].join('\n'), keyboard: [[green('My Keys', 'keys')], BACK_MENU] };
+  if (outcome.state === 'completed') {
+    // The owner's own wording for every delivered key (UPI or wallet). `item` is "Product — Plan"; the key is in <code> so a tap copies it.
+    const cut = p.item.lastIndexOf(' — ');
+    return { text: ['✅ Payment Successful!', `🎮 Game: ${escapeHtml(cut < 0 ? p.item : p.item.slice(0, cut))}`, ...(cut < 0 ? [] : [`⏳ Duration: ${escapeHtml(p.item.slice(cut + 3))}`]), '📦Quantity :1',
+      `🔑 Key: <code>${escapeHtml(p.key_text)}</code>`, '🙏 Thank you for your purchase!'].join('\n\n'), keyboard: [[green('My Keys', 'keys')], BACK_MENU] };
+  }
   if (outcome.state === 'pending') return { text: [header('⏳', 'ORDER RECEIVED'), '', `📦 ${escapeHtml(p.item.toUpperCase())}`, `💵 Paid: ${rupees(p.price_paise)}`, '',
     'Your key is being prepared. It will be sent to you here as soon as it is ready.', 'Please do not buy the same plan again while you wait.'].join('\n'), keyboard: [BACK_MENU] };
   return { text: [header('❌', 'PURCHASE FAILED'), '', `📦 ${escapeHtml(p.item.toUpperCase())}`, '', 'This plan could not be delivered right now.',
@@ -444,8 +444,12 @@ async function buyPlan(ctx, arg) {
   if (reserved.problem === 'guild') return planScreen(ctx, planId);
   if (reserved.problem === 'short') return insufficient(ctx, reserved.price, reserved.wallet, /^[0-9a-f-]{36}$/.test(planId) ? `plan:${planId}` : 'shop');
   if (reserved.problem) return show(ctx, `${header('❌', 'PURCHASE FAILED')}\n\nThis plan is no longer available.`, [[red('Back', 'shop')]]);
-  const done = purchaseMessage(await fulfilPurchase(ctx.pool, ctx.fetcher, ctx.bot, reserved.purchase));
-  return show(ctx, done.text, done.keyboard);
+  const outcome = await fulfilPurchase(ctx.pool, ctx.fetcher, ctx.bot, reserved.purchase);
+  const done = purchaseMessage(outcome);
+  if (outcome.state !== 'completed' || outcome.purchase.guild_id) return show(ctx, done.text, done.keyboard);
+  // A delivered key comes in a message of its own; the confirmation bubble becomes the receipt.
+  await show(ctx, [`✅ <b>Paid ${rupees(outcome.purchase.price_paise)} from your wallet.</b>`, `💼 New balance: ${rupees(outcome.wallet)}`].join('\n'));
+  return send(ctx, done.text, done.keyboard);
 }
 
 async function payWithUpi(ctx, planId) {
@@ -473,23 +477,22 @@ async function depositStatus(ctx, id) {
 }
 
 async function supportScreen(ctx) {
-  const text = [`🛟 <b>${escapeHtml(ctx.shopName.toUpperCase())} — Support</b>`, '', '🎧 Our team is here to help you.', '', '<b>We can assist with:</b>',
-    '— 🔑 Orders & key delivery', '— 💰 Payments & balance', '— ❓ Product questions', '— ⚙️ Any other issue', '', '⏱️ Typical reply time: within a few hours.', '',
-    '👇 Tap a button below to contact us directly.', '', '🎫 Open a support ticket to message our team inside this bot.'].join('\n');
   const admin = String(ctx.settings.support_username ?? '').replace(/^@/, '');
-  const keyboard = /^\w{4,64}$/.test(admin) ? [[{ text: 'Chat With Admin ↗', url: `https://t.me/${admin}`, style: 'success' }]] : [];
-  keyboard.push([blue('Open Ticket', 'tkt')], BACK_MENU);
-  return show(ctx, text, keyboard);
+  // Chat With Admin exists only when the owner saved a support username.
+  return paint(ctx, 'support', { shop: ctx.shopName, SHOP: ctx.shopName.toUpperCase() }, { special: { chat: /^\w{4,64}$/.test(admin) ? { url: `https://t.me/${admin}` } : null } });
 }
 
 /* ───────────── routing ───────────── */
 
 // The referrer is saved on the first start only, and must be another existing customer of the same bot.
 async function loadUser(pool, bot, from, referrer = null) {
-  return (await pool.query(`INSERT INTO bot_users(bot_id,tg_user_id,name,username,referred_by) VALUES ($1,$2,$3,$4,
+  // xmax is 0 only on a row that was just inserted: that is a customer's very first message to this bot.
+  const { is_new: isNew, ...user } = (await pool.query(`INSERT INTO bot_users(bot_id,tg_user_id,name,username,referred_by) VALUES ($1,$2,$3,$4,
     (SELECT r.tg_user_id FROM bot_users r WHERE r.bot_id=$1 AND r.tg_user_id=$5::bigint AND r.tg_user_id<>$2))
-    ON CONFLICT (bot_id,tg_user_id) DO UPDATE SET name=EXCLUDED.name,username=EXCLUDED.username RETURNING *`,
+    ON CONFLICT (bot_id,tg_user_id) DO UPDATE SET name=EXCLUDED.name,username=EXCLUDED.username RETURNING *,(xmax = 0) AS is_new`,
   [bot.id, from.id, String(from.first_name ?? '').slice(0, 200), String(from.username ?? '').slice(0, 64), referrer])).rows[0];
+  if (isNew && bot.alerts_allowed) await queueAlert(pool, bot.id, 'new_user', user.tg_user_id, user.tg_user_id);
+  return user;
 }
 
 // Blocked customers and a shop in maintenance get one message and nothing else. The bot's own admin is never locked out by maintenance.
@@ -526,7 +529,7 @@ function route(ctx, action, arg) {
     case 'howto': return howToScreen(ctx);
     case 'hv': return guideVideoAction(ctx, arg);
     case 'top': return topBuyersScreen(ctx);
-    case 'svcs': return soon(ctx, '🚀', 'SERVICES');
+    case 'svcs': return paint(ctx, 'svcs');
     case 'reseller': return resellerScreen(ctx);
     case 'rslc': return resellerConfirm(ctx);
     case 'rslb': return resellerBuy(ctx);
@@ -549,6 +552,15 @@ export async function handleUpdate(pool, bot, update, tg, fetcher = fetch, optio
     return;
   }
   if (cb) tg('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+  // In a group the bot only answers its own admin's /id, with the numbers the Purchase notifications screen asks for.
+  if (!cb && (msg?.chat?.type === 'group' || msg?.chat?.type === 'supergroup')) {
+    if (bot.notify_allowed && /^\/id(@\w+)?$/.test(String(msg.text ?? '').trim()) && String(from?.id) === String(bot.admin_telegram_id)) {
+      const topic = msg.is_topic_message && msg.message_thread_id ? msg.message_thread_id : null;
+      await tg('sendMessage', { chat_id: msg.chat.id, ...(topic ? { message_thread_id: topic } : {}), parse_mode: 'HTML',
+        text: [`Group ID: <code>${msg.chat.id}</code>`, topic ? `Topic ID: <code>${topic}</code>` : 'Topic ID: none (leave it empty)'].join('\n') }).catch(() => {});
+    }
+    return;
+  }
   if (!msg || msg.chat?.type !== 'private' || !from || typeof from.id !== 'number') return;
   const settings = bot.settings ?? {};
   const text = cb ? '' : String(msg.text ?? '').trim();
@@ -562,6 +574,8 @@ export async function handleUpdate(pool, bot, update, tg, fetcher = fetch, optio
   if (waiting !== next) await pool.query('UPDATE bot_users SET input_state=$3 WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, ctx.user.tg_user_id, next]);
   if (cb) return route(ctx, action, arg);
   if (msg.video && isAdmin(ctx)) return offerGuideVideo(ctx, msg.video);
+  // Premium emojis the bot admin sends (while the bot is not waiting for a typed answer) are kept for the owner's design.
+  if (isAdmin(ctx) && !waiting) { const found = emojisInMessage(msg); if (found.length) return keepEmojis(ctx, found); }
   if (isAdmin(ctx) && await adminText(ctx, waiting, text, msg)) return;
   if (waiting === 'guild' && text && !text.startsWith('/')) return guildTyped(ctx, text);
   if (waiting === 'amount' && text && !text.startsWith('/')) {

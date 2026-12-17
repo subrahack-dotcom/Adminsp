@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, when, type Paged } from "./core";
 import { Confirm } from "./users";
+import { DefaultCategories } from "./bot-defaults";
+import { BotCreditCodes } from "./bot-credit-codes";
 import { AuthenticatorSetup } from "../authenticator-setup";
 import { OrderHistory } from "../order-history";
 
@@ -183,7 +185,7 @@ export function HostingPage() {
   const { run, busy } = useAction();
   const settings = useSettings();
   const plans = useAdminQuery<{ data: HostPlan[] }>("/hosting-plans");
-  const bots = useAdminQuery<Paged<{ id: string; name: string; bot_username: string; running: boolean; expires_at: string; username: string; direct_api: boolean }>>("/hosted-bots", { limit: "100" });
+  const bots = useAdminQuery<Paged<{ id: string; name: string; bot_username: string; running: boolean; expires_at: string; username: string; direct_api: boolean; notify_allowed: boolean; alerts_allowed: boolean }>>("/hosted-bots", { limit: "100" });
   const [form, setForm] = useState({ label: "", days: "", price: "" });
   const s = settings.data;
   async function add() {
@@ -224,12 +226,19 @@ export function HostingPage() {
           </span>
         </div>
       ))}
+      <BotCreditCodes />
+      <DefaultCategories />
       <div className="sec">HOSTED BOTS</div>
       {bots.data?.data.length ? bots.data.data.map((b) => (
-        <div className="sw" key={b.id}>
-          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b>{b.name}</b>{b.bot_username ? ` · @${b.bot_username}` : ""} · {b.username}<br />
-            <small>{new Date(b.expires_at).getTime() <= Date.now() ? "Expired" : b.running ? "Running" : "Stopped"} · {when(b.expires_at)} · Real Admin Shop API {b.direct_api ? "open" : "closed"}</small></span>
-          <Toggle label={`Real Admin Shop API for ${b.name}`} on={b.direct_api} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/direct`, { body: { on } }), on ? "Real Admin Shop API opened for this bot" : "Real Admin Shop API closed for this bot")} />
+        <div className="card" key={b.id} style={{ margin: "0 0 8px" }}>
+          <div style={{ minWidth: 0, overflowWrap: "anywhere", marginBottom: 6 }}><b>{b.name}</b>{b.bot_username ? ` · @${b.bot_username}` : ""} · {b.username}<br />
+            <small>{new Date(b.expires_at).getTime() <= Date.now() ? "Expired" : b.running ? "Running" : "Stopped"} · {when(b.expires_at)}</small></div>
+          <div className="sw"><span>Real Admin Shop API <small>({b.direct_api ? "open" : "closed"})</small></span>
+            <Toggle label={`Real Admin Shop API for ${b.name}`} on={b.direct_api} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/direct`, { body: { on } }), on ? "Real Admin Shop API opened for this bot" : "Real Admin Shop API closed for this bot")} /></div>
+          <div className="sw"><span>Purchase notifications <small>({b.notify_allowed ? "open" : "closed"})</small></span>
+            <Toggle label={`Purchase notifications for ${b.name}`} on={Boolean(b.notify_allowed)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/notify`, { body: { on } }), on ? "Purchase notifications opened for this bot" : "Purchase notifications closed for this bot")} /></div>
+          <div className="sw"><span>Admin alerts (second bot) <small>({b.alerts_allowed ? "open" : "closed"})</small></span>
+            <Toggle label={`Admin alerts for ${b.name}`} on={Boolean(b.alerts_allowed)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/alerts`, { body: { on } }), on ? "Admin alerts opened for this bot" : "Admin alerts closed for this bot")} /></div>
         </div>
       )) : <div className="note">No seller has a bot yet.</div>}
     </>

@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, newKey, useAction, useAdmin, useAdminQuery, when, type Paged } from "./core";
 
 export type User = {
-  id: string; username: string; status: "active" | "banned"; balance_cents: string; parent_id: string | null; parent_username: string | null;
+  id: string; username: string; status: "active" | "banned"; balance_cents: string; bot_credit_cents?: string; parent_id: string | null; parent_username: string | null;
   tier: "user" | "reseller" | "pro"; can_add_funds: boolean; can_sub_sellers: boolean; api_enabled: boolean; api_rate_limit: number | null;
   deposit_rate_bp: number; sub_count: string; deposited_cents: string; created_at: string;
 };
@@ -22,7 +22,8 @@ export function Confirm({ title, text, yes, danger, onYes }: { title: string; te
   );
 }
 
-function BalanceModal({ user }: { user: User }) {
+/** Wallet balance, or (bot) the separate bot credit that only the admin gives and that only buys bot hosting. */
+function BalanceModal({ user, bot = false }: { user: User; bot?: boolean }) {
   const { call, toast } = useAdmin();
   const { run, busy } = useAction();
   const [amount, setAmount] = useState("");
@@ -30,20 +31,23 @@ function BalanceModal({ user }: { user: User }) {
   // One key per change: pressing again after a slow or failed answer can never add the money twice.
   const key = useRef({ change: "", id: newKey() });
   const live = useAdminQuery<User>(`/users/${user.id}`);
-  const history = useAdminQuery<Paged<{ id: string; delta_cents: string; balance_after_cents: string; note: string; created_at: string }>>(`/users/${user.id}/transactions`, { limit: "5" });
+  const history = useAdminQuery<Paged<{ id: string; delta_cents: string; balance_after_cents: string; note: string; created_at: string }>>(bot ? `/users/${user.id}/bot-credit` : `/users/${user.id}/transactions`, { limit: "5" });
+  const what = bot ? "bot credit" : "balance";
+  const now = bot ? live.data?.bot_credit_cents ?? user.bot_credit_cents ?? "0" : live.data?.balance_cents ?? user.balance_cents;
   async function change(direction: "credit" | "debit") {
     const value = amountInput(amount);
     if (!value || Number(value) <= 0) return toast("Enter an amount like 10 or 10.50", "bad");
     const change = `${direction}:${value}`;
     if (key.current.change !== change) key.current = { change, id: newKey() };   // a different amount is a different change
-    const done = await run(() => call("POST", `/users/${user.id}/balance`, { body: { amount: value, direction, note: note.trim() || (direction === "credit" ? "Balance added by admin" : "Balance removed by admin"), idempotencyKey: key.current.id } }),
-      direction === "credit" ? `Added $${value} to ${user.username}` : `Removed $${value} from ${user.username}`);
+    const done = await run(() => call("POST", `/users/${user.id}/${bot ? "bot-credit" : "balance"}`, { body: { amount: value, direction, note: note.trim() || (bot ? (direction === "credit" ? "Bot credit given by admin" : "Bot credit removed by admin") : direction === "credit" ? "Balance added by admin" : "Balance removed by admin"), idempotencyKey: key.current.id } }),
+      direction === "credit" ? `Added $${value} ${what} to ${user.username}` : `Removed $${value} ${what} from ${user.username}`);
     if (done) { setAmount(""); key.current = { change: "", id: newKey() }; }
   }
   return (
-    <Modal title={<>Balance · {user.username}</>}>
-      <div className="note">Current balance</div>
-      <b style={{ fontSize: 20 }}>{money(live.data?.balance_cents ?? user.balance_cents)}</b>
+    <Modal title={<>{bot ? "🤖 Bot credit" : "Balance"} · {user.username}</>}>
+      {bot ? <div className="note" style={{ marginBottom: 8 }}>Bot credit is separate from the wallet. Only you can give it, and it can only pay for bot hosting (a new bot or a renewal).</div> : null}
+      <div className="note">Current {what}</div>
+      <b style={{ fontSize: 20 }}>{money(now)}</b>
       <span className="lbl">Amount ($)</span>
       <input className="tx" inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} />
       <span className="lbl">Note (optional)</span>
@@ -58,7 +62,7 @@ function BalanceModal({ user }: { user: User }) {
           <span className="note" style={{ minWidth: 0, overflowWrap: "anywhere" }}>{when(t.created_at)} · {t.note}</span>
           <b style={{ color: Number(t.delta_cents) < 0 ? "#fca5a5" : "#4ade80", flex: "none" }}>{Number(t.delta_cents) < 0 ? "−" : "+"}{money(Math.abs(Number(t.delta_cents)))}</b>
         </div>
-      )) : <div className="note">{history.isLoading ? "Loading…" : "No balance changes yet."}</div>}
+      )) : <div className="note">{history.isLoading ? "Loading…" : `No ${what} changes yet.`}</div>}
     </Modal>
   );
 }
@@ -252,9 +256,11 @@ function UserCard({ user }: { user: User }) {
       {user.parent_username ? <div className="st"><span>🔗 Sub-seller of <b>{user.parent_username}</b></span></div> : null}
       <div className="st"><span>💱 Deposit rate: every $1 paid → <b>${rate(user.deposit_rate_bp)}</b> balance</span></div>
       <div className="st"><span><Ei n="wallet" /> {money(user.balance_cents)}</span><span><Ei n="bank" /> deposited {money(user.deposited_cents)}</span></div>
+      {user.bot_credit_cents !== undefined ? <div className="st"><span>🤖 Bot credit: <b>{money(user.bot_credit_cents)}</b></span></div> : null}
       <div className="st">{flag(user.can_add_funds, "Add Funds")}{flag(user.can_sub_sellers, "Sub-Sellers")}{flag(user.api_enabled, "API")}</div>
       <div className="acts">
         <button className="ib g" onClick={() => openModal(<BalanceModal user={user} />)}><Ei n="coins" /> Balance</button>
+        {user.bot_credit_cents !== undefined ? <button className="ib g" onClick={() => openModal(<BalanceModal user={user} bot />)}>🤖 Bot Credit</button> : null}
         <button className="ib" onClick={() => openModal(<AccessModal user={user} />)}><Ei n="gear" /> Access</button>
         <button className="ib" onClick={() => openModal(<PricesModal user={user} />)}><Ei n="price" /> Prices</button>
         <button className="ib" onClick={() => openModal(<VisibilityModal user={user} />)}><Ei n="box" /> Products</button>

@@ -1,0 +1,218 @@
+import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { useRef, useState, type CSSProperties } from "react";
+import { useAdmin, useAdminQuery } from "@/components/admin/core";
+import {
+  DESIGN_COLORS, QUICK_EMOJI, designLabel, draftOf, isStandard, moveItem, previewParts, rowsOf, screenBody, screenProblem, standardDraft, withEmoji,
+  emojiToken, type BotEmoji, type DesignColor, type DesignData, type DesignItem, type DesignScreen, type ScreenDraft,
+} from "@/lib/bot-design";
+import { EmojiGrid, EmojiPic, EmojisCard, useBotEmojis } from "./bot-emojis";
+import { Busy, LoadError, Loading, useShopAction } from "./shared";
+
+const shadeOf = (color: DesignColor) => DESIGN_COLORS.find((c) => c.id === (color === "yellow" ? "none" : color))?.shade ?? "#3b4a5a";
+const small: CSSProperties = { height: 34, padding: "0 10px", flex: "none" };
+// The chosen one of a set of choices is filled in, so it is clear at a glance which is picked.
+const choice = (picked: boolean): CSSProperties => ({ textTransform: "none", padding: "8px 12px", fontWeight: 800, ...(picked ? { background: "#c98a4b", borderColor: "#fff", color: "#1a1205" } : { opacity: 0.75 }) });
+
+/** The screen as it will look in Telegram. Tapping a button that leads to another screen of the list opens that screen here. */
+function Preview({ screen, draft, emojis, onOpen }: { screen: DesignScreen; draft: ScreenDraft; emojis: BotEmoji[]; onOpen: (id: string) => void }) {
+  const emojiOf = (n: number | undefined) => (n ? emojis.find((e) => e.n === n) : undefined);
+  const pill = (label: string, color: DesignColor, key: string, extra: { onClick?: () => void; dim?: boolean; id?: string; icon?: BotEmoji | undefined }) => (
+    <button type="button" key={key} disabled={!extra.onClick} onClick={extra.onClick} data-color={color} {...(extra.id ? { "data-button": extra.id } : {})}
+      style={{ flex: "1 1 0", minWidth: 0, border: 0, borderRadius: 8, padding: "9px 6px", background: shadeOf(color), color: "#fff", fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        opacity: extra.dim ? 0.55 : 1, cursor: extra.onClick ? "pointer" : "default" }}>{extra.icon ? <><EmojiPic emoji={extra.icon} size={16} />{" "}</> : null}{label}{extra.onClick ? " ›" : ""}</button>);
+  return <div data-testid="design-preview" style={{ background: "#0e1621", borderRadius: 14, padding: 10 }}>
+    <div data-testid="design-preview-text" style={{ background: "#182533", color: "#fff", borderRadius: 12, padding: "9px 11px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 13.5, lineHeight: 1.4 }}>
+      {previewParts(draft.text, screen.fields).map((p, i) => p.emoji ? (() => { const e = emojiOf(p.emoji); return e ? <span key={i} data-emoji={e.n}><EmojiPic emoji={e} size={18} /></span> : null; })() : <span key={i} style={{ fontWeight: p.bold ? 800 : 400, fontStyle: p.italic ? "italic" : "normal",
+        textDecoration: [p.underline ? "underline" : "", p.strike ? "line-through" : ""].join(" ").trim() || "none", ...(p.code ? { fontFamily: "monospace", color: "#7ec8f5" } : {}) }}>{p.text}</span>)}
+      {draft.text.trim() ? null : "…"}
+    </div>
+    {screen.sample_rows.map((row, r) => <div key={`s${r}`} style={{ display: "flex", gap: 4, marginTop: 4 }}>{row.map((b, i) => pill(b.label, b.color, `s${r}-${i}`, { dim: true }))}</div>)}
+    {rowsOf(draft.items).map((row, r) => <div key={r} style={{ display: "flex", gap: 4, marginTop: 4 }}>{row.map((b) => {
+      const target = screen.opens[b.id];
+      return pill(designLabel(b).replace(/\{(\w+)\}/g, (all, key: string) => screen.fields.find((f) => f.key === key)?.sample ?? all), b.color, b.id, { id: b.id, icon: emojiOf(b.icon), ...(target ? { onClick: () => onOpen(target) } : {}) });
+    })}</div>)}
+  </div>;
+}
+
+/** One button in the list: drag it by its handle (or use the arrows), tap Edit to change its name, emoji, colour and width. */
+function ButtonRow({ item, index, count, open, locked, maxLabel, emojis, onToggle, onChange, onMove, onHide }: {
+  item: DesignItem; index: number; count: number; open: boolean; locked: boolean; maxLabel: number; emojis: BotEmoji[];
+  onToggle: () => void; onChange: (patch: Partial<DesignItem>) => void; onMove: (to: number) => void; onHide: () => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id });
+  const name = item.label.trim() || "Button";
+  return <div ref={setNodeRef} className="card" data-testid={`design-button-${item.id}`}
+    style={{ margin: "0 0 8px", padding: 10, transform: CSS.Translate.toString(transform), transition: transition ?? "none", ...(isDragging ? { opacity: 0.85, zIndex: 5, position: "relative", boxShadow: "0 8px 24px rgba(0,0,0,.45)" } : {}) }}>
+    <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0,1fr) auto", gap: 8, alignItems: "center" }}>
+      <button type="button" className="ib" aria-label={`Drag ${name}`} title="Hold and drag to move" {...attributes} {...listeners} style={{ ...small, padding: "0 8px", cursor: "grab", touchAction: "none", fontSize: 18 }}>⠿</button>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+          <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, flex: "none", background: DESIGN_COLORS.find((c) => c.id === item.color)?.shade }} />
+          <b style={{ fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</b>
+        </div>
+        <div className="note">{item.half ? "Half line" : "Full line"}</div>
+      </div>
+      <div style={{ display: "flex", gap: 4 }}>
+        <button type="button" className="ib" style={small} aria-label={`Move ${name} up`} disabled={index === 0} onClick={() => onMove(index - 1)}>↑</button>
+        <button type="button" className="ib" style={small} aria-label={`Move ${name} down`} disabled={index === count - 1} onClick={() => onMove(index + 1)}>↓</button>
+        <button type="button" className="ib" style={small} aria-label={`Edit ${name}`} aria-expanded={open} onClick={onToggle}>{open ? "Close" : "Edit"}</button>
+      </div>
+    </div>
+    {open ? <div style={{ marginTop: 10 }}>
+      <span className="lbl">Button name</span>
+      <input className="tx" aria-label={`Name of ${item.id}`} maxLength={maxLabel} value={item.label} placeholder="Button name" onChange={(e) => onChange({ label: e.target.value })} />
+      <span className="lbl">Emoji before the name</span>
+      <div role="group" aria-label="Emoji" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{QUICK_EMOJI.map((e) =>
+        <button type="button" key={e} className="ib" aria-label={`Use ${e}`} style={{ ...small, padding: "0 8px", fontSize: 17 }} onClick={() => onChange({ label: withEmoji(item.label, e, maxLabel) })}>{e}</button>)}</div>
+      <div className="note" style={{ marginTop: 4 }}>Or type any emoji from your keyboard into the name.</div>
+      {emojis.length ? <>
+        <span className="lbl">Premium emoji before the name</span>
+        <EmojiGrid emojis={emojis} picked={item.icon} label={`Premium emoji for ${item.id}`} onPick={(e) => onChange({ icon: item.icon === e.n ? undefined : e.n })} />
+        <div className="note" style={{ marginTop: 4 }}>{item.icon ? "Tap the chosen emoji again to take it off." : "Tap one of your saved premium emojis to show it before this button's name."}</div>
+      </> : null}
+      <span className="lbl">Button color</span>
+      <div role="group" aria-label="Button color" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{DESIGN_COLORS.map((c) => {
+        const picked = item.color === c.id;
+        return <button type="button" key={c.id} className="chip" aria-pressed={picked} onClick={() => onChange({ color: c.id })}
+          style={{ textTransform: "none", padding: "8px 12px", display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800,
+            ...(picked ? { background: c.shade, borderColor: "#fff", color: c.id === "yellow" ? "#1a1205" : "#fff", boxShadow: "0 0 0 2px #fff" } : { opacity: 0.65 }) }}>
+          {picked ? <span aria-hidden="true">✓</span> : <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, background: c.shade, flex: "none" }} />}{c.label}</button>;
+      })}</div>
+      {item.color === "yellow" ? <div className="note" style={{ marginTop: 6 }}>Telegram has no yellow button, so a yellow dot is shown before the button's name.</div> : null}
+      <span className="lbl">Width</span>
+      <div role="group" aria-label="Width" style={{ display: "flex", gap: 8 }}>
+        {([[false, "Full line"], [true, "Half line"]] as const).map(([half, label]) => <button type="button" key={label} className="chip" aria-pressed={item.half === half}
+          style={choice(item.half === half)} onClick={() => onChange({ half })}>{item.half === half ? "✓ " : ""}{label}</button>)}
+      </div>
+      <div className="note" style={{ marginTop: 6 }}>Two half-line buttons one after the other sit side by side on the same line.</div>
+      {locked ? <div className="note" style={{ marginTop: 10 }}>This button always stays, so your customers can go back.</div>
+        : <button type="button" className="ib r" style={{ ...small, marginTop: 10 }} onClick={onHide}>Hide this button</button>}
+    </div> : null}
+  </div>;
+}
+
+function DesignForm({ base, data }: { base: string; data: DesignData }) {
+  const { call, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  const [drafts, setDrafts] = useState<Record<string, ScreenDraft>>(() => Object.fromEntries(data.screens.map((s) => [s.id, draftOf(s.text, s.rows, s.default_rows)])));
+  const [screenId, setScreenId] = useState(data.screens[0]?.id ?? "");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const { emojis } = useBotEmojis(base);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
+  const screen = data.screens.find((s) => s.id === screenId) ?? data.screens[0];
+  if (!screen) return <div className="note">Nothing to design yet.</div>;
+  const draftFor = (s: DesignScreen) => drafts[s.id] ?? standardDraft(s);
+  const draft = draftFor(screen);
+  const set = (patch: Partial<ScreenDraft>) => setDrafts({ ...drafts, [screen.id]: { ...draft, ...patch } });
+  const go = (id: string) => { setScreenId(id); setOpenId(null); };
+  const bodyOf = (all: (s: DesignScreen) => ScreenDraft) => ({ screens: Object.fromEntries(data.screens.map((s) => [s.id, screenBody(all(s))])) });
+  // Compared with what the server holds, so the note disappears by itself once a save is back.
+  const dirty = JSON.stringify(bodyOf(draftFor)) !== JSON.stringify(bodyOf((s) => draftOf(s.text, s.rows, s.default_rows)));
+
+  // Puts text where the cursor is; with `close`, wraps what is selected.
+  function insert(openText: string, close = "") {
+    const el = box.current, from = el?.selectionStart ?? draft.text.length, to = el?.selectionEnd ?? draft.text.length;
+    const next = `${draft.text.slice(0, from)}${openText}${draft.text.slice(from, to)}${close}${draft.text.slice(to)}`;
+    if (next.length > screen!.max_text) return toast(`This message can have at most ${screen!.max_text} characters`, "bad");
+    set({ text: next });
+  }
+  const changeItem = (id: string, patch: Partial<DesignItem>) => set({ items: draft.items.map((b) => (b.id === id ? { ...b, ...patch } : b)) });
+  const hide = (id: string) => {
+    const gone = draft.items.find((b) => b.id === id); if (!gone) return;
+    const { half: _half, ...button } = gone;
+    set({ items: draft.items.filter((b) => b.id !== id), hidden: [...draft.hidden, button] }); setOpenId(null);
+  };
+  const unhide = (id: string) => {
+    const back = draft.hidden.find((b) => b.id === id); if (!back) return;
+    set({ items: [...draft.items, { ...back, half: false }], hidden: draft.hidden.filter((b) => b.id !== id) });
+  };
+  const dropped = (event: DragEndEvent) => {
+    const from = draft.items.findIndex((b) => b.id === event.active.id), to = draft.items.findIndex((b) => b.id === event.over?.id);
+    if (from >= 0 && to >= 0) set({ items: moveItem(draft.items, from, to) });
+  };
+  async function save(all: (s: DesignScreen) => ScreenDraft = draftFor, done = "Bot design saved. Your bot shows it from now on.") {
+    for (const s of data.screens) {
+      const problem = screenProblem(s, all(s), data.max_label);
+      if (problem) { go(s.id); return toast(problem, "bad"); }
+    }
+    await act("save", () => call("POST", `${base}/ctl/design`, { body: bodyOf(all) }), done);
+  }
+  async function resetAll() {
+    if (!window.confirm("Put every screen of your bot back to the standard design?")) return;
+    setDrafts(Object.fromEntries(data.screens.map((s) => [s.id, standardDraft(s)]))); setOpenId(null);
+    await save(standardDraft, "Your bot is back to the standard design");
+  }
+
+  return <>
+    <div className="card"><h3>🎨 Design your bot</h3>
+      <div className="note" style={{ marginBottom: 8 }}>Change what your customers read and how the buttons look on each screen of your bot. Only the look changes: every button keeps doing its own job. Nothing reaches your bot until you press <b>Save design</b>.</div>
+      <span className="lbl">Screen</span>
+      <div role="tablist" aria-label="Screen" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{data.screens.map((s) =>
+        <button type="button" key={s.id} role="tab" aria-selected={s.id === screen.id} className="chip" style={choice(s.id === screen.id)} onClick={() => go(s.id)}>
+          {s.title}{isStandard(s, draftFor(s)) ? "" : " ✎"}</button>)}</div>
+      <div className="note" style={{ marginTop: 8 }}>{screen.note}</div>
+    </div>
+
+    {data.products_full_line === undefined ? null : <div className="card"><h3>📦 Product buttons</h3>
+      <div className="note" style={{ marginBottom: 8 }}>One choice for every product in your bot's Shop, also the ones under maintenance. It is saved as soon as you tap it.</div>
+      <div role="group" aria-label="Product button width" style={{ display: "flex", gap: 8 }}>
+        {([[false, "Half line"], [true, "Full line"]] as const).map(([full, label]) => { const picked = data.products_full_line === full;
+          return <button type="button" key={label} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
+            onClick={() => void act("line", () => call("POST", `${base}/ctl/design/products-line`, { body: { full } }), full ? "Every product is now on a full line" : "Every product is now on a half line")}>{picked ? "✓ " : ""}{label}</button>; })}
+      </div>
+      <div className="note" style={{ marginTop: 6 }}>{data.products_full_line ? "Full line: each product has a whole row to itself." : "Half line: two products sit side by side on each row."}</div>
+    </div>}
+
+    <EmojisCard base={base} />
+
+    <div className="card"><h3>📱 How it looks: {screen.title}</h3>
+      <Preview screen={screen} draft={draft} emojis={emojis} onOpen={go} />
+      <div className="note" style={{ marginTop: 8 }}>Buttons with › open another screen you can design: tap one to go there.{screen.sample_rows.length ? " The faded buttons are examples of what your bot adds by itself." : ""}</div>
+    </div>
+
+    <div className="card"><h3>✏️ Message</h3>
+      <textarea ref={box} className="tx" aria-label="Screen message" maxLength={screen.max_text} style={{ minHeight: 170, paddingTop: 10 }} value={draft.text} onChange={(e) => set({ text: e.target.value })} />
+      <div className="note" style={{ textAlign: "right", margin: "4px 0 8px" }}>{draft.text.length} / {screen.max_text}</div>
+      <button type="button" className="ib" style={small} onClick={() => insert("<b>", "</b>")}><b>B</b>&nbsp; Make bold</button>
+      <div className="note" style={{ marginTop: 6 }}>Select some words and press Make bold. Words between &lt;b&gt; and &lt;/b&gt; are shown bold.</div>
+      {emojis.length ? <>
+        <div className="note" style={{ margin: "10px 0 6px" }}>Tap a premium emoji to add it where your cursor is. It appears in the message as a short code like {emojiToken(emojis[0]?.n ?? 1)}; the picture above shows how it really looks:</div>
+        <EmojiGrid emojis={emojis} label="Add a premium emoji to the message" onPick={(e) => insert(emojiToken(e.n))} />
+      </> : null}
+      {screen.fields.length ? <>
+        <div className="note" style={{ margin: "10px 0 6px" }}>Tap a word to add it. Your bot replaces it with the real value:</div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{screen.fields.map((f) => <button type="button" key={f.key} className="chip" style={{ textTransform: "none" }} title={f.help} onClick={() => insert(`{${f.key}}`)}>{`{${f.key}}`}</button>)}</div>
+        <div className="note" style={{ marginTop: 6 }}>{screen.fields.map((f) => `{${f.key}} = ${f.help}`).join(" · ")}</div>
+      </> : null}
+    </div>
+
+    <div className="card"><h3>🔘 Buttons</h3>
+      <div className="note" style={{ marginBottom: 10 }}>Hold ⠿ and drag a button to its new place, or use the arrows. Press Edit to change its name, emoji, color and width.</div>
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={dropped}>
+        <SortableContext items={draft.items.map((b) => b.id)} strategy={verticalListSortingStrategy}>
+          {draft.items.map((b, i) => <ButtonRow key={b.id} item={b} index={i} count={draft.items.length} open={openId === b.id} locked={screen.locked.includes(b.id)} maxLabel={data.max_label} emojis={emojis}
+            onToggle={() => setOpenId(openId === b.id ? null : b.id)} onChange={(patch) => changeItem(b.id, patch)} onMove={(to) => set({ items: moveItem(draft.items, i, to) })} onHide={() => hide(b.id)} />)}
+        </SortableContext>
+      </DndContext>
+      {draft.hidden.length ? <><span className="lbl">Hidden buttons</span>
+        {draft.hidden.map((b) => <div className="sw" key={b.id}><div style={{ minWidth: 0 }}><b style={{ opacity: 0.7 }}>{b.label}</b><div className="note">Not shown in your bot</div></div>
+          <button type="button" className="ib" style={small} aria-label={`Show ${b.label}`} onClick={() => unhide(b.id)}>Show again</button></div>)}</> : null}
+      <button type="button" className="ib" style={{ ...small, marginTop: 10 }} disabled={isStandard(screen, draft)} onClick={() => { set(standardDraft(screen)); setOpenId(null); }}>Put this screen back to standard</button>
+    </div>
+
+    {dirty ? <div className="note" data-testid="design-unsaved" style={{ color: "#fcd34d", marginBottom: 8 }}>Not saved yet. Your bot still shows the old design until you press Save design.</div> : null}
+    <button className="btn" disabled={busy !== null} onClick={() => void save()}><Busy on={busy === "save"} text="SAVING">💾 Save design</Busy></button>
+    <button type="button" className="ib r" style={{ ...small, marginTop: 10 }} disabled={busy !== null} onClick={() => void resetAll()}>Reset every screen to the standard design</button>
+  </>;
+}
+
+/** Manage My Shop → Design: the bot owner's own texts and buttons for the screens of their bot. */
+export function DesignTab({ base }: { base: string }) {
+  const q = useAdminQuery<DesignData>(`${base}/ctl/design`);
+  if (!q.data) return q.error ? <div className="card"><h3>🎨 Design your bot</h3><LoadError error={q.error} />
+    <div className="note" style={{ marginTop: 6 }}>If this stays, the shop's server has not received its latest update yet. The Design page opens once it has.</div></div> : <Loading />;
+  return <DesignForm base={base} data={q.data} />;
+}

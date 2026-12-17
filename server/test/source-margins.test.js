@@ -50,3 +50,35 @@ test('saved margins persist, apply only to upstream plans and survive re-sync', 
   assert.equal(Number((await pool.query('SELECT price_cents FROM product_plans WHERE id=$1',[plan.id])).rows[0].price_cents),270);
   await write(agent,'put',`/api/admin/sources/upstream/plans/${stock.plans[0].id}/margin`,{margin:{pct:10,fixed:1}}).expect(404);
 });
+
+test('the admin loads only the chosen parent products; the rest stay as they are', {skip:!REAL}, async()=>{
+  let price=2;
+  const item=(id,name,duration)=>({product_id:id,product_name:name,duration,price_usd:price});
+  const fetcher=async()=>({ok:true,status:200,json:async()=>({ok:true,data:{products:[item(1,'Alpha','1 Day'),item(2,'Alpha','7 Days'),item(3,'Beta','1 Day'),item(4,'Gamma','1 Day')]}})});
+  const {agent,pool}=await harness({fetcher});
+  await write(agent,'put','/api/admin/sources/upstream',{url:'https://provider.test',token:'test',markupPct:0,markupFixed:0}).expect(200);
+  const names=async()=>(await pool.query("SELECT name FROM products WHERE source='upstream' ORDER BY name")).rows.map(r=>r.name);
+  const cost=async name=>Number((await pool.query("SELECT pl.cost_cents FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.name=$1 ORDER BY pl.cost_cents LIMIT 1",[name])).rows[0].cost_cents);
+  // The pop-up list: one line per product, nothing saved by reading it.
+  let list=(await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products;
+  assert.deepEqual(list.map(p=>[p.name,p.plans,p.loaded]),[['Alpha',2,false],['Beta',1,false],['Gamma',1,false]]);
+  assert.deepEqual(await names(),[]);
+  await write(agent,'post','/api/admin/sources/upstream/sync',{names:[]}).expect(400);
+  await write(agent,'post','/api/admin/sources/upstream/sync',{names:['Not there']}).expect(404);
+  const out=(await write(agent,'post','/api/admin/sources/upstream/sync',{names:['Alpha']}).expect(200)).body;
+  assert.equal(out.created,2);assert.equal(out.total,2);
+  assert.deepEqual(await names(),['Alpha']);
+  list=(await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products;
+  assert.deepEqual(list.map(p=>p.loaded),[true,false,false]);
+  // The parent changes its prices: loading Beta alone must not touch Alpha.
+  price=5;
+  await write(agent,'post','/api/admin/sources/upstream/sync',{names:['Beta']}).expect(200);
+  assert.deepEqual(await names(),['Alpha','Beta']);
+  assert.equal(await cost('Alpha'),200);assert.equal(await cost('Beta'),500);
+  // An automatic refresh updates what is loaded and never adds Gamma.
+  await syncCatalog(pool,{url:'https://provider.test',token:'test',pct:0,fixed:0},fetcher,{knownOnly:true});
+  assert.deepEqual(await names(),['Alpha','Beta']);assert.equal(await cost('Alpha'),500);
+  // No names = load everything, as before.
+  await write(agent,'post','/api/admin/sources/upstream/sync',{}).expect(200);
+  assert.deepEqual(await names(),['Alpha','Beta','Gamma']);
+});

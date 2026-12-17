@@ -77,6 +77,24 @@ function BotCard({ bot, plans, onManage }: { bot: HostedBot; plans: Plan[]; onMa
   </div>;
 }
 
+/** The seller's bot credit: what they have, and the box to redeem a code the admin gave them. */
+export function BotCreditCard({ credit }: { credit: string }) {
+  const { call, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  const [code, setCode] = useState("");
+  async function redeem() {
+    const typed = code.trim();
+    if (!typed) return toast("Enter the redeem code", "bad");
+    let added = "0";
+    const done = await act("redeem", async () => { added = (await call<{ added_cents: string }>("POST", "/hosting/redeem", { body: { code: typed } })).added_cents; });
+    if (done) { toast(`${money(added)} bot credit added`, "ok"); setCode(""); }
+  }
+  return <div className="card" data-testid="bot-credit"><h3>🤖 Bot credit: {money(credit)}</h3>
+    <div className="note">Bot credit pays only for bot hosting (a new bot or a renewal) and is used before your wallet balance. It comes from the admin: by a redeem code, or added to your account directly.</div>
+    <span className="lbl">Redeem code</span><input className="tx" autoComplete="off" spellCheck={false} aria-label="Redeem code" placeholder="BOT-XXXX-XXXX-XXXX" maxLength={60} value={code} onChange={(e) => setCode(e.target.value)} />
+    <button className="btn" disabled={busy !== null} onClick={() => void redeem()}><Busy on={busy === "redeem"} text="REDEEMING">🎟️ REDEEM</Busy></button></div>;
+}
+
 export function HostingPage() {
   const { call, toast } = useAdmin();
   const { act, busy } = useShopAction();
@@ -107,6 +125,7 @@ export function HostingPage() {
     <div className="page-t">🤖 Bot Hosting</div>
     <div className="note" style={{ textAlign: "center", marginBottom: 12 }}>Get your own shop bot, running on our server. Send your bot token, admin ID and shop name — your bot starts instantly. Products and durations are added automatically; open your bot and send /admin to set your prices. The hosting fee and the keys your bot sells are paid from your wallet balance.</div>
     {off ? <div className="card" style={{ borderColor: "#6b2020" }}><b>Bot hosting is switched off right now.</b><div className="note">Please check again later.</div></div> : null}
+    {d.bot_credit_cents !== undefined ? <BotCreditCard credit={d.bot_credit_cents} /> : null}
     <div>{d.bots.map((bot) => <BotCard key={bot.id} bot={bot} plans={plans} onManage={() => setManage(bot.id)} />)}</div>
     {off ? null : plans.length ? <div className="card"><h3>{em("➕")} Host a new bot</h3>
       <span className="lbl">Bot token (from @BotFather)</span><input className="tx" autoComplete="off" spellCheck={false} aria-label="Bot token (from @BotFather)" placeholder="123456789:AAxxxxxxxxxxxxxxxx" value={form.token} onChange={(e) => setForm({ ...form, token: e.target.value })} />
@@ -115,6 +134,6 @@ export function HostingPage() {
       <span className="lbl">Plan</span><select className="sel" aria-label="Plan" value={planId} onChange={(e) => setForm({ ...form, planId: e.target.value })}>{planOptions(plans)}</select>
       <button className="btn" disabled={busy !== null} onClick={() => void start()}><Busy on={busy === "go"} text="STARTING">🚀 PAY &amp; START BOT</Busy></button></div>
       : <div className="card"><EmptyBox title="No plans yet">The admin has not added any hosting plan yet.</EmptyBox></div>}
-    {d.payments.length ? <><div className="sec">HOSTING PAYMENTS</div><div className="card">{d.payments.map((o) => <div className="sw" key={o.id}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{o.kind === "renew" ? "Renewed" : "New bot"} · {o.plan_label}</b><div className="note">{o.bot_name} · {when(o.created_at)}</div></div><b>{money(o.price_cents)}</b></div>)}</div></> : null}
+    {d.payments.length ? <><div className="sec">HOSTING PAYMENTS</div><div className="card">{d.payments.map((o) => <div className="sw" key={o.id}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{o.kind === "renew" ? "Renewed" : "New bot"} · {o.plan_label}</b><div className="note">{o.bot_name} · {when(o.created_at)}{Number(o.credit_cents ?? 0) > 0 ? ` · ${money(o.credit_cents ?? "0")} from bot credit` : ""}</div></div><b>{money(o.price_cents)}</b></div>)}</div></> : null}
   </>;
 }

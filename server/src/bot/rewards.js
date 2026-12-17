@@ -2,6 +2,7 @@
 // in Manage My Shop; rules follow the owner's demo bot (docs/handoff/demo-bot/bot-logic.ts).
 import { randomBytes, randomUUID } from 'node:crypto';
 import { transaction } from '../db/pool.js';
+import { queueAlert } from './alerts.js';
 
 const WALLET_MAX = 99999999999;
 const num = (value, fallback, max) => { const v = Number(value); return value !== '' && value != null && Number.isFinite(v) && v >= 0 ? Math.min(v, max) : fallback; };
@@ -78,7 +79,7 @@ export function resellerFeePaise(settings) {
  * Returns { ok, wallet, fee } or { problem: 'closed' | 'already' | 'short', fee, wallet }.
  */
 export async function buyReseller(pool, botId, tgUserId) {
-  return transaction(pool, async client => {
+  const done = await transaction(pool, async client => {
     const bot = (await client.query('SELECT settings FROM hosted_bots WHERE id=$1', [botId])).rows[0];
     const user = (await client.query('SELECT wallet_paise,is_reseller FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2 FOR UPDATE', [botId, tgUserId])).rows[0];
     const fee = resellerFeePaise(bot?.settings); const wallet = Number(user?.wallet_paise ?? 0);
@@ -87,8 +88,12 @@ export async function buyReseller(pool, botId, tgUserId) {
     if (wallet < fee) return { problem: 'short', fee, wallet };
     await client.query('UPDATE bot_users SET wallet_paise=wallet_paise-$3,is_reseller=true WHERE bot_id=$1 AND tg_user_id=$2', [botId, tgUserId, fee]);
     // Kept with the customer's other purchases, so it shows in their history and in the owner's sales.
-    await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,item,price_paise) VALUES ($1,$2,$3,$4,$5)', [randomUUID(), botId, tgUserId, 'Reseller upgrade', fee]);
+    const orderId = randomUUID();
+    await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,item,price_paise) VALUES ($1,$2,$3,$4,$5)', [orderId, botId, tgUserId, 'Reseller upgrade', fee]);
     await client.query('INSERT INTO bot_events(bot_id,line) VALUES ($1,$2)', [botId, `User ${tgUserId} unlocked reseller for ₹${(fee / 100).toFixed(2)}`]);
-    return { ok: true, fee, wallet: wallet - fee };
+    return { ok: true, fee, wallet: wallet - fee, orderId };
   });
+  // A payment like any other: the bot admin is told, after the upgrade itself is saved.
+  if (done.ok) await queueAlert(pool, botId, 'payment', done.orderId, tgUserId, { price_paise: done.fee, paid_by: 'wallet', id: done.orderId, note: 'Reseller upgrade' });
+  return done;
 }
