@@ -5,26 +5,29 @@ import { money, useAdmin } from "@/components/admin/core";
 import { PortalIcon as Ei } from "./user-portal-icons";
 
 export type PayOrder = {
-  id: string; status: "pending" | "paid" | "expired" | "cancelled"; pay_cents: string; credit_cents: string; inr: string;
+  id: string; status: "pending" | "paid" | "held" | "expired" | "cancelled"; pay_cents: string; credit_cents: string; inr: string;
   upi_id: string; upi_intent: string; qr_url: string; expires_at: string; balance_cents?: string;
+  /** The gateway's own payment page, used when it gave no QR. */
+  pay_url?: string;
 };
 /** The rupee amount the bank transfer must carry, as the gateway fixed it: "₹300", or "₹300.01" when it is not whole. */
 export function upiAmount(inr: string) {
   const value = Number(inr);
   return `₹${value.toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`;
 }
-const STATUS: Record<PayOrder["status"], string> = { pending: "Waiting for your payment", paid: "Payment received", expired: "This order has expired", cancelled: "Order cancelled" };
+const STATUS: Record<PayOrder["status"], string> = { pending: "Waiting for your payment", paid: "Payment received", held: "Payment received - waiting for your seller", expired: "This order has expired", cancelled: "Order cancelled" };
 
 /** Full-screen UPI payment: shows the gateway's QR and keeps asking the server until the money is confirmed. */
-export function PaymentScreen({ order: opened, onClose }: { order: PayOrder; onClose: () => void }) {
+/** `path` is where the order lives on the server: the shop's own payments, or a sub-seller's payments to their seller. */
+export function PaymentScreen({ order: opened, onClose, path = "/payments" }: { order: PayOrder; onClose: () => void; path?: string }) {
   const { call, toast } = useAdmin();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
   const live = useQuery({
     queryKey: ["portal-payment", opened.id],
-    queryFn: () => call<PayOrder>("GET", `/payments/${opened.id}`),
-    refetchInterval: (query) => (query.state.data && query.state.data.status !== "pending" ? false : 4000),
+    queryFn: () => call<PayOrder>("GET", `${path}/${opened.id}`),
+    refetchInterval: (query) => (query.state.data && !["pending", "held"].includes(query.state.data.status) ? false : 4000),
     retry: false,
   });
   const order = live.data ?? opened;
@@ -34,7 +37,7 @@ export function PaymentScreen({ order: opened, onClose }: { order: PayOrder; onC
   }, [paid, queryClient]);
   async function cancel() {
     setBusy(true);
-    try { await call("POST", `/payments/${order.id}/cancel`); } catch { /* Closing is still safe: nothing is charged by cancelling. */ }
+    try { await call("POST", `${path}/${order.id}/cancel`); } catch { /* Closing is still safe: nothing is charged by cancelling. */ }
     onClose();
   }
   async function copy() {
@@ -54,7 +57,7 @@ export function PaymentScreen({ order: opened, onClose }: { order: PayOrder; onC
           <>
             <div className="pay-qr">
               <span className="c tl" /><span className="c tr" /><span className="c bl" /><span className="c br" />
-              <div className="pay-qr-card"><img src={order.qr_url} alt={`UPI QR code to pay ${rupees}`} width={260} height={260} /></div>
+              <div className="pay-qr-card">{order.qr_url ? <img src={order.qr_url} alt={`UPI QR code to pay ${rupees}`} width={260} height={260} /> : order.pay_url ? <a href={order.pay_url} target="_blank" rel="noreferrer" style={{ color: "#150c05", fontWeight: 800, padding: 16 }}>Open the payment page</a> : null}</div>
               <div className="pay-qr-tag">Scan with any UPI app</div>
             </div>
             <div className="pay-upi">
@@ -76,7 +79,7 @@ export function PaymentScreen({ order: opened, onClose }: { order: PayOrder; onC
           </>
         ) : (
           <>
-            <p className="pay-note">{paid ? `${money(order.credit_cents)} was added to your balance.` : order.status === "expired" ? "No payment was detected in time. Start a new order to try again." : "Nothing was added to your balance."}</p>
+            <p className="pay-note">{paid ? `${money(order.credit_cents)} was added to your balance.` : order.status === "held" ? "Your payment arrived. Your seller has to add balance to their wallet; your balance is added by itself after that." : order.status === "expired" ? "No payment was detected in time. Start a new order to try again." : "Nothing was added to your balance."}</p>
             <button className="btn pay-done" onClick={onClose}>{paid ? "DONE" : "BACK"}</button>
           </>
         )}

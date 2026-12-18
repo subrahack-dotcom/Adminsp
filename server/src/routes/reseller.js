@@ -8,6 +8,7 @@ import { hashPassword } from '../security.js';
 import { pricing } from '../pricing.js';
 import { publicSettings } from '../settings.js';
 import { MAX_SUB_SELLERS } from './subsellers.js';
+import { subStartCents } from '../sub-funds.js';
 import { upstreamCall, upstreamConfig } from '../upstream.js';
 import { orderResult, placeOrder } from '../orders.js';
 import { balanceAfter, idSchema, money, one, paged, pagination, passwordSchema, toCents, usernameSchema } from '../validation.js';
@@ -45,7 +46,7 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
   router.get('/shop', (req, res) => { const s = req.settings; res.json({ shopName: s.shop_name, inrPerUsd: s.inr_per_usd, usdtToInr: s.usdt_to_inr, proInrPerUsd: s.pro_inr_per_usd, addFundsMap: s.add_funds_map }); });
   router.get('/balance', (req, res) => res.json({ username: req.user.username, balance_cents: String(req.user.balance_cents) }));
   router.get('/catalog', async (req, res) => {
-    const products = await pool.query(`SELECT pr.id,pr.name,pr.badge,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock')
+    const products = await pool.query(`SELECT pr.id,pr.name,pr.badge,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock','bantibhaiya')
       AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id=$1) ORDER BY pr.created_at DESC,pr.id`, [req.user.id]);
     const plans = await pool.query(`SELECT pl.*,(SELECT count(*) FROM stock_keys s WHERE s.plan_id=pl.id AND s.sale_id IS NULL) AS stock
       FROM product_plans pl ORDER BY pl.position,pl.created_at`);
@@ -92,6 +93,8 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
   // A seller reports a payment; the admin approves it before any balance is added.
   router.post('/deposits', async (req, res) => {
     if (!req.user.can_add_funds) throw new ApiError(403, 'Add Funds is switched off for this account');
+    // A sub-seller's money goes to their seller, never to the shop.
+    if (req.user.parent_id) throw new ApiError(403, 'Add funds through your seller');
     const input = z.object({ amount: money, method: z.enum(['upi','usdt']), reference: z.string().trim().min(1).max(100) }).strict().parse(req.body);
     const amount = toCents(input.amount); if (!amount) throw new ApiError(400, 'Amount must be greater than zero');
     // One payment is credited once: a reference already used (also by an automatic UPI payment) is refused.
@@ -105,14 +108,14 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
   router.post('/sub-sellers', async (req, res) => {
     if (!req.user.can_sub_sellers || req.user.parent_id) throw new ApiError(403, 'Sub-Sellers is switched off for this account');
     const input = z.object({ username: usernameSchema, password: passwordSchema }).strict().parse(req.body);
-    const start = Math.round(Number(req.settings.subseller_start_balance ?? 0) * 100); const id = randomUUID();
+    const start = subStartCents(req.settings); const id = randomUUID();
     await transaction(pool, async client => {
       const parent = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [req.user.id]));
       const count = await client.query('SELECT count(*) AS total FROM users WHERE parent_id=$1', [parent.id]);
       if (Number(count.rows[0].total) >= MAX_SUB_SELLERS) throw new ApiError(409, `You can have at most ${MAX_SUB_SELLERS} sub-sellers`);
       const after = balanceAfter(parent.balance_cents, start, 'debit');
       // A new sub-seller gets balance only from their seller until the seller opens API or Add Funds for them.
-      await client.query('INSERT INTO users(id,username,name,password_hash,balance_cents,parent_id,api_enabled,can_add_funds,can_sub_sellers) VALUES ($1,$2,$3,$4,$5,$6,false,false,false)', [id, input.username, input.username, hashPassword(input.password), start, parent.id]);
+      await client.query('INSERT INTO users(id,username,name,password_hash,balance_cents,parent_id,api_enabled,can_add_funds,can_sub_sellers,locked_start_cents) VALUES ($1,$2,$3,$4,$5,$6,false,false,false,$5)', [id, input.username, input.username, hashPassword(input.password), start, parent.id]);
       if (start > 0) {
         await client.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [parent.id, after]);
         await client.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)', [randomUUID(), parent.id, -start, after, `Sub-seller start: ${input.username}`]);

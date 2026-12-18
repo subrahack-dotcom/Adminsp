@@ -5,7 +5,8 @@ import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
 import { hashPassword } from '../security.js';
-import { audit, balanceAfter, idSchema, money, one, paged, pagination, passwordSchema, toCents } from '../validation.js';
+import { subPaymentSettingsRoutes, takeBackLimit } from '../sub-funds.js';
+import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, paged, pagination, passwordSchema, toCents } from '../validation.js';
 
 export const MAX_SUB_SELLERS = 50;
 const pricesSchema = z.object({ prices: z.array(z.object({ planId: idSchema, price: money.nullable() }).strict()).min(1).max(1000) }).strict();
@@ -52,8 +53,8 @@ export function subSellersRouter(pool) {
   router.get('/', async (req, res) => {
     const p = pagination(req.query); const me = req.me.id;
     const count = await pool.query('SELECT count(*) AS total FROM users WHERE parent_id=$1', [me]);
-    const result = await pool.query(`SELECT u.id,u.username,u.status,u.balance_cents,u.api_enabled,u.can_add_funds,u.use_parent_price,u.created_at,
-      (SELECT count(*) FROM key_sales s WHERE s.user_id=u.id) AS keys,
+    const result = await pool.query(`SELECT u.id,u.username,u.status,u.ban_reason,u.balance_cents,u.api_enabled,u.can_add_funds,u.use_parent_price,u.created_at,
+      u.locked_start_cents,(SELECT count(*) FROM key_sales s WHERE s.user_id=u.id) AS keys,
       (SELECT COALESCE(sum(s.price_cents),0) FROM key_sales s WHERE s.user_id=u.id) AS spent_cents,
       (SELECT count(*) FROM custom_prices c WHERE c.user_id=u.id) AS special_prices
       FROM users u WHERE u.parent_id=$1 ORDER BY u.created_at DESC,u.id LIMIT $2 OFFSET $3`, [me, p.limit, p.offset]);
@@ -62,6 +63,7 @@ export function subSellersRouter(pool) {
     res.json({ ...paged(result.rows.map(row => ({ ...row, keys: Number(row.keys), special_prices: Number(row.special_prices) })), count, p),
       max: MAX_SUB_SELLERS, bonus_cents: String(bonus.rows[0].earned), sub_keys: Number(sold.rows[0].total) });
   });
+  subPaymentSettingsRoutes(router, pool);
   router.get('/default-prices', async (req, res) => res.json({ data: await listPrices(pool, req.me, 'sub_default_prices', req.me.id) }));
   router.put('/default-prices', async (req, res) => {
     const { prices } = pricesSchema.parse(req.body);
@@ -86,12 +88,12 @@ export function subSellersRouter(pool) {
     res.json({ data: await listPrices(pool, req.me, 'custom_prices', id) });
   });
   router.patch('/:id', async (req, res) => {
-    const input = z.object({ status: z.enum(['active','banned']), apiEnabled: z.boolean(), canAddFunds: z.boolean(), useParentPrice: z.boolean() })
+    const input = z.object({ status: z.enum(['active','banned']), banReason, apiEnabled: z.boolean(), canAddFunds: z.boolean(), useParentPrice: z.boolean() })
       .partial().strict().refine(value => Object.keys(value).length > 0).parse(req.body);
     await transaction(pool, async client => {
       const sub = await subOf(client, req, 'FOR UPDATE');
-      await client.query('UPDATE users SET status=$2,api_enabled=$3,can_add_funds=$4,use_parent_price=$5,updated_at=now() WHERE id=$1',
-        [sub.id, input.status ?? sub.status, input.apiEnabled ?? sub.api_enabled, input.canAddFunds ?? sub.can_add_funds, input.useParentPrice ?? sub.use_parent_price]);
+      await client.query('UPDATE users SET status=$2,api_enabled=$3,can_add_funds=$4,use_parent_price=$5,ban_reason=$6,updated_at=now() WHERE id=$1',
+        [sub.id, input.status ?? sub.status, input.apiEnabled ?? sub.api_enabled, input.canAddFunds ?? sub.can_add_funds, input.useParentPrice ?? sub.use_parent_price, nextBanReason(input, sub)]);
       await audit(client, req, 'sub_seller_update', 'user', sub.id, { username: sub.username, ...input });
     });
     res.json({ ok: true });
@@ -116,6 +118,8 @@ export function subSellersRouter(pool) {
       // Lock order is always sub-seller, then parent, matching purchases.
       const sub = await subOf(client, req, 'FOR UPDATE');
       const me = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [req.me.id]));
+      // Owner's rule: the first balance a sub-seller was created with can never be taken back.
+      if (!give && amount > takeBackLimit(sub) && amount <= Number(sub.balance_cents)) throw new ApiError(409, `The first $${(Number(sub.locked_start_cents) / 100).toFixed(2)} stays with the sub-seller. You can take back up to $${(takeBackLimit(sub) / 100).toFixed(2)}.`);
       const mine = balanceAfter(me.balance_cents, amount, give ? 'debit' : 'credit');
       const theirs = balanceAfter(sub.balance_cents, amount, give ? 'credit' : 'debit');
       await client.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [me.id, mine]);
@@ -132,7 +136,7 @@ export function subSellersRouter(pool) {
     await transaction(pool, async client => {
       const sub = await subOf(client, req, 'FOR UPDATE');
       const used = await client.query(`SELECT (SELECT count(*) FROM key_sales WHERE user_id=$1)+(SELECT count(*) FROM deposits WHERE user_id=$1)
-        +(SELECT count(*) FROM payment_orders WHERE user_id=$1) AS total`, [sub.id]);
+        +(SELECT count(*) FROM payment_orders WHERE user_id=$1)+(SELECT count(*) FROM sub_deposits WHERE user_id=$1) AS total`, [sub.id]);
       if (Number(used.rows[0].total) > 0) throw new ApiError(409, 'This sub-seller has sales or payments; ban them instead to keep the history');
       const left = Number(sub.balance_cents);
       if (left > 0) {

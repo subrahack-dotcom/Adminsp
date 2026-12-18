@@ -48,7 +48,7 @@ export function planProblem(label: string, price: string, resellerPrice: string)
 
 /** What is wrong with a new product and its first plan, or null. */
 export function productProblem(name: string, label: string, price: string, resellerPrice: string, have: OwnProduct[] = [], limits: OwnLimits = OWN_LIMITS): string | null {
-  const problem = nameProblem(name, "product", "Netflix");
+  const problem = nameProblem(name, "product", "Drop Client");
   if (problem) return problem;
   if (have.length >= limits.products) return `You can have at most ${limits.products} products of your own`;
   if (have.some((p) => p.name.toLowerCase() === name.trim().toLowerCase())) return "You already have a product with this name";

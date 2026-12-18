@@ -4,6 +4,7 @@ import { transaction } from './db/pool.js';
 import { ApiError } from './errors.js';
 import { pricing } from './pricing.js';
 import { upstreamCall, upstreamConfig } from './upstream.js';
+import { BANTI, bantiBuy, bantiConfig, bantiConnected } from './banti.js';
 import { audit, balanceAfter, idSchema, one } from './validation.js';
 
 export const orderInput = z.object({
@@ -45,13 +46,15 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
     if (!product.active || hidden.rows[0]) throw new ApiError(404, 'Record not found');
     if (product.disabled || plan.disabled) throw new ApiError(409, 'This product is disabled');
     const ownStock = product.source === 'stock';
-    if (!ownStock && (product.source !== 'upstream' || !/^\d+$/.test(plan.source_plan_id))) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
+    // Bantibhaiya Shop products are bought by the supplier's product id and the plan's duration name.
+    const banti = product.source === BANTI;
+    if (banti ? !product.source_ref || !plan.source_plan_id : !ownStock && (product.source !== 'upstream' || !/^\d+$/.test(plan.source_plan_id))) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
     if (!ownStock && plan.needs_guild_id && !input.guild_id) throw new ApiError(400, 'Guild ID is required');
     if ((ownStock || !plan.needs_guild_id) && input.guild_id) throw new ApiError(400, 'This product does not use a Guild ID');
     const stock = ownStock ? (await db.query('SELECT * FROM stock_keys WHERE plan_id=$1 AND sale_id IS NULL ORDER BY created_at,id LIMIT 1 FOR UPDATE', [plan.id])).rows[0] : null;
     if (ownStock && !stock) throw new ApiError(409, 'Out of stock. Ask the admin to add more stock.');
-    const cfg = ownStock ? null : await upstreamConfig(db);
-    if (!ownStock && (!cfg.url || !cfg.token)) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
+    const cfg = ownStock ? null : banti ? await bantiConfig(db) : await upstreamConfig(db);
+    if (!ownStock && !(banti ? bantiConnected(cfg) : cfg.url && cfg.token)) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
     const user = one(await db.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [req.user.id]));
     const { parent, quote } = await pricing(db, user);
     const { price, bonus } = quote(plan);
@@ -61,7 +64,7 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
     const id = randomUUID();
     const row = one(await db.query(`INSERT INTO purchase_orders(id,user_id,product_id,plan_id,product_name,plan_label,upstream_product_id,guild_id,price_cents,bonus_user_id,bonus_cents,via,idempotency_key)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-    [id, user.id, product.id, plan.id, product.name, plan.label, ownStock ? '' : plan.source_plan_id, input.guild_id ?? null, price, parent?.id ?? null, bonus, req.portal ? 'dashboard' : 'api', idem]));
+    [id, user.id, product.id, plan.id, product.name, plan.label, ownStock ? '' : banti ? product.source_ref : plan.source_plan_id, input.guild_id ?? null, price, parent?.id ?? null, bonus, req.portal ? 'dashboard' : 'api', idem]));
     await db.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [user.id, after]);
     if (price) await db.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)',
       [randomUUID(), user.id, -price, after, `Order reserved: ${id} · ${product.name} ${plan.label}`]);
@@ -70,12 +73,13 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
       await db.query('UPDATE stock_keys SET sale_id=$2 WHERE id=$1', [stock.id, row.id]);
       return { row: completed, fresh: false };
     }
-    return { row, fresh: true, cfg };
+    return { row, fresh: true, cfg, banti: banti ? { pid: product.source_ref, duration: plan.source_plan_id } : null };
   });
   let row = reserved.row;
   if (reserved.fresh) {
     try {
-      const data = await upstreamCall(reserved.cfg, 'POST', '/generate', { product_id: Number(row.upstream_product_id), quantity: 1, idempotency_key: row.id,
+      // The supplier has no repeat-safe order id, so the call is made once; an unclear answer leaves the order waiting for the admin.
+      const data = reserved.banti ? { keys: [await bantiBuy(reserved.cfg, reserved.banti, fetcher)] } : await upstreamCall(reserved.cfg, 'POST', '/generate', { product_id: Number(row.upstream_product_id), quantity: 1, idempotency_key: row.id,
         ...(row.guild_id ? { guild_id: row.guild_id } : {}) }, fetcher);
       const key = !row.guild_id && Array.isArray(data?.keys) && typeof data.keys[0] === 'string' ? data.keys[0] : null;
       if (key) {

@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
-export const marginSchema = z.object({ pct: z.number().min(0).max(1000), fixed: z.number().min(0).max(1000000) }).strict();
+const part = { pct: z.number().min(0).max(1000), fixed: z.number().min(0).max(1000000) };
+const tierSchema = z.object(part).strict();
+// One margin holds three: the user's (pct, fixed) and, when the admin saved them, the reseller's and the pro reseller's.
+// A missing tier means "leave that tier's price as it is" (margins saved before tiers existed).
+export const TIERS = ['reseller', 'pro'];
+export const tiersSchema = z.object({ reseller: tierSchema.optional(), pro: tierSchema.optional() }).strict();
+export const marginSchema = z.object({ ...part, reseller: tierSchema.optional(), pro: tierSchema.optional() }).strict();
 export const durationMarginsSchema = z.record(z.string().min(1).max(100), marginSchema).refine(v => Object.keys(v).length <= 1000);
 
 // Canonical elapsed minutes merge spelling variants and equivalent durations; unknown labels remain separate.
@@ -25,6 +31,8 @@ export function groupDurations(plans, margins = {}) {
   return [...groups.values()].sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity) || a.label.localeCompare(b.label));
 }
 
+// Exactly one level decides all three prices of a plan: its individual margin, else its duration margin, else the default.
+// An individual margin is never mixed with the default, so changing the default cannot touch that plan.
 export function marginFor(cfg, label, planId) {
-  return cfg.planMargins?.[planId] ?? cfg.durationMargins?.[durationGroup(label).key] ?? { pct: cfg.pct, fixed: cfg.fixed };
+  return cfg.planMargins?.[planId] ?? cfg.durationMargins?.[durationGroup(label).key] ?? { pct: cfg.pct, fixed: cfg.fixed, ...(cfg.tiers ?? {}) };
 }

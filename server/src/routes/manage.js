@@ -8,9 +8,10 @@ import { ApiError } from '../errors.js';
 import { hashPassword } from '../security.js';
 import { publicSettings, settingSchema, writeSetting } from '../settings.js';
 import { audit, idSchema, money, one, passwordSchema, toCents, usernameSchema } from '../validation.js';
-import { durationMarginsSchema, groupDurations, marginFor, marginSchema } from '../source-margins.js';
+import { durationMarginsSchema, groupDurations, marginFor, marginSchema, tiersSchema } from '../source-margins.js';
 import { readSettings } from '../settings.js';
-import { retailCents } from '../upstream.js';
+import { repricePlan } from '../upstream.js';
+import { BANTI, bantiCall, bantiConfig, bantiConnected, bantiPreview, bantiSync, saveBanti } from '../banti.js';
 import { paged, pagination } from '../validation.js';
 
 export function settingsRouter(pool) {
@@ -123,56 +124,83 @@ const PROVIDERS = [
   { id: 'elitehaxx', name: 'EliteHaxX API', variables: ['ELITEHAXX_API_KEY', 'ELITEHAXX_BASE_URL'] },
   { id: 'dolphin', name: 'Dolphin Bot API', variables: ['DOLPHIN_API_KEY', 'DOLPHIN_BASE_URL'] },
 ];
+// Margin screens shared by both suppliers (Parent Admin Shop = 'upstream', Bantibhaiya Shop = 'banti'): the plan list, a plan's individual
+// margin, Apply and Remove. `name` is the address and settings prefix, `source` the products.source value, `config` reads that supplier's settings.
+function marginRoutes(router, pool, { name, source, config }) {
+  const lock = client => client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${name}-settings`]);
+  const marginsKey = `${name}_plan_margins`;
+  const PLANS = 'SELECT pl.id,pl.label,pl.cost_cents FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.cost_cents IS NOT NULL';
+  router.get(`/${name}/plans`, async (req, res) => {
+    const p = pagination(req.query), cfg = await config(pool);
+    const filter = 'FROM product_plans pl JOIN products pr ON pr.id=pl.product_id WHERE pr.source=$4 AND (strpos(lower(pr.name),$1)>0 OR strpos(lower(pl.label),$1)>0)';
+    // only=individual lists just the plans that carry an individual margin.
+    const only = req.query.only === 'individual', marked = Object.keys(cfg.planMargins).filter(id => idSchema.safeParse(id).success);
+    const where = `${filter} AND ($3::boolean IS FALSE OR pl.id = ANY($2::uuid[]))`, values = [p.q.toLowerCase(), marked, only, source];
+    const count = await pool.query(`SELECT count(*) AS total ${where}`, values);
+    const plans = await pool.query(`SELECT pl.id,pl.label,pl.cost_cents,pl.price_cents,pl.reseller_price_cents,pl.pro_price_cents,pr.name AS product_name ${where} ORDER BY pr.name,pl.position,pl.id LIMIT $5 OFFSET $6`, [...values, p.limit, p.offset]);
+    res.json(paged(plans.rows.map(plan => ({ ...plan, margin: cfg.planMargins[plan.id] ?? null, effectiveMargin: marginFor(cfg, plan.label, plan.id) })), count, p));
+  });
+  router.put(`/${name}/plans/:id/margin`, async (req, res) => {
+    const id = idSchema.parse(req.params.id), input = z.object({ margin: marginSchema.nullable() }).strict().parse(req.body);
+    await transaction(pool, async client => {
+      await lock(client);
+      one(await client.query('SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE pl.id=$1 AND p.source=$2 FOR UPDATE OF pl', [id, source]));
+      const settings = await readSettings(client, [marginsKey]);
+      const margins = { ...(settings[marginsKey] ?? {}) };
+      if (input.margin === null) delete margins[id]; else margins[id] = input.margin;
+      await writeSetting(client, marginsKey, margins);
+      await audit(client, req, `${name}_plan_margin`, 'plan', id, input);
+    });
+    res.json({ ok: true });
+  });
+  router.post(`/${name}/apply-margins`, async (req, res) => {
+    const updated = await transaction(pool, async client => {
+      await lock(client);
+      const cfg = await config(client);
+      const plans = await client.query(`${PLANS} FOR UPDATE OF pl`, [source]);
+      for (const plan of plans.rows) await repricePlan(client, plan, marginFor(cfg, plan.label, plan.id));
+      await audit(client, req, `${name}_apply_margins`, 'setting', name, { updated: plans.rows.length });
+      return plans.rows.length;
+    });
+    res.json({ updated });
+  });
+  // Removes individual margins in one go: the given plans, or every plan when no ids are sent. Those plans go back under the
+  // duration / default margin and are repriced right away; plans that keep an individual margin are not touched.
+  router.post(`/${name}/plan-margins/clear`, async (req, res) => {
+    const input = z.object({ ids: z.array(idSchema).min(1).max(5000).optional() }).strict().parse(req.body ?? {});
+    const cleared = await transaction(pool, async client => {
+      await lock(client);
+      const cfg = await config(client);
+      const drop = (input.ids ?? Object.keys(cfg.planMargins)).filter(id => cfg.planMargins[id]);
+      if (!drop.length) return 0;
+      cfg.planMargins = Object.fromEntries(Object.entries(cfg.planMargins).filter(([id]) => !drop.includes(id)));
+      await writeSetting(client, marginsKey, cfg.planMargins);
+      const plans = await client.query(`${PLANS} AND pl.id = ANY($2::uuid[]) FOR UPDATE OF pl`, [source, drop.filter(id => idSchema.safeParse(id).success)]);
+      for (const plan of plans.rows) await repricePlan(client, plan, marginFor(cfg, plan.label, plan.id));
+      await audit(client, req, `${name}_plan_margins_clear`, 'setting', name, { cleared: drop.length, all: !input.ids });
+      return drop.length;
+    });
+    res.json({ cleared });
+  });
+}
 export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
   const router = Router();
   // Parent Admin Shop: the admin sets URL, token and margin here; the token is write-only.
   router.get('/upstream', async (req, res) => {
     const cfg = await upstreamConfig(pool);
-    const plans = await pool.query("SELECT pl.label FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source='upstream'");
-    res.json({ url: cfg.url, connected: Boolean(cfg.url && cfg.token), markupPct: cfg.pct, markupFixed: cfg.fixed, plans: plans.rows.length,
+    const plans = await pool.query("SELECT pl.id,pl.label FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source='upstream'");
+    res.json({ url: cfg.url, connected: Boolean(cfg.url && cfg.token), markupPct: cfg.pct, markupFixed: cfg.fixed, markupTiers: cfg.tiers, plans: plans.rows.length,
+      individualMargins: plans.rows.filter(pl => cfg.planMargins[pl.id]).length,
       durations: groupDurations(plans.rows, cfg.durationMargins), durationMargins: cfg.durationMargins });
   });
   router.put('/upstream', async (req, res) => {
     const input = z.object({ url: z.string().trim().url().refine(u => u.startsWith('https://'), 'Must start with https://').optional(),
-      token: z.string().trim().max(500).optional(), markupPct: z.number().min(0).max(1000).optional(), markupFixed: z.number().min(0).max(1000000).optional(), durationMargins: durationMarginsSchema.optional() }).strict().parse(req.body);
-    await transaction(pool, async client => { await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))"); await saveUpstream(client, input); await audit(client, req, 'upstream_update', 'setting', 'upstream', { url: input.url ? 'changed' : undefined, markupPct: input.markupPct, markupFixed: input.markupFixed, durationMargins: input.durationMargins, token: input.token ? 'changed' : undefined }); });
+      token: z.string().trim().max(500).optional(), markupPct: z.number().min(0).max(1000).optional(), markupFixed: z.number().min(0).max(1000000).optional(), markupTiers: tiersSchema.optional(), durationMargins: durationMarginsSchema.optional() }).strict().parse(req.body);
+    await transaction(pool, async client => { await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))"); await saveUpstream(client, input); await audit(client, req, 'upstream_update', 'setting', 'upstream', { url: input.url ? 'changed' : undefined, markupPct: input.markupPct, markupFixed: input.markupFixed, markupTiers: input.markupTiers, durationMargins: input.durationMargins, token: input.token ? 'changed' : undefined }); });
     res.json({ ok: true });
   });
   router.get('/upstream/balance', async (req, res) => res.json(await upstreamCall(await upstreamConfig(pool), 'GET', '/balance', null, fetcher)));
-  router.get('/upstream/plans', async (req, res) => {
-    const p = pagination(req.query), cfg = await upstreamConfig(pool);
-    const filter = "FROM product_plans pl JOIN products pr ON pr.id=pl.product_id WHERE pr.source='upstream' AND (strpos(lower(pr.name),$1)>0 OR strpos(lower(pl.label),$1)>0)";
-    const count = await pool.query(`SELECT count(*) AS total ${filter}`, [p.q.toLowerCase()]);
-    const plans = await pool.query(`SELECT pl.id,pl.label,pl.cost_cents,pl.price_cents,pr.name AS product_name ${filter} ORDER BY pr.name,pl.position,pl.id LIMIT $2 OFFSET $3`, [p.q.toLowerCase(),p.limit,p.offset]);
-    res.json(paged(plans.rows.map(plan => ({ ...plan, margin: cfg.planMargins[plan.id] ?? null, effectiveMargin: marginFor(cfg,plan.label,plan.id) })), count,p));
-  });
-  router.put('/upstream/plans/:id/margin', async (req, res) => {
-    const id = idSchema.parse(req.params.id), input = z.object({ margin: marginSchema.nullable() }).strict().parse(req.body);
-    await transaction(pool, async client => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))");
-      one(await client.query("SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE pl.id=$1 AND p.source='upstream' FOR UPDATE OF pl", [id]));
-      const settings = await readSettings(client, ['upstream_plan_margins']);
-      const margins = { ...(settings.upstream_plan_margins ?? {}) };
-      if (input.margin === null) delete margins[id]; else margins[id] = input.margin;
-      await writeSetting(client,'upstream_plan_margins',margins);
-      await audit(client,req,'upstream_plan_margin','plan',id,input);
-    });
-    res.json({ ok:true });
-  });
-  router.post('/upstream/apply-margins', async (req,res) => {
-    const updated = await transaction(pool, async client => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))");
-      const cfg = await upstreamConfig(client);
-      const plans = await client.query("SELECT pl.id,pl.label,pl.cost_cents FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source='upstream' AND pl.cost_cents IS NOT NULL FOR UPDATE OF pl");
-      for (const plan of plans.rows) {
-        const m = marginFor(cfg,plan.label,plan.id);
-        await client.query('UPDATE product_plans SET price_cents=$2 WHERE id=$1',[plan.id,retailCents(Number(plan.cost_cents),m.pct,m.fixed)]);
-      }
-      await audit(client,req,'upstream_apply_margins','setting','upstream',{ updated:plans.rows.length });
-      return plans.rows.length;
-    });
-    res.json({ updated });
-  });
+  marginRoutes(router, pool, { name: 'upstream', source: 'upstream', config: upstreamConfig });
   // The parent shop's products for the Load pop-up: nothing is saved here.
   router.get('/upstream/catalog', async (req, res) => res.json({ products: await catalogPreview(pool, await upstreamConfig(pool), fetcher) }));
   // Loads the chosen products (names) and leaves every other product as it is; with no names it loads everything.
@@ -188,6 +216,46 @@ export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
     });
     res.json(out);
   });
+  // Bantibhaiya Shop: a second supplier. Its two keys are write-only; the card only learns whether they are saved and their last characters.
+  const mask = key => (key ? `••••${key.length >= 12 ? key.slice(-4) : ''}` : '');
+  const bantiLock = client => client.query("SELECT pg_advisory_xact_lock(hashtext('banti-settings'))");
+  router.get('/banti', async (req, res) => {
+    const cfg = await bantiConfig(pool);
+    const plans = await pool.query('SELECT pl.id,pl.label FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1', [BANTI]);
+    res.json({ url: cfg.url, connected: bantiConnected(cfg), apiKeyMask: mask(cfg.apiKey), masterKeyMask: mask(cfg.masterKey), creditInr: cfg.creditInr, inrPerUsd: cfg.inrPerUsd,
+      markupPct: cfg.pct, markupFixed: cfg.fixed, markupTiers: cfg.tiers, plans: plans.rows.length,
+      individualMargins: plans.rows.filter(pl => cfg.planMargins[pl.id]).length,
+      durations: groupDurations(plans.rows, cfg.durationMargins), durationMargins: cfg.durationMargins, planMargins: cfg.planMargins });
+  });
+  router.put('/banti', async (req, res) => {
+    const secret = z.string().trim().max(500).optional();
+    const input = z.object({ url: z.string().trim().max(500).url().refine(u => u.startsWith('https://'), 'Must start with https://').optional(), apiKey: secret, masterKey: secret,
+      creditInr: z.number().positive().max(100000).optional(), markupPct: z.number().min(0).max(1000).optional(), markupFixed: z.number().min(0).max(1000000).optional(),
+      markupTiers: tiersSchema.optional(), durationMargins: durationMarginsSchema.optional() }).strict().parse(req.body);
+    await transaction(pool, async client => { await bantiLock(client); await saveBanti(client, input);
+      await audit(client, req, 'banti_update', 'setting', 'banti', { url: input.url ? 'changed' : undefined, apiKey: input.apiKey ? 'changed' : undefined, masterKey: input.masterKey ? 'changed' : undefined,
+        creditInr: input.creditInr, markupPct: input.markupPct, markupFixed: input.markupFixed, markupTiers: input.markupTiers, durationMargins: input.durationMargins }); });
+    res.json({ ok: true });
+  });
+  // Asks the supplier for its price list with the saved keys; nothing is saved.
+  router.post('/banti/test', async (req, res) => {
+    const data = await bantiCall(await bantiConfig(pool), { action: 'price_list' }, fetcher);
+    res.json({ ok: true, products: Array.isArray(data?.products) ? data.products.length : 0 });
+  });
+  router.get('/banti/catalog', async (req, res) => res.json({ products: await bantiPreview(pool, await bantiConfig(pool), fetcher) }));
+  // Loads the chosen products (names) and leaves every other product as it is; with no names it loads everything.
+  router.post('/banti/sync', async (req, res) => {
+    const input = z.object({ names: z.array(z.string().trim().min(1).max(200)).min(1, 'Choose at least one product').max(5000).optional() }).strict().parse(req.body ?? {});
+    const out = await transaction(pool, async client => {
+      await bantiLock(client);
+      const r = await bantiSync(client, await bantiConfig(client), fetcher, { only: input.names ?? null });
+      if (input.names && !r.total) throw new ApiError(404, 'The chosen products are no longer in Bantibhaiya Shop. Open Load again.');
+      await audit(client, req, 'banti_sync', 'setting', 'banti', { ...r, chosen: input.names ? input.names.length : 'all' });
+      return r;
+    });
+    res.json(out);
+  });
+  marginRoutes(router, pool, { name: 'banti', source: BANTI, config: bantiConfig });
   const describe = p => ({ id: p.id, name: p.name, variables: p.variables, configured: p.variables.every(v => Boolean(env[v])),
     // Selling from providers needs each provider's API contract; only own stock delivers keys today.
     delivery: false });

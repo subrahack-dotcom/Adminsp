@@ -4,10 +4,11 @@ import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { hashPassword } from '../security.js';
-import { audit, balanceAfter, idSchema, money, one, paged, pagination, passwordSchema, toCents, usernameSchema } from '../validation.js';
+import { dropHiddenSubGateway, dropOwnSubRate } from '../sub-funds.js';
+import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, paged, pagination, passwordSchema, toCents, usernameSchema } from '../validation.js';
 
 // Seller records never include the password hash.
-const COLUMNS = `u.id,u.username,u.status,u.balance_cents,u.bot_credit_cents,u.parent_id,u.tier,u.can_add_funds,u.can_sub_sellers,u.api_enabled,
+const COLUMNS = `u.id,u.username,u.status,u.ban_reason,u.balance_cents,u.bot_credit_cents,u.parent_id,u.tier,u.can_add_funds,u.can_sub_sellers,u.sub_famgateway,u.sub_own_rate,u.api_enabled,
   u.api_rate_limit,u.deposit_rate_bp,u.created_at,p.username AS parent_username,
   (SELECT count(*) FROM users c WHERE c.parent_id=u.id) AS sub_count,
   (SELECT COALESCE(sum(d.amount_cents),0) FROM deposits d WHERE d.user_id=u.id AND d.status='approved') AS deposited_cents`;
@@ -46,7 +47,7 @@ export function usersRouter(pool, allow) {
   });
   router.patch('/:id', async (req, res) => {
     const id = idSchema.parse(req.params.id);
-    const input = z.object({ status: z.enum(['active','banned']), tier: z.enum(['user','reseller','pro']), canAddFunds: z.boolean(), canSubSellers: z.boolean(),
+    const input = z.object({ status: z.enum(['active','banned']), banReason, tier: z.enum(['user','reseller','pro']), canAddFunds: z.boolean(), canSubSellers: z.boolean(), subFamgateway: z.boolean(), subOwnRate: z.boolean(),
       apiEnabled: z.boolean(), apiRateLimit: z.number().int().min(1).max(6000).nullable(),
       depositRate: z.string().regex(/^(0|[1-9]\d{0,1})(\.\d{1,4})?$/, 'Use a number such as 1 or 1.25') }).partial().strict().refine(v => Object.keys(v).length > 0).parse(req.body);
     const rateBp = input.depositRate === undefined ? undefined : Math.round(Number(input.depositRate) * 10000);
@@ -54,9 +55,13 @@ export function usersRouter(pool, allow) {
     if (rateBp !== undefined && rateBp < 1) throw new ApiError(400, 'Deposit rate must be greater than zero');
     await transaction(pool, async client => {
       const old = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [id]));
-      await client.query(`UPDATE users SET status=$2,tier=$3,can_add_funds=$4,can_sub_sellers=$5,api_enabled=$6,api_rate_limit=$7,deposit_rate_bp=$8,updated_at=now() WHERE id=$1`,
+      await client.query(`UPDATE users SET status=$2,tier=$3,can_add_funds=$4,can_sub_sellers=$5,api_enabled=$6,api_rate_limit=$7,deposit_rate_bp=$8,sub_famgateway=$9,sub_own_rate=$10,ban_reason=$11,updated_at=now() WHERE id=$1`,
         [id, input.status ?? old.status, input.tier ?? old.tier, input.canAddFunds ?? old.can_add_funds, input.canSubSellers ?? old.can_sub_sellers,
-          input.apiEnabled ?? old.api_enabled, input.apiRateLimit === undefined ? old.api_rate_limit : input.apiRateLimit, rateBp ?? old.deposit_rate_bp]);
+          input.apiEnabled ?? old.api_enabled, input.apiRateLimit === undefined ? old.api_rate_limit : input.apiRateLimit, rateBp ?? old.deposit_rate_bp, input.subFamgateway ?? old.sub_famgateway, input.subOwnRate ?? old.sub_own_rate,
+          nextBanReason(input, old)]);
+      const sub = input.subFamgateway ?? old.sub_famgateway;
+      if (sub !== old.sub_famgateway) await dropHiddenSubGateway(client, { id, sub_famgateway: sub });
+      if (old.sub_own_rate && input.subOwnRate === false) await dropOwnSubRate(client, id);
       const action = input.status ? (input.status === 'banned' ? 'user_ban' : 'user_unban') : input.depositRate ? 'deposit_rate' : input.apiRateLimit !== undefined ? 'api_limit' : 'user_access';
       await audit(client, req, action, 'user', id, { username: old.username, ...input });
     });
@@ -77,7 +82,7 @@ export function usersRouter(pool, allow) {
       const row = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [id]));
       if (Number(row.balance_cents) !== 0 || Number(row.bot_credit_cents) !== 0) throw new ApiError(409, 'A user with a balance cannot be deleted; ban them instead');
       const used = await client.query(`SELECT (SELECT count(*) FROM key_sales WHERE user_id=$1)+(SELECT count(*) FROM deposits WHERE user_id=$1)
-        +(SELECT count(*) FROM balance_transactions WHERE user_id=$1)+(SELECT count(*) FROM users WHERE parent_id=$1)+(SELECT count(*) FROM hosting_payments WHERE user_id=$1)+(SELECT count(*) FROM bot_credit_transactions WHERE user_id=$1) AS total`, [id]);
+        +(SELECT count(*) FROM balance_transactions WHERE user_id=$1)+(SELECT count(*) FROM users WHERE parent_id=$1)+(SELECT count(*) FROM hosting_payments WHERE user_id=$1)+(SELECT count(*) FROM bot_credit_transactions WHERE user_id=$1)+(SELECT count(*) FROM sub_deposits WHERE user_id=$1 OR parent_id=$1) AS total`, [id]);
       if (Number(used.rows[0].total) > 0) throw new ApiError(409, 'This user has sales, payments or sub-sellers; ban them instead to keep the history');
       await client.query('DELETE FROM api_keys WHERE user_id=$1', [id]);
       await client.query('DELETE FROM users WHERE id=$1', [id]);
@@ -154,7 +159,7 @@ export function usersRouter(pool, allow) {
   // Every plan with this seller's special price, if any.
   router.get('/:id/prices', async (req, res) => {
     const id = idSchema.parse(req.params.id);
-    const result = await pool.query(`SELECT pl.id AS plan_id,pr.id AS product_id,pr.name AS product_name,pl.label,pl.price_cents,pl.reseller_price_cents,cp.price_cents AS custom_price_cents
+    const result = await pool.query(`SELECT pl.id AS plan_id,pr.id AS product_id,pr.name AS product_name,pl.label,pl.price_cents,pl.reseller_price_cents,pl.pro_price_cents,cp.price_cents AS custom_price_cents
       FROM product_plans pl JOIN products pr ON pr.id=pl.product_id LEFT JOIN custom_prices cp ON cp.plan_id=pl.id AND cp.user_id=$1
       ORDER BY pr.name,pr.id,pl.position,pl.created_at`, [id]);
     res.json({ data: result.rows });

@@ -7,6 +7,7 @@ import { publicSettings } from '../settings.js';
 import { audit, balanceAfter, idSchema, one, paged, pagination } from '../validation.js';
 import { botShopRouter, logEvent } from './bot-shop.js';
 import { defaultCategoryRoutes } from '../bot/default-categories.js';
+import { dropHiddenGateway } from '../bot/deposits.js';
 import { redeemCreditCode } from '../bot-credit.js';
 
 export const botTokenSchema = z.string().trim().regex(/^\d{5,15}:[A-Za-z0-9_-]{30,64}$/, 'Paste the bot token exactly as @BotFather sent it');
@@ -155,9 +156,9 @@ export function adminHostedBotsRouter(pool) {
   router.get('/', async (req, res) => {
     const p = pagination(req.query);
     const count = await pool.query('SELECT count(*) AS total FROM hosted_bots');
-    const result = await pool.query(`SELECT b.id,b.name,b.bot_username,b.running,b.expires_at,b.created_at,b.direct_api,b.notify_allowed,b.alerts_allowed,u.username
+    const result = await pool.query(`SELECT b.id,b.name,b.bot_username,b.running,b.expires_at,b.created_at,b.direct_api,b.notify_allowed,b.alerts_allowed,b.famgateway,u.username
       FROM hosted_bots b JOIN users u ON u.id=b.user_id ORDER BY b.created_at DESC,b.id LIMIT $1 OFFSET $2`, [p.limit, p.offset]);
-    res.json(paged(req.admin.role === 'admin' ? result.rows : result.rows.map(({ direct_api, notify_allowed, alerts_allowed, ...row }) => row), count, p));
+    res.json(paged(req.admin.role === 'admin' ? result.rows : result.rows.map(({ direct_api, notify_allowed, alerts_allowed, famgateway, ...row }) => row), count, p));
   });
   // The admin's own switch: opens (or closes) the "Real Admin Shop API" box in that bot's Manage My Shop. Only the bot's owner can then paste a token.
   router.post('/:id/direct', async (req, res) => {
@@ -193,6 +194,22 @@ export function adminHostedBotsRouter(pool) {
       one(await client.query('UPDATE hosted_bots SET alerts_allowed=$2 WHERE id=$1 RETURNING id', [id, on]));
       await logEvent(client, id, on ? 'The admin opened admin alerts for this bot' : 'The admin closed admin alerts for this bot');
       await audit(client, req, on ? 'hosted_bot_alerts_on' : 'hosted_bot_alerts_off', 'hosted_bot', id, {});
+    });
+    res.json({ ok: true });
+  });
+  // The admin's own switch for the payment gateway of one bot: on = famgateway.in (PanelPay hidden), off = PanelPay.
+  // The gateway that becomes hidden stops working at once: its saved details are erased and its unpaid payments closed.
+  router.post('/:id/famgateway', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const { on } = z.object({ on: z.boolean() }).strict().parse(req.body);
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can change this');
+    await transaction(pool, async client => {
+      const before = one(await client.query('SELECT id,famgateway FROM hosted_bots WHERE id=$1 FOR UPDATE', [id]));
+      if (before.famgateway === on) return;
+      await client.query('UPDATE hosted_bots SET famgateway=$2 WHERE id=$1', [id, on]);
+      await dropHiddenGateway(client, { id, famgateway: on });
+      await logEvent(client, id, on ? 'The admin switched this bot to FamGateway. Your PanelPay details were removed. Add your FamGateway API key in Payment.' : 'The admin switched this bot back to PanelPay. Your FamGateway key was removed. Add your PanelPay details in Payment.');
+      await audit(client, req, on ? 'hosted_bot_famgateway_on' : 'hosted_bot_famgateway_off', 'hosted_bot', id, {});
     });
     res.json({ ok: true });
   });

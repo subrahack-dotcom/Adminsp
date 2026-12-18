@@ -66,7 +66,7 @@ const taken = error => { if (error?.code === '23505') throw new ApiError(409, 'Y
 export function defaultCategoryRoutes(router, pool) {
   const own = async id => one(await pool.query('SELECT * FROM bot_default_categories WHERE id=$1', [idSchema.parse(id)]));
   router.get('/default-categories', async (req, res) => {
-    const products = await pool.query("SELECT id,name FROM products WHERE active=true AND source IN ('upstream','stock') ORDER BY name,id");
+    const products = await pool.query("SELECT id,name FROM products WHERE active=true AND source IN ('upstream','stock','bantibhaiya') ORDER BY name,id");
     const cats = await defaultCategories(pool);
     res.json({ max: MAX_DEFAULT_CATEGORIES, products: products.rows,
       categories: cats.map(c => ({ id: c.id, name: c.name, emoji: c.emoji_id.replace(/^unicode:/, ''), pids: c.products.map(p => p.id) })) });

@@ -30,11 +30,23 @@ export async function audit(client, req, action, entityType, entityId, details =
     [action, entityType, entityId, JSON.stringify(details), req.ip, req.admin?.username ?? 'admin']);
 }
 export function paged(rows, count, p) { return { data: rows, total: Number(count.rows[0].total), page: p.page, limit: p.limit }; }
-// What a seller pays for a plan: their own price, else the reseller price for reseller tiers, else the normal price.
+// What a seller pays for a plan: their own special price, else the price of their role. A pro reseller pays the pro price,
+// else the reseller price; a reseller pays the reseller price; anything not set falls back to the normal (user) price.
 export function priceFor(user, plan, customCents) {
-  if (customCents !== null && customCents !== undefined) return Number(customCents);
-  if (user.tier !== 'user' && plan.reseller_price_cents !== null && plan.reseller_price_cents !== undefined) return Number(plan.reseller_price_cents);
+  const set = v => v !== null && v !== undefined;
+  if (set(customCents)) return Number(customCents);
+  if (user.tier === 'pro' && set(plan.pro_price_cents)) return Number(plan.pro_price_cents);
+  if (user.tier !== 'user' && set(plan.reseller_price_cents)) return Number(plan.reseller_price_cents);
   return Number(plan.price_cents);
 }
 // Balance credited for a paid amount at the seller's deposit rate (basis points), rounded to the nearest cent.
 export const creditedCents = (amountCents, rateBp) => Math.round(Number(amountCents) * Number(rateBp) / 10000);
+
+// Ban with a reason: the banned user reads it on the sign-in page. src/lib/ban.ts mirrors the limit; change both together.
+export const BAN_REASON_MAX = 200;
+export const banReason = z.string().trim().max(BAN_REASON_MAX);
+/** The reason to store after an update: an unban erases it, a new reason replaces it, anything else keeps it. */
+export function nextBanReason(input, old) {
+  if ((input.status ?? old.status) !== 'banned') return null;
+  return input.banReason === undefined ? old.ban_reason : input.banReason || null;
+}

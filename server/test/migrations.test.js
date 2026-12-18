@@ -20,9 +20,9 @@ function fakeMigrationPool({ failDDL = false, checksum = undefined } = {}) {
 test('migration orchestration records checksums and is repeatable', async () => {
   const { pool,calls,applied } = fakeMigrationPool();
   await migrate(pool); await migrate(pool);
-  assert.equal(applied.size,32); assert.match(applied.get('002_shop.sql'),/^[a-f0-9]{64}$/); assert.match(applied.get('001_initial.sql'),/^[a-f0-9]{64}$/);
+  assert.equal(applied.size,41); assert.match(applied.get('002_shop.sql'),/^[a-f0-9]{64}$/); assert.match(applied.get('001_initial.sql'),/^[a-f0-9]{64}$/);
   assert.equal(calls.filter(s => s.startsWith('CREATE TABLE admin_sessions')).length,1);
-  assert.equal(calls.filter(s => s === 'COMMIT').length,32);
+  assert.equal(calls.filter(s => s === 'COMMIT').length,41);
 });
 test('migration orchestration rejects modified applied SQL', async () => {
   const { pool,calls } = fakeMigrationPool({ checksum:'wrong' });

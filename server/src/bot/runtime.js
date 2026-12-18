@@ -126,7 +126,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
         const seen = await checkDeposit(pool, fetcher, bot, d);
         if (seen.credited && d.plan_id) {
           // The payment was for a plan: buy it from the wallet now and send the key.
-          const done = paidPlanMessage(d, await buyAfterPayment(pool, fetcher, bot, d.tg_user_id, d.plan_id, d.guild_id));
+          const done = paidPlanMessage(d, await buyAfterPayment(pool, fetcher, bot, d.tg_user_id, d.plan_id, d.guild_id), bot.settings);
           await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: done.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: done.keyboard } }).catch(() => {});
         } else if (seen.credited) await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: depositPaidText(d.amount_paise, seen.wallet), parse_mode: 'HTML',
           reply_markup: { inline_keyboard: [[{ text: 'Back', callback_data: 'menu', style: 'danger' }]] } }).catch(() => {});
@@ -146,7 +146,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       try {
         const seen = await reconcilePurchase(pool, fetcher, bot, p);
         if (!seen.changed && !seen.step) continue;
-        const done = seen.changed ? purchaseMessage(seen) : launchStepMessage(seen.purchase, seen.step);
+        const done = seen.changed ? purchaseMessage(seen, bot.settings) : launchStepMessage(seen.purchase, seen.step);
         if (!done) continue;
         await call(bot, 'sendMessage', { chat_id: Number(p.tg_user_id), text: done.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: done.keyboard } }).catch(() => {});
       } catch (error) { console.error(`bot_purchase_check_failed ${p.id} ${error.message}`); }
@@ -276,7 +276,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   const refresh = id => once(id).catch(error => console.error(`bot_sync_failed ${id} ${error.message}`));
   // Tells a customer how their order ended after the bot owner settled it on the website.
   const tellPurchase = async (bot, outcome) => {
-    const done = purchaseMessage(outcome);
+    const done = purchaseMessage(outcome, bot.settings);
     await call(bot, 'sendMessage', { chat_id: Number(outcome.purchase.tg_user_id), text: done.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: done.keyboard } }).catch(() => {});
     if (takeFresh()) kickNotices();
     if (takeFreshAlert()) kickAlerts();

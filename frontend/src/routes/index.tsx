@@ -1,6 +1,6 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { LoginPage } from "@/components/login-page";
-import { getLoginStatus } from "@/lib/admin-auth.functions";
+import { getSignInPage } from "@/lib/admin-auth.functions";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -13,7 +13,12 @@ export const Route = createFileRoute("/")({
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
-  loader: () => getLoginStatus(),
+  // Still signed in (the 7-day session): open the dashboard, never the sign-in form.
+  loader: async () => {
+    const page = await getSignInPage();
+    if (page.signedIn) throw redirect({ to: "/dashboard" });
+    return page;
+  },
   component: Index,
 });
 

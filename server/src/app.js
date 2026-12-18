@@ -21,6 +21,7 @@ import { resellerRouter } from './routes/reseller.js';
 import { portalRouter } from './routes/portal.js';
 import { paymentWebhook } from './payments.js';
 import { adminOrdersRouter } from './routes/orders.js';
+import { adminComplaintsRouter, guestComplaintsRouter } from './complaints.js';
 import { createBotRuntime } from './bot/runtime.js';
 
 export { SERVER_VERSION };
@@ -60,6 +61,9 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env }) 
   const { allow } = auth;
   app.use('/api/auth/login', databaseRateLimit(pool,'login',300,15*60*1000));
   app.use('/api/auth', auth.router);
+  // Complaint chat for someone who is not signed in. Every read and message needs that ticket's own secret; starting one is limited.
+  app.use('/api/public/complaints/start', databaseRateLimit(pool,'complaint_start',30,60*60*1000));
+  app.use('/api/public/complaints', databaseRateLimit(pool,'complaint',600,60000), guestComplaintsRouter(pool));
   app.use('/api/v1', databaseRateLimit(pool,'catalog',600,60000), resellerRouter(pool, { fetcher }));
   // Shop users are locked out completely while maintenance is on.
   app.use('/api/me', auth.authenticate, async (req, res, next) => {
@@ -85,6 +89,8 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env }) 
   app.use('/api/admin/hosting-plans', allow('settings'), hostingPlansRouter(pool));
   app.use('/api/admin/hosted-bots', allow('settings'), adminHostedBotsRouter(pool));
   app.use('/api/admin/bot-credit-codes', allow('balances'), botCreditCodesRouter(pool));
+  // Complaints are written to the main admin only; managers cannot read them.
+  app.use('/api/admin/complaints', allow(), adminComplaintsRouter(pool));
   app.use('/api/admin/managers', allow(), managersRouter(pool));
   app.use('/api/admin/sources', allow(), sourcesRouter(pool, process.env, fetcher));
   app.get('/api/admin/dashboard', allow('dashboard'), async (req, res) => {

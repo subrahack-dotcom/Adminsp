@@ -62,7 +62,7 @@ describe("Manage My Shop → Products → My own products", () => {
     expect(screen.getByText("2 plans · 2 keys in stock")).toBeTruthy();
     expect(screen.getByText(/sold 3/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /ADD PRODUCT/ }));
-    expect(mocks.toast).toHaveBeenCalledWith("Write a product name, like Netflix", "bad");
+    expect(mocks.toast).toHaveBeenCalledWith("Write a product name, like Drop Client", "bad");
     fireEvent.change(screen.getByLabelText("Own product name"), { target: { value: " Prime Video " } });
     fireEvent.change(screen.getByLabelText("First plan name"), { target: { value: "1 Month" } });
     fireEvent.click(screen.getByRole("button", { name: /ADD PRODUCT/ }));

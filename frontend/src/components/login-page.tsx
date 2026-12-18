@@ -1,9 +1,15 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useState, type FormEvent } from "react";
+import { lazy, Suspense, useState, type FormEvent } from "react";
 import capturedCSS from "../styles/site.css?raw";
 import { unlockAdmin } from "@/lib/admin-auth.functions";
 import { loginGreeting } from "@/lib/login-greeting";
+
+// The bronze main button: Sign In, Verify and Back to sign in.
+const BTN = "btn items-center [background:linear-gradient(90deg,rgb(106,52,16)_0%,rgb(168,91,35)_24%,rgb(220,141,62)_52%,rgb(168,91,35)_78%,rgb(106,52,16)_100%)] border border-solid border-site-import-primary rounded-[18px] flex gap-[8px] h-[58px] justify-center tracking-[0.6px] mt-[22px] uppercase w-full [text-shadow:rgba(0,0,0,0.45)_0px_1px_2px] [&:disabled]:opacity-70";
+
+// Loaded only when someone opens it, so the sign-in page stays light.
+const GuestComplaint = lazy(() => import("./guest-complaint"));
 
 // mode "maintenance" is the admin-only sign-in at /maintenance; "closed" shows the maintenance notice instead of the form.
 export type LoginMode = "normal" | "maintenance" | "closed";
@@ -15,6 +21,9 @@ export function LoginPage({ mode, message }: { mode: LoginMode; message: string 
   // Set once the server asks for an authenticator code; holds what the first step entered.
   const [twoFactor, setTwoFactor] = useState<{ username: string; password: string } | null>(null);
   const [code, setCode] = useState("");
+  const [complain, setComplain] = useState(false);
+  // Set when the server says this account is banned (only after the right password); holds the reason the admin wrote.
+  const [banned, setBanned] = useState<{ reason: string } | null>(null);
   const navigate = useNavigate();
   const unlock = useServerFn(unlockAdmin);
 
@@ -36,6 +45,8 @@ export function LoginPage({ mode, message }: { mode: LoginMode; message: string 
       const result = await unlock({ data: { username, password, ...(mode === "maintenance" ? { maintenance: true } : {}) } });
       if (result.ok) {
         await navigate({ to: "/dashboard" });
+      } else if (result.banned) {
+        setBanned({ reason: result.reason ?? "" });
       } else if (result.maintenance) {
         window.location.reload();
       } else if (result.twoFactor) {
@@ -64,6 +75,10 @@ export function LoginPage({ mode, message }: { mode: LoginMode; message: string 
       const result = await unlock({ data: { ...twoFactor, code: code.trim(), ...(mode === "maintenance" ? { maintenance: true } : {}) } });
       if (result.ok) {
         await navigate({ to: "/dashboard" });
+      } else if (result.banned) {
+        setTwoFactor(null);
+        setCode("");
+        setBanned({ reason: result.reason ?? "" });
       } else if (result.twoFactor) {
         setError(result.error ?? "Incorrect code. Try again.");
       } else {
@@ -129,14 +144,31 @@ export function LoginPage({ mode, message }: { mode: LoginMode; message: string 
             </div>
           ) : null}
           {mode === "maintenance" ? <p className="text-[#f0c27d] text-[13px] text-center tracking-[0.6px] uppercase -mt-[10px] mb-[4px]">🛠️ Maintenance · admin sign-in</p> : null}
-          <form id="l-step1" className={twoFactor || mode === "closed" ? "hidden!" : undefined} onSubmit={handleSignIn}>
+          {banned ? (
+            <div className="text-center" role="alert" data-testid="ban-notice">
+              <svg className="mx-auto h-[84px] w-[84px] [filter:drop-shadow(rgba(239,68,68,0.55)_0px_0px_14px)]" viewBox="0 0 48 48" fill="none" stroke="#ef4444" strokeWidth="5" strokeLinecap="round" aria-hidden="true">
+                <circle cx="24" cy="24" r="19" />
+                <path d="M10.6 10.6l26.8 26.8" />
+              </svg>
+              <h2 className="text-[#f8d596] text-[24px] font-bold tracking-[0.4px] mt-[14px]">Account banned</h2>
+              <p className="text-[#e2bc88] text-[15px] leading-[1.5] mt-[8px]">This account has been banned, so you can&rsquo;t sign in or use it.</p>
+              {banned.reason ? (
+                <div className="mt-[16px] rounded-[16px] border border-solid border-[#a8463a] bg-[rgba(70,14,9,0.5)] px-[16px] py-[12px] text-left">
+                  <div className="text-[#ff9a8a] text-[12px] font-bold tracking-[2px] uppercase">Reason</div>
+                  <div className="text-[#fcf3eb] text-[15px] mt-[4px] whitespace-pre-wrap [overflow-wrap:anywhere]" data-testid="ban-reason">{banned.reason}</div>
+                </div>
+              ) : null}
+              <button className={BTN} type="button" onClick={() => { setBanned(null); setError(""); }}>Back to sign in</button>
+            </div>
+          ) : null}
+          <form id="l-step1" className={twoFactor || mode === "closed" || banned ? "hidden!" : undefined} onSubmit={handleSignIn}>
             <label htmlFor="l-user" className="f text-[#e2bc88] block text-[16px] tracking-[0.4px] mt-[14px] mr-0 mb-[8px] ml-0 uppercase">Username</label>
             <div className="inp items-center flex gap-[12px] h-[56px] py-0 px-[16px]"><svg className="flex-none h-[20px] opacity-100 w-[20px]" viewBox="0 0 24 24" fill="#c98a4b"><circle cx="12" cy="8" r="4.2" /><path d="M3.5 21c0-4.6 3.8-7 8.5-7s8.5 2.4 8.5 7z" /></svg><input className="bg-none [background-position:0%_0%] [background-size:auto_auto] [background-repeat:repeat] [background-origin:padding-box] [background-clip:border-box] [background-attachment:scroll] bg-transparent flex-1 h-full min-w-0 outline-0 [border:0px] placeholder:uppercase" id="l-user" name="username" placeholder="Enter your username" autoComplete="username" autoCapitalize="off" spellCheck="false" /><svg className="flex-none h-[20px] opacity-100 w-[20px]" viewBox="0 0 28 24" fill="#c98a4b"><path d="M8 5a6 6 0 100 12A6 6 0 008 5zm0 3.4a2.6 2.6 0 110 5.2 2.6 2.6 0 010-5.2z" fillRule="evenodd" /><path d="M13 10h13v3.2h-2.2V17h-2.8v-3.8H18V17h-2.8v-3.8H13z" /></svg></div>
             <label htmlFor="l-pass" className="f text-[#e2bc88] block text-[16px] tracking-[0.4px] mt-[14px] mr-0 mb-[8px] ml-0 uppercase">Password</label>
             <div className="inp items-center flex gap-[12px] h-[56px] py-0 px-[16px]"><svg className="flex-none h-[20px] opacity-100 w-[20px]" viewBox="0 0 24 24" fill="#c98a4b"><path d="M7 10V8a5 5 0 0110 0v2h1a1 1 0 011 1v9a1 1 0 01-1 1H6a1 1 0 01-1-1v-9a1 1 0 011-1zm2.2 0h5.6V8a2.8 2.8 0 00-5.6 0z" fillRule="evenodd" /></svg><input className="bg-none [background-position:0%_0%] [background-size:auto_auto] [background-repeat:repeat] [background-origin:padding-box] [background-clip:border-box] [background-attachment:scroll] bg-transparent flex-1 h-full min-w-0 outline-0 [border:0px] placeholder:uppercase" id="l-pass" name="password" type={showPassword ? "text" : "password"} placeholder="Enter your password" autoComplete="current-password" /><button className="eye bg-none [background-position:0%_0%] [background-size:auto_auto] [background-repeat:repeat] [background-origin:padding-box] [background-clip:border-box] [background-attachment:scroll] bg-transparent cursor-pointer flex p-[2px] [border:0px]" type="button" id="l-eye" aria-label="show password" aria-pressed={showPassword} onClick={() => setShowPassword((visible) => !visible)}><svg className="flex-none h-[20px] opacity-100 w-[20px]" viewBox="0 0 28 22" fill="#c98a4b" width="26" height="20"><path d="M14 2C7.6 2 2.6 6.4 1 11c1.6 4.6 6.6 9 13 9s11.4-4.4 13-9C25.4 6.4 20.4 2 14 2zm0 14.2a5.2 5.2 0 110-10.4 5.2 5.2 0 010 10.4z" fillRule="evenodd" /><circle cx="14" cy="11" r="2.6" /></svg></button></div>
-            <button className={"btn items-center [background:linear-gradient(90deg,rgb(106,52,16)_0%,rgb(168,91,35)_24%,rgb(220,141,62)_52%,rgb(168,91,35)_78%,rgb(106,52,16)_100%)] border border-solid border-site-import-primary rounded-[18px] flex gap-[8px] h-[58px] justify-center tracking-[0.6px] mt-[22px] uppercase w-full [text-shadow:rgba(0,0,0,0.45)_0px_1px_2px] [&:disabled]:opacity-70"} id="l-btn" type="submit" disabled={pending}>{pending ? "AUTHENTICATING..." : "Sign In →"}</button>
+            <button className={BTN} id="l-btn" type="submit" disabled={pending}>{pending ? "AUTHENTICATING..." : "Sign In →"}</button>
           </form>
-          <div className={twoFactor ? undefined : "hidden!"} id="l-step2">
+          <div className={twoFactor && !banned ? undefined : "hidden!"} id="l-step2">
             <label htmlFor="l-code" className="f text-[#e2bc88] block text-[16px] tracking-[0.4px] mt-[14px] mr-0 mb-[8px] ml-0 uppercase">Authenticator code</label>
             <div className="inp items-center flex gap-[12px] h-[56px] py-0 px-[16px]">
               <svg className="flex-none h-[20px] opacity-100 w-[20px]" viewBox="0 0 24 24" fill="#c98a4b">
@@ -144,13 +176,19 @@ export function LoginPage({ mode, message }: { mode: LoginMode; message: string 
               </svg>
               <input className="bg-none [background-position:0%_0%] [background-size:auto_auto] [background-repeat:repeat] [background-origin:padding-box] [background-clip:border-box] [background-attachment:scroll] bg-transparent flex-1 h-full min-w-0 outline-0 [border:0px] placeholder:uppercase" id="l-code" value={code} onChange={(event) => setCode(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void handleVerify(); }} inputMode="numeric" maxLength={8} placeholder="6-digit code" autoComplete="one-time-code" />
             </div>
-            <button className={"btn items-center [background:linear-gradient(90deg,rgb(106,52,16)_0%,rgb(168,91,35)_24%,rgb(220,141,62)_52%,rgb(168,91,35)_78%,rgb(106,52,16)_100%)] border border-solid border-site-import-primary rounded-[18px] flex gap-[8px] h-[58px] justify-center tracking-[0.6px] mt-[22px] uppercase w-full [text-shadow:rgba(0,0,0,0.45)_0px_1px_2px] [&:disabled]:opacity-70"} id="l-btn2" type="button" disabled={pending} onClick={() => void handleVerify()}>{pending ? "VERIFYING..." : "Verify →"}</button>
+            <button className={BTN} id="l-btn2" type="button" disabled={pending} onClick={() => void handleVerify()}>{pending ? "VERIFYING..." : "Verify →"}</button>
           </div>
           <div className="hidden!" id="l-gate" />
           <div className="text-[#ff9a8a] text-[13px] mt-[12px] min-h-[16px] text-center" id="l-err" role="alert">{error}</div>
+          {mode === "maintenance" ? null : (
+            <button type="button" className="mt-[10px] w-full cursor-pointer border-0 bg-transparent p-[6px] text-center text-[14px] text-[#f0c27d] underline underline-offset-4" onClick={() => setComplain(true)}>
+              Any problem? Admin se complain karein
+            </button>
+          )}
           <div className="lfoot items-center text-[#b09068] flex text-[14px] gap-[12px] tracking-[1.2px] mt-[20px] pt-0 text-center uppercase [border:0px]">Dashboard 2026</div>
         </div>
       </div>
+      {complain ? <Suspense fallback={null}><GuestComplaint onClose={() => setComplain(false)} /></Suspense> : null}
       <div className="hidden! min-h-screen" id="app">
         <ImportedHeader />
         <main className="my-0 mx-auto max-w-[720px] pt-[14px] pr-[12px] pb-[40px] pl-[12px]" id="view" />

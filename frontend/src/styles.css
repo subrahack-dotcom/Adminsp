@@ -423,6 +423,13 @@
 .source-margin-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .source-margin-row > div { min-width: 0; overflow-wrap: anywhere; }
 .source-margin-row .ib { white-space: normal; }
+.tier-row { margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 14px; }
+.tier-row .source-margin-fields { margin-top: 2px; }
+.bulk-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 12px; }
+.bulk-bar .ib { flex: none; }
+.bulk-bar .ib:disabled { opacity: 0.45; }
+.bulk-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; margin-right: auto; cursor: pointer; }
+.bulk-pick input, .bulk-box { width: 18px; height: 18px; flex: none; accent-color: currentColor; vertical-align: middle; cursor: pointer; }
 .source-individual { margin-top: 14px; }
 .source-individual summary { cursor: pointer; font-weight: 700; margin-bottom: 8px; }
 .parent-shop-card .acts .btn { white-space: normal; max-width: 100%; }

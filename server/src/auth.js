@@ -95,6 +95,11 @@ export function createAuth(pool, config) {
     const blocked = tries.find(t => t.limited);
     if (blocked) { res.set('Retry-After', String(blocked.retryAfter)); throw new ApiError(429, 'Too many requests; try again later'); }
     const actor = await loadLoginActor(pool, username);
+    if (!actor) {
+      // A banned user is told so, with the reason, but only after entering the right password: a stranger typing a username learns nothing.
+      const banned = (await pool.query("SELECT password_hash,ban_reason FROM users WHERE lower(username)=$1 AND status='banned'", [who])).rows[0];
+      if (banned?.password_hash && verifyPassword(password, banned.password_hash)) return res.status(403).json({ error: 'This account has been banned', banned: true, reason: banned.ban_reason ?? '' });
+    }
     if (!actor || !passwordMatches(actor, password)) throw new ApiError(401, 'Incorrect username or password');
     if (maintenanceOn && actor.role !== 'admin') throw new ApiError(403, 'Only the admin can sign in during maintenance');
     if (actor.totp?.enabled) {

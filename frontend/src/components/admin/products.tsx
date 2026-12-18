@@ -1,20 +1,24 @@
 import { useState } from "react";
-import { saveMarginAndApply } from "@/lib/source-margins";
+import { bulkDeleteBody, marginDraft, marginText, readMarginDraft, saveMarginAndApply, type Margin, type MarginDraft } from "@/lib/source-margins";
 import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, type Paged } from "./core";
 import { Confirm, PricesModal } from "./users";
 import { parentBalanceText, type ParentBalanceReply } from "@/lib/parent-balance";
 import { ParentLoadBox } from "./parent-load";
+import { IndividualMargins, MarginEditor, TierFields, tierPrices } from "./margins";
+import { BantiShopCard } from "./banti-shop";
 
-type Plan = { id: string; label: string; price_cents: string; reseller_price_cents: string | null; source_plan_id: string; stock: string };
+type Plan = { id: string; label: string; price_cents: string; reseller_price_cents: string | null; pro_price_cents?: string | null; source_plan_id: string; stock: string };
 export type Product = { id: string; name: string; badge: string; source: string; source_ref: string; active: boolean; reset_enabled: boolean; plans: Plan[] };
 export const SOURCES: { id: string; name: string }[] = [
-  { id: "stock", name: "Own stock" }, { id: "upstream", name: "Parent shop" }, { id: "haxxcker", name: "Haxxcker" }, { id: "license", name: "License Dash" }, { id: "apex", name: "Apex" },
+  { id: "stock", name: "Own stock" }, { id: "upstream", name: "Parent shop" }, { id: "bantibhaiya", name: "Bantibhaiya Shop" }, { id: "haxxcker", name: "Haxxcker" }, { id: "license", name: "License Dash" }, { id: "apex", name: "Apex" },
   { id: "seller", name: "Seller Dash" }, { id: "elitehaxx", name: "EliteHaxX" }, { id: "dolphin", name: "Dolphin Bot" },
 ];
+/** Sources this shop can really sell from; the others are only listed. */
+const WORKING = ["stock", "upstream", "bantibhaiya"];
 const sourceName = (id: string) => SOURCES.find((s) => s.id === id)?.name ?? id;
 const dollars = (cents: string | null) => (cents === null ? "" : (Number(cents) / 100).toFixed(2));
 
-type DraftPlan = { id?: string; label: string; price: string; resellerPrice: string; sourcePlanId: string };
+type DraftPlan = { id?: string; label: string; price: string; resellerPrice: string; proPrice: string; sourcePlanId: string };
 function ProductEditor({ product }: { product?: Product }) {
   const { call, toast, closeModal } = useAdmin();
   const { run, busy } = useAction();
@@ -22,19 +26,21 @@ function ProductEditor({ product }: { product?: Product }) {
   const [badge, setBadge] = useState(product?.badge ?? "");
   const [source, setSource] = useState(product?.source ?? "stock");
   const [sourceRef, setSourceRef] = useState(product?.source_ref ?? "");
-  const [plans, setPlans] = useState<DraftPlan[]>(product?.plans.map((p) => ({ id: p.id, label: p.label, price: dollars(p.price_cents), resellerPrice: dollars(p.reseller_price_cents), sourcePlanId: p.source_plan_id }))
-    ?? [{ label: "", price: "", resellerPrice: "", sourcePlanId: "" }]);
+  const [plans, setPlans] = useState<DraftPlan[]>(product?.plans.map((p) => ({ id: p.id, label: p.label, price: dollars(p.price_cents), resellerPrice: dollars(p.reseller_price_cents), proPrice: dollars(p.pro_price_cents ?? null), sourcePlanId: p.source_plan_id }))
+    ?? [{ label: "", price: "", resellerPrice: "", proPrice: "", sourcePlanId: "" }]);
   const setPlan = (index: number, patch: Partial<DraftPlan>) => setPlans((list) => list.map((p, i) => (i === index ? { ...p, ...patch } : p)));
   async function save() {
     if (!name.trim()) return toast("Enter a product name", "bad");
-    const body: { id?: string; label: string; price: string; resellerPrice: string | null; sourcePlanId: string }[] = [];
+    const body: { id?: string; label: string; price: string; resellerPrice: string | null; proPrice: string | null; sourcePlanId: string }[] = [];
     for (const plan of plans) {
       const price = amountInput(plan.price);
       const reseller = plan.resellerPrice.trim() === "" ? null : amountInput(plan.resellerPrice);
       if (!plan.label.trim()) return toast("Every plan needs a name, like 1 Day", "bad");
       if (price === null) return toast(`Enter a price for ${plan.label.trim()}`, "bad");
       if (plan.resellerPrice.trim() !== "" && reseller === null) return toast(`Reseller price for ${plan.label.trim()} must be a number`, "bad");
-      body.push({ ...(plan.id ? { id: plan.id } : {}), label: plan.label.trim(), price, resellerPrice: reseller, sourcePlanId: plan.sourcePlanId.trim() });
+      const pro = plan.proPrice.trim() === "" ? null : amountInput(plan.proPrice);
+      if (plan.proPrice.trim() !== "" && pro === null) return toast(`Pro Reseller price for ${plan.label.trim()} must be a number`, "bad");
+      body.push({ ...(plan.id ? { id: plan.id } : {}), label: plan.label.trim(), price, resellerPrice: reseller, proPrice: pro, sourcePlanId: plan.sourcePlanId.trim() });
     }
     const payload = { name: name.trim(), badge: badge.trim(), source, sourceRef: sourceRef.trim(), plans: body };
     const done = await run(() => (product ? call("PATCH", `/products/${product.id}`, { body: payload }) : call("POST", "/products", { body: payload })), product ? "Product saved" : "Product created");
@@ -52,7 +58,7 @@ function ProductEditor({ product }: { product?: Product }) {
       </select>
       {source !== "stock" ? (
         <>
-          <div className="note" style={{ color: "#fca5a5", marginTop: 6 }}>{sourceName(source)} is not connected on your server yet, so this product cannot be bought until it is. Own stock works now.</div>
+          {WORKING.includes(source) ? null : <div className="note" style={{ color: "#fca5a5", marginTop: 6 }}>{sourceName(source)} is not connected on your server yet, so this product cannot be bought until it is. Own stock works now.</div>}
           <span className="lbl">Product ID at the source</span>
           <input className="tx" maxLength={100} value={sourceRef} onChange={(e) => setSourceRef(e.target.value)} />
         </>
@@ -67,12 +73,14 @@ function ProductEditor({ product }: { product?: Product }) {
           <div className="row" style={{ marginTop: 6 }}>
             <input className="tx" inputMode="decimal" aria-label="Price" placeholder="Price $" value={plan.price} onChange={(e) => setPlan(index, { price: e.target.value })} />
             <input className="tx" inputMode="decimal" aria-label="Reseller price" placeholder="👑 Reseller $" value={plan.resellerPrice} onChange={(e) => setPlan(index, { resellerPrice: e.target.value })} />
+            <input className="tx" inputMode="decimal" aria-label="Pro Reseller price" placeholder="⭐ Pro $" value={plan.proPrice} onChange={(e) => setPlan(index, { proPrice: e.target.value })} />
           </div>
           {source !== "stock" ? <input className="tx" style={{ marginTop: 6 }} aria-label="Plan ID at the source" placeholder="Plan ID at the source" maxLength={100} value={plan.sourcePlanId} onChange={(e) => setPlan(index, { sourcePlanId: e.target.value })} /> : null}
         </div>
       ))}
+      <div className="note">Price is what a user pays. Leave 👑 or ⭐ empty and that role pays the price before it.</div>
       {product ? <div className="note">Removing a plan also removes its unsold stock keys.</div> : null}
-      <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setPlans((list) => [...list, { label: "", price: "", resellerPrice: "", sourcePlanId: "" }])}>+ Add plan</button>
+      <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setPlans((list) => [...list, { label: "", price: "", resellerPrice: "", proPrice: "", sourcePlanId: "" }])}>+ Add plan</button>
       <button className="btn" style={{ marginTop: 12 }} disabled={busy} onClick={() => void save()}><Ei n="save" /> SAVE PRODUCT</button>
     </Modal>
   );
@@ -129,27 +137,43 @@ function ProductPricesModal({ product }: { product: Product }) {
 }
 
 export function ProductsPage() {
-  const { call, openModal, connected } = useAdmin();
+  const { call, openModal, connected, toast } = useAdmin();
   const { run } = useAction();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const products = useAdminQuery<Paged<Product>>("/products", { q: search.trim(), page: String(page), limit: "20" });
   const rows = products.data?.data ?? [];
+  const total = products.data?.total ?? 0;
+  // Ticked products; "all" means every product the search shows, on every page.
+  const [picked, setPicked] = useState<string[] | "all">([]);
+  const isPicked = (id: string) => picked === "all" || picked.includes(id);
+  const count = picked === "all" ? total : picked.length;
+  const tick = (id: string, on: boolean) => setPicked((old) => { const list = old === "all" ? rows.map((r) => r.id) : old; return on ? [...new Set([...list, id])] : list.filter((x) => x !== id); });
+  const deletePicked = () => openModal(<Confirm title="Delete products" yes={`Delete ${count}`} danger
+    text={<>Delete <b>{count} product{count === 1 ? "" : "s"}</b> with their plans and unsold stock keys? This cannot be undone. Past sales stay in Key Sales.</>}
+    onYes={async () => { const out = await run(() => call<{ deleted: number }>("POST", "/products/bulk-delete", { body: bulkDeleteBody(picked, search) })); if (out) { toast(`${out.deleted} product${out.deleted === 1 ? "" : "s"} deleted`, "ok"); setPicked([]); setPage(1); } }} />);
   return (
     <>
       <PageHead page="a-prod" />
       <button className="btn" style={{ marginTop: 0 }} disabled={!connected} onClick={() => openModal(<ProductEditor />)}><Ei n="plus" p /> NEW PRODUCT</button>
       <div style={{ height: 14 }} />
-      <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search products…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} /></div>
+      <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search products…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); setPicked([]); }} /></div>
+      {rows.length ? (
+        <div className="bulk-bar">
+          <label className="bulk-pick"><input type="checkbox" checked={picked === "all"} onChange={(e) => setPicked(e.target.checked ? "all" : [])} /> Select all {total}{search.trim() ? " found" : ""}</label>
+          {count ? <button className="ib" onClick={() => setPicked([])}>Clear</button> : null}
+          <button className="ib r" disabled={!count} onClick={deletePicked}><Ei n="trash" /> Delete selected{count ? ` (${count})` : ""}</button>
+        </div>
+      ) : null}
       <ListState query={products} empty={!rows.length} icon="box" emptyTitle={search.trim() ? "No products found" : "No products yet"} emptyText={search.trim() ? "Try another name." : "Tap NEW PRODUCT to add your first one."} />
       {rows.map((product) => (
         <div className="sub" key={product.id} data-testid={`product-${product.name}`}>
-          <div className="h">{product.name} {product.badge ? <span className="tag g">{product.badge}</span> : null} {product.active ? null : <span className="tag r">DISABLED</span>}</div>
+          <div className="h"><input type="checkbox" className="bulk-box" aria-label={`Select ${product.name}`} checked={isPicked(product.id)} onChange={(e) => tick(product.id, e.target.checked)} /> {product.name} {product.badge ? <span className="tag g">{product.badge}</span> : null} {product.active ? null : <span className="tag r">DISABLED</span>}</div>
           <div style={{ margin: "6px 0" }}><span className="tag p"><Ei n={product.source === "stock" ? "box" : "key"} /> {sourceName(product.source)}</span>{" "}
-            {product.source !== "stock" ? <span className="tag r">NOT CONNECTED</span> : null}</div>
+            {WORKING.includes(product.source) ? null : <span className="tag r">NOT CONNECTED</span>}</div>
           <div className="plans">
             {product.plans.map((plan) => (
-              <span key={plan.id}>{plan.label} · {money(plan.price_cents)}{plan.reseller_price_cents !== null ? ` · 👑${money(plan.reseller_price_cents)}` : ""}
+              <span key={plan.id}>{plan.label} · {tierPrices(plan)}
                 {product.source === "stock" ? <> · <button style={{ background: "none", border: 0, color: "inherit", padding: 0, cursor: "pointer", font: "inherit" }} aria-label={`Stock for ${plan.label}`} onClick={() => openModal(<StockModal product={product} plan={plan} />)}><Ei n="box" />{plan.stock}</button></> : null}</span>
             ))}
           </div>
@@ -209,82 +233,42 @@ export function CustomPricesPage() {
   );
 }
 
-type Margin = { pct: number; fixed: number };
 type Duration = { key: string; label: string; count: number };
-type Upstream = { url: string; connected: boolean; markupPct: number; markupFixed: number; plans: number; durations?: Duration[]; durationMargins?: Record<string, Margin> };
-
-function MarginEditor({ title, margin, onSave }: { title: string; margin: Margin; onSave: (margin: Margin | null) => Promise<void> }) {
-  const { toast, closeModal } = useAdmin();
-  const [pct, setPct] = useState(String(margin.pct));
-  const [fixed, setFixed] = useState(String(margin.fixed));
-  const [busy, setBusy] = useState(false);
-  async function save(value: Margin | null) {
-    if (value && (!pct.trim() || !fixed.trim() || !Number.isFinite(value.pct) || !Number.isFinite(value.fixed) || value.pct < 0 || value.pct > 1000 || value.fixed < 0 || value.fixed > 1000000)) return toast("Enter a valid margin: 0–1000% and $0–1000000", "bad");
-    setBusy(true);
-    try { await onSave(value); closeModal(); } catch (error) { toast(error instanceof Error ? error.message : "Margin could not be saved", "bad"); }
-    setBusy(false);
-  }
-  return <Modal title={title}>
-    <div className="note">Selling price = parent USD cost × (1 + margin % / 100) + fixed margin ($). An individual margin replaces the duration margin, not adds to it.</div>
-    <label className="lbl" htmlFor="override-percent">Margin %</label><input id="override-percent" className="tx" inputMode="decimal" value={pct} onChange={e => setPct(e.target.value)} />
-    <label className="lbl" htmlFor="override-fixed">Fixed margin ($)</label><input id="override-fixed" className="tx" inputMode="decimal" value={fixed} onChange={e => setFixed(e.target.value)} />
-    <button className="btn" disabled={busy} onClick={() => void save({ pct: Number(pct), fixed: Number(fixed) })}>SAVE MARGIN</button>
-    <button className="btn ghost" disabled={busy} onClick={() => void save(null)}>USE DEFAULT MARGIN</button>
-  </Modal>;
-}
-
-function IndividualMargins() {
-  const { call, openModal, toast } = useAdmin();
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const plans = useAdminQuery<Paged<{ id: string; label: string; product_name: string; price_cents: string; cost_cents: string | null; margin: Margin | null; effectiveMargin: Margin }>>("/sources/upstream/plans", { q: search.trim(), page: String(page), limit: "20" });
-  return <details className="source-individual"><summary>Individual product / plan margins</summary>
-    <div className="note">Individual margin wins over duration and default, including after sync. Saving a margin updates prices right away; prices edited directly in Products are replaced.</div>
-    <div className="inp" style={{ marginTop: 10 }}><input aria-label="Search individual margins" placeholder="Search product or duration…" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /></div>
-    {plans.error ? <div className="srcout bad">Update your Railway server to manage individual margins.</div> : null}
-    {plans.isLoading ? <div className="note">Loading plans…</div> : null}
-    {plans.data?.data.map(plan => <div className="source-margin-row" key={plan.id}>
-      <div><b>{plan.product_name} · {plan.label}</b><div className="note">{plan.margin ? "Individual" : "Inherited"} · {plan.effectiveMargin.pct}% + ${plan.effectiveMargin.fixed.toFixed(2)}<br />Cost {plan.cost_cents === null ? "not synced" : money(plan.cost_cents)} · Current price {money(plan.price_cents)}</div></div>
-      <button className="ib" onClick={() => openModal(<MarginEditor title={`${plan.product_name} · ${plan.label}`} margin={plan.margin ?? plan.effectiveMargin} onSave={async margin => {
-        let updated = 0;
-        try { updated = await saveMarginAndApply(call, `/sources/upstream/plans/${plan.id}/margin`, { margin }); } finally { await plans.refetch(); }
-        toast(`Margin saved. Updated ${updated} plan prices.`, "ok");
-      }} />)}>Edit margin</button>
-    </div>)}
-    {plans.data && !plans.data.data.length ? <div className="note">No synced plans match.</div> : null}
-    <Pager page={page} total={plans.data?.total ?? 0} limit={20} onPage={setPage} />
-  </details>;
-}
+type Upstream = { url: string; connected: boolean; markupPct: number; markupFixed: number; markupTiers?: Pick<Margin, "reseller" | "pro">; individualMargins?: number; plans: number; durations?: Duration[]; durationMargins?: Record<string, Margin> };
 
 function ParentShopCard() {
   const { call, toast, openModal } = useAdmin();
   const info = useAdminQuery<Upstream>("/sources/upstream");
   const [url, setUrl] = useState<string | null>(null);
   const [token, setToken] = useState("");
-  const [pct, setPct] = useState<string | null>(null);
-  const [fixed, setFixed] = useState<string | null>(null);
+  const [draft, setDraft] = useState<MarginDraft | null>(null);
   const [durationMargins, setDurationMargins] = useState<Record<string, Margin> | null>(null);
   const [balance, setBalance] = useState("");
   const [busy, setBusy] = useState("");
   const d = info.data ?? (info.error ? { url: "", connected: false, markupPct: 0, markupFixed: 0, plans: 0 } as Upstream : undefined);
-  const dirty = durationMargins !== null || pct !== null || fixed !== null || url !== null || !!token;
+  const dirty = durationMargins !== null || draft !== null || url !== null || !!token;
+  const hasTiers = d?.markupTiers !== undefined;
+  const defaultMargin: Margin = { pct: d?.markupPct ?? 0, fixed: d?.markupFixed ?? 0, ...(d?.markupTiers ?? {}) };
+  const saved = marginDraft(defaultMargin);
   async function act(name: string, work: () => Promise<void>) {
     setBusy(name);
     try { await work(); } catch (error) { toast(error instanceof Error ? error.message : "Failed", "bad"); }
     setBusy("");
   }
   const save = () => act("save", async () => {
-    const percent = Number(pct ?? d?.markupPct ?? 0), amount = Number(fixed ?? d?.markupFixed ?? 0);
-    if ((pct !== null && !pct.trim()) || (fixed !== null && !fixed.trim()) || !Number.isFinite(percent) || !Number.isFinite(amount) || percent < 0 || percent > 1000 || amount < 0 || amount > 1000000) throw new Error("Enter a valid margin: 0–1000% and $0–1000000");
+    // An older server knows only the user's margin; it is sent the two user values alone.
+    const margin = readMarginDraft(draft ?? saved);
+    if (!margin) throw new Error("Fill every margin box: 0–1000% and $0–1000000");
+    const percent = margin.pct, amount = margin.fixed;
     let updated = 0;
     try {
-      updated = await saveMarginAndApply(call, "/sources/upstream", { url: (url ?? d?.url ?? "").trim(), ...(token.trim() ? { token: token.trim() } : {}), markupPct: percent, markupFixed: amount, ...(durationMargins ? { durationMargins } : {}) });
+      updated = await saveMarginAndApply(call, "/sources/upstream", { url: (url ?? d?.url ?? "").trim(), ...(token.trim() ? { token: token.trim() } : {}), markupPct: percent, markupFixed: amount, ...(hasTiers ? { markupTiers: { reseller: margin.reseller, pro: margin.pro } } : {}), ...(durationMargins ? { durationMargins } : {}) });
     } catch (error) {
       // The settings were saved even when only the price update failed, so show the saved values.
-      if (error instanceof Error && error.message.startsWith("Margin saved")) { setToken(""); setDurationMargins(null); setPct(null); setFixed(null); setUrl(null); await info.refetch(); }
+      if (error instanceof Error && error.message.startsWith("Margin saved")) { setToken(""); setDurationMargins(null); setDraft(null); setUrl(null); await info.refetch(); }
       throw error;
     }
-    setToken(""); setDurationMargins(null); setPct(null); setFixed(null); setUrl(null);
+    setToken(""); setDurationMargins(null); setDraft(null); setUrl(null);
     toast(`Parent shop saved. Updated ${updated} plan prices.`, "ok"); await info.refetch();
   });
   const checkBalance = () => act("bal", async () => {
@@ -298,22 +282,21 @@ function ParentShopCard() {
     <div className="note">Products and USD costs come from the parent <b>/catalog</b>. API products generate from the parent <b>/generate</b>. Your margin is added to its USD cost.</div>
     <div className="inp" style={{ marginTop: 10 }}><input aria-label="Parent shop API URL" placeholder="https://…/api/v1" value={url ?? d.url} onChange={e => setUrl(e.target.value)} /></div>
     <div className="inp" style={{ marginTop: 8 }}><input aria-label="Parent shop token" type="password" placeholder={d.connected ? "Token saved — type to replace" : "API token (Bearer)"} value={token} onChange={e => setToken(e.target.value)} /></div>
-    <div className="source-margin-fields">
-      <label><span className="lbl">Default margin %</span><div className="inp"><input aria-label="Margin percent" inputMode="decimal" value={pct ?? String(d.markupPct)} onChange={e => setPct(e.target.value)} /></div></label>
-      <label><span className="lbl">Default fixed margin ($)</span><div className="inp"><input aria-label="Fixed margin" inputMode="decimal" value={fixed ?? String(d.markupFixed)} onChange={e => setFixed(e.target.value)} /></div></label>
-    </div>
-    <div className="note" style={{ marginTop: 6 }}>Priority: individual plan → duration → default. Save puts the margins on all Parent shop prices right away, replacing prices edited directly in Products. Own stock, custom user prices and past orders stay unchanged.</div>
+    <h4>Default margin (all products)</h4>
+    <TierFields draft={draft ?? saved} onChange={setDraft} tiers={hasTiers} />
+    {hasTiers ? null : <div className="srcout bad">Reseller and Pro Reseller margins need the newest server. Redeploy it on Railway, then refresh this page.</div>}
+    <div className="note" style={{ marginTop: 6 }}>Three prices per plan: User, 👑 Reseller, ⭐ Pro Reseller. Loading products again brings the parent's newest cost and keeps your margins as they are. Priority: individual plan → duration → default. Save puts the margins on all Parent shop prices right away, replacing prices edited directly in Products. Own stock, custom user prices and past orders stay unchanged.</div>
     <h4>Margins by duration</h4>
     {!d.durations?.length ? <div className="note">Load products first to see all hours and days together.</div> : d.durations.map(duration => {
       const m = (durationMargins ?? d.durationMargins ?? {})[duration.key];
-      return <div className="source-margin-row" key={duration.key}><div><b>{duration.label}</b><div className="note">{duration.count} plans · {m ? `${m.pct}% + $${m.fixed.toFixed(2)}` : "Default margin"}</div></div>
-        <button className="ib" disabled={!!busy} onClick={() => openModal(<MarginEditor title={`Margin · ${duration.label}`} margin={m ?? { pct: d.markupPct, fixed: d.markupFixed }} onSave={async margin => {
+      return <div className="source-margin-row" key={duration.key}><div><b>{duration.label}</b><div className="note">{duration.count} plans · {m ? marginText(m) : "Default margin"}</div></div>
+        <button className="ib" disabled={!!busy} onClick={() => openModal(<MarginEditor title={`Margin · ${duration.label}`} margin={m ?? defaultMargin} onSave={async margin => {
           const next = { ...(durationMargins ?? d.durationMargins ?? {}) }; if (margin) next[duration.key] = margin; else delete next[duration.key]; setDurationMargins(next);
           toast("Duration margin ready. Save Parent shop to keep it.", "ok");
         }} />)}>Edit margin</button></div>;
     })}
     {dirty ? <div className="note">Unsaved settings — press Save before Apply or Load.</div> : null}
-    <IndividualMargins />
+    <IndividualMargins count={d.individualMargins} stamp={info.dataUpdatedAt} onChange={() => void info.refetch()} />
     <div className="acts" style={{ marginTop: 12 }}>
       <button className="btn sm" disabled={!!busy} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save"}</button>
       <button className="btn sm ghost" disabled={!!busy || !d.connected || dirty} onClick={() => openModal(<ParentLoadBox onDone={() => void info.refetch()} />)}>Load products & prices</button>
@@ -350,6 +333,7 @@ export function SourcesPage() {
       {sources.data ? (
         <>
           <ParentShopCard />
+          <BantiShopCard />
           <div className="card">
             <div className="h2"><h3><Ei n="box" /> Own stock keys</h3><span className={sources.data.stockLeft > 0 ? "tag g" : "tag r"}>{sources.data.stockLeft} LEFT</span></div>
             <div className="note">Keys you add yourself. They are sold one by one, each only once. Add keys from a product's plan in Products.</div>

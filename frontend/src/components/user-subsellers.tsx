@@ -1,9 +1,12 @@
 import { Ban, Check, CircleDollarSign, KeyRound, Lock, Plus, RectangleHorizontal, Settings, Trash2, TrendingUp, User, Users, Wallet, type LucideIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
+import { useEffect, useState, type ReactNode } from "react";
 import { ListState, Pager, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, type Paged } from "@/components/admin/core";
+import { takeBackLimit } from "@/lib/sub-payment";
+import { SubPaymentCard } from "./user-sub-funds";
 
 export type SubSeller = {
-  id: string; username: string; status: string; balance_cents: string;
+  id: string; username: string; status: string; ban_reason?: string | null; balance_cents: string; locked_start_cents?: string;
   api_enabled?: boolean; can_add_funds?: boolean; use_parent_price?: boolean; keys?: number; spent_cents?: string; special_prices?: number;
 };
 export type SubSellerList = Paged<SubSeller> & { max?: number; bonus_cents?: string; sub_keys?: number };
@@ -72,8 +75,9 @@ function PricesModal({ title, intro, path }: { title: string; intro: string; pat
   );
 }
 
-/** The most a seller can move in one go: their own balance when sending, the sub-seller's when taking back. */
-export const balanceLimit = (direction: "give" | "take", mine: string, theirs: string) => Math.max(0, Number(direction === "give" ? mine : theirs) || 0);
+/** The most a seller can move in one go: their own balance when sending; when taking back, what the sub-seller has above their first (locked) balance. */
+export const balanceLimit = (direction: "give" | "take", mine: string, theirs: string, locked: string | number = 0) =>
+  (direction === "give" ? Math.max(0, Number(mine) || 0) : takeBackLimit(theirs, locked));
 
 function BalanceModal({ sub, mine }: { sub: SubSeller; mine: string }) {
   const { call, closeModal, toast } = useAdmin();
@@ -81,11 +85,12 @@ function BalanceModal({ sub, mine }: { sub: SubSeller; mine: string }) {
   const [amount, setAmount] = useState("");
   const [direction, setDirection] = useState<"give" | "take">("give");
   const give = direction === "give";
-  const limit = balanceLimit(direction, mine, sub.balance_cents);
+  const limit = balanceLimit(direction, mine, sub.balance_cents, sub.locked_start_cents);
+  const locked = Number(sub.locked_start_cents ?? 0);
   async function send() {
     const value = amountInput(amount);
     if (!value || Number(value) <= 0) return toast("Enter an amount like 5 or 2.50", "bad");
-    if (Math.round(Number(value) * 100) > limit) return toast(give ? `You only have ${money(limit)}` : `They only have ${money(limit)}`, "bad");
+    if (Math.round(Number(value) * 100) > limit) return toast(give ? `You only have ${money(limit)}` : `You can take back at most ${money(limit)}`, "bad");
     if (await run(() => call("POST", `/sub-sellers/${sub.id}/balance`, { body: { amount: value, direction } }), give ? "Balance sent" : "Balance taken back")) closeModal();
   }
   return (
@@ -95,7 +100,7 @@ function BalanceModal({ sub, mine }: { sub: SubSeller; mine: string }) {
         <button type="button" className={give ? "on g" : ""} aria-pressed={give} onClick={() => setDirection("give")}><Plus aria-hidden="true" /> Send</button>
         <button type="button" className={give ? "" : "on r"} aria-pressed={!give} onClick={() => setDirection("take")}>− Take back</button>
       </div>
-      <p className="ss-intro">{give ? "Your balance" : "Their balance"}: <b>{money(limit)}</b> - you can't {give ? "send" : "take back"} more than this.</p>
+      <p className="ss-intro">{give ? "Your balance" : "You can take back"}: <b>{money(limit)}</b> - you can't {give ? "send" : "take back"} more than this.{!give && locked > 0 ? ` Their first ${money(locked)} stays with them.` : ""}</p>
       <label className="ss-lbl" htmlFor="ss-amount">Amount ($)</label>
       <div className="ss-amt">
         <input id="ss-amount" className="tx" inputMode="decimal" placeholder="0.00" value={amount} onChange={(event) => setAmount(event.target.value)} />
@@ -157,12 +162,32 @@ function DeleteModal({ sub }: { sub: SubSeller }) {
   );
 }
 
+/** Ban with a reason: the sub-seller reads it on the sign-in page after entering the right password. */
+function BanModal({ sub }: { sub: SubSeller }) {
+  const { call, closeModal, toast } = useAdmin();
+  const { run, busy } = useAction();
+  const [reason, setReason] = useState("");
+  async function ban() {
+    const draft = banDraft(reason);
+    if (!draft.ok) return toast(draft.error, "bad");
+    if (await run(async () => { await call("PATCH", `/sub-sellers/${sub.id}`, { body: { status: "banned", banReason: draft.reason } }); return true; }, "Sub-seller banned")) closeModal();
+  }
+  return (
+    <div className="ss-modal">
+      <h3>Ban {sub.username}?</h3>
+      <p className="ss-intro">They cannot sign in or buy until you unban them. Their balance and history are kept.</p>
+      <textarea className="tx" aria-label="Ban reason" style={{ height: 80, padding: "10px 12px" }} maxLength={BAN_REASON_MAX} placeholder="Reason (they see this on the sign-in page)" value={reason} onChange={(event) => setReason(event.target.value)} />
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>CANCEL</button><button type="button" className="ss-danger" disabled={busy} onClick={() => void ban()}>BAN</button></div>
+    </div>
+  );
+}
 export type SubActions = Record<"balance" | "prices" | "yourPrice" | "ban" | "access" | "password" | "remove", (sub: SubSeller) => void>;
 export function SubSellerCard({ sub, busy, on }: { sub: SubSeller; busy?: boolean | undefined; on: SubActions }) {
   const banned = sub.status === "banned";
   return (
     <div className="sub ss-sub" data-testid="sub-seller">
       <div className="h"><I icon={User} /> <b>{sub.username}</b>{banned ? <span className="tag r">BANNED</span> : null}</div>
+      {banned && sub.ban_reason ? <div className="ss-facts"><span style={{ overflowWrap: "anywhere" }}><I icon={Ban} /> Reason: {sub.ban_reason}</span></div> : null}
       <div className="ss-facts"><span><I icon={Wallet} /> {money(sub.balance_cents)}</span><span><I icon={KeyRound} /> {sub.keys ?? 0} keys</span><span><I icon={TrendingUp} /> spent {money(sub.spent_cents ?? 0)}</span></div>
       <div className="ss-facts"><span><I icon={sub.api_enabled ? Check : Ban} /> API</span><span><I icon={sub.can_add_funds ? Check : Ban} /> Add Funds</span><span><I icon={CircleDollarSign} /> {pricingLabel(sub)}</span></div>
       <div className="ss-btns">
@@ -183,9 +208,9 @@ export function SubSellerCard({ sub, busy, on }: { sub: SubSeller; busy?: boolea
 type ViewProps = {
   allowed: boolean; list: SubSellerList | undefined; start: number; mine: string; busy?: boolean | undefined;
   form: { username: string; password: string }; onForm: (form: { username: string; password: string }) => void;
-  onCreate: () => void; onDefaults: () => void; on: SubActions;
+  onCreate: () => void; onDefaults: () => void; on: SubActions; payment?: ReactNode;
 };
-export function SubSellersView({ allowed, list, start, mine, busy, form, onForm, onCreate, onDefaults, on }: ViewProps) {
+export function SubSellersView({ allowed, list, start, mine, busy, form, onForm, onCreate, onDefaults, on, payment }: ViewProps) {
   const earned = Number(list?.bonus_cents ?? 0);
   return (
     <>
@@ -212,9 +237,10 @@ export function SubSellersView({ allowed, list, start, mine, busy, form, onForm,
               <input className="tx" aria-label="Sub-seller username" placeholder="Username" autoComplete="off" value={form.username} onChange={(event) => onForm({ ...form, username: event.target.value })} />
               <input className="tx" aria-label="Sub-seller password" type="password" placeholder="Password" autoComplete="new-password" value={form.password} onChange={(event) => onForm({ ...form, password: event.target.value })} />
             </div>
-            <p className="ss-text">The new seller starts with <b className="g">${start}</b>, taken from your balance ({money(mine)}).</p>
+            <p className="ss-text">The new seller starts with <b className="g">${start}</b>, taken from your balance ({money(mine)}). You cannot take this first amount back later.</p>
             <button type="button" className="btn" disabled={busy} onClick={onCreate}><I icon={Plus} plain /> CREATE</button>
           </div>
+          {payment}
         </>
       ) : <div className="note">Sub-Sellers is switched off for your account.</div>}
       {(list?.data ?? []).map((sub) => <SubSellerCard key={sub.id} sub={sub} busy={busy} on={on} />)}
@@ -240,7 +266,7 @@ export function SubSellersPage() {
     balance: (sub) => openModal(<BalanceModal sub={sub} mine={mine} />),
     prices: (sub) => openModal(<PricesModal title={`Special prices for ${sub.username}`} intro="Only this sub-seller pays these prices. Not lower than your own price. Empty = default price." path={`/sub-sellers/${sub.id}/prices`} />),
     yourPrice: (sub) => patch(sub, { useParentPrice: !sub.use_parent_price }, sub.use_parent_price ? "Your price switched off" : "They now pay your price"),
-    ban: (sub) => patch(sub, { status: sub.status === "banned" ? "active" : "banned" }, sub.status === "banned" ? "Sub-seller unbanned" : "Sub-seller banned"),
+    ban: (sub) => (sub.status === "banned" ? patch(sub, { status: "active" }, "Sub-seller unbanned") : openModal(<BanModal sub={sub} />)),
     access: (sub) => openModal(<AccessModal sub={sub} />),
     password: (sub) => openModal(<PasswordModal sub={sub} />),
     remove: (sub) => openModal(<DeleteModal sub={sub} />),
@@ -249,7 +275,7 @@ export function SubSellersPage() {
     <>
       <SubSellersView
         allowed={Boolean(overview.data?.can_sub_sellers && !overview.data.parent_id)} list={subs.data} mine={mine} busy={busy}
-        start={overview.data?.settings.subSellerStartBalance ?? 0} form={form} onForm={setForm} onCreate={() => void create()} on={on}
+        start={overview.data?.settings.subSellerStartBalance ?? 0} form={form} payment={<SubPaymentCard />} onForm={setForm} onCreate={() => void create()} on={on}
         onDefaults={() => openModal(<PricesModal title="Default price for sub-sellers" intro="Every sub-seller pays this price, unless you give them a special price or switch “Your price” on for them. Not lower than your own price. Empty = normal price." path="/sub-sellers/default-prices" />)}
       />
       <ListState query={subs} empty={!subs.data?.data.length} icon="users" emptyTitle="No sub-sellers yet" />

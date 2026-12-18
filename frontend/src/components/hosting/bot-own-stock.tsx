@@ -100,7 +100,7 @@ export function OwnStock({ base }: { base: string }) {
     <div className="note" style={{ marginBottom: 10 }}>Sell products of your own with keys you upload. A sale gives the customer one of your keys at once, and nothing is taken from your shop wallet. Prices can be changed in the product list below.</div>
     {!q.data ? (q.error ? <LoadError error={q.error} /> : <Loading />) : products.map((p) => <OwnProductCard key={p.id} base={base} product={p} limits={limits} />)}
     {q.data ? <div className="card"><h3>{em("＋")} Add my own product</h3>
-      <input className="tx" style={{ height: 40 }} placeholder="Product name, like Netflix" aria-label="Own product name" maxLength={60} autoComplete="off" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+      <input className="tx" style={{ height: 40 }} placeholder="Product name, like Drop Client" aria-label="Own product name" maxLength={60} autoComplete="off" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
       <input className="tx" style={{ height: 40, marginTop: 6 }} placeholder="First plan, like 1 Month" aria-label="First plan name" maxLength={60} autoComplete="off" value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} />
       <div className="row" style={{ marginTop: 6, gap: 6 }}>
         <input className="tx" {...numInput} style={{ height: 40 }} placeholder="User price ₹" aria-label="First plan user price" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} />

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { durationGroup, groupDurations, marginFor, durationMarginsSchema } from '../src/source-margins.js';
-import { syncCatalog } from '../src/upstream.js';
+import { syncCatalog, tierPrices } from '../src/upstream.js';
+import { priceFor } from '../src/validation.js';
 import { harness, REAL, closeAll, write, createProduct } from './helper.js';
 test.after(closeAll);
 test('duration list combines hour/day plans, merges variants and sorts elapsed time', () => {
@@ -81,4 +82,59 @@ test('the admin loads only the chosen parent products; the rest stay as they are
   // No names = load everything, as before.
   await write(agent,'post','/api/admin/sources/upstream/sync',{}).expect(200);
   assert.deepEqual(await names(),['Alpha','Beta','Gamma']);
+});
+
+test('a margin prices user, reseller and pro reseller separately; an individual margin shuts the default out', () => {
+  const cfg = { pct: 50, fixed: 0, tiers: { reseller: { pct: 30, fixed: 0 }, pro: { pct: 10, fixed: 0 } }, planMargins: { one: { pct: 100, fixed: 0, reseller: { pct: 80, fixed: 0 }, pro: { pct: 60, fixed: 0 } } } };
+  assert.deepEqual(tierPrices(200, marginFor(cfg, '1 Day', 'two')), { price: 300, reseller: 260, pro: 220 });
+  assert.deepEqual(tierPrices(200, marginFor(cfg, '1 Day', 'one')), { price: 400, reseller: 360, pro: 320 });
+  // A margin saved before tiers existed leaves the reseller and pro prices alone.
+  assert.deepEqual(tierPrices(200, { pct: 50, fixed: 0 }), { price: 300, reseller: null, pro: null });
+});
+test('re-sync keeps every margin and brings the new cost; individual margins can be removed together; products delete in bulk', { skip: !REAL }, async () => {
+  let cost = 2;
+  const item = (id, name) => ({ product_id: id, product_name: name, duration: '1 Day', price_usd: cost });
+  const fetcher = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { products: [item(1, 'Alpha'), item(2, 'Beta'), item(3, 'Gamma')] } }) });
+  const { agent, pool } = await harness({ fetcher });
+  const stock = await createProduct(agent);
+  await write(agent, 'put', '/api/admin/sources/upstream', { url: 'https://provider.test', token: 'test', markupPct: 50, markupFixed: 0, markupTiers: { reseller: { pct: 30, fixed: 0 }, pro: { pct: 10, fixed: 0 } } }).expect(200);
+  await write(agent, 'post', '/api/admin/sources/upstream/sync', {}).expect(200);
+  const prices = async () => Object.fromEntries((await pool.query("SELECT pr.name,pl.price_cents,pl.reseller_price_cents,pl.pro_price_cents FROM product_plans pl JOIN products pr ON pr.id=pl.product_id WHERE pr.source='upstream'")).rows
+    .map(r => [r.name, [Number(r.price_cents), Number(r.reseller_price_cents), Number(r.pro_price_cents)]]));
+  assert.deepEqual(await prices(), { Alpha: [300, 260, 220], Beta: [300, 260, 220], Gamma: [300, 260, 220] });
+  const list = (await agent.get('/api/admin/sources/upstream/plans').expect(200)).body.data;
+  const id = name => list.find(p => p.product_name === name).id;
+  const own = { pct: 100, fixed: 0, reseller: { pct: 80, fixed: 0 }, pro: { pct: 60, fixed: 0 } };
+  for (const name of ['Alpha', 'Beta']) await write(agent, 'put', `/api/admin/sources/upstream/plans/${id(name)}/margin`, { margin: own }).expect(200);
+  // The default changes and the parent's cost doubles: individual plans keep their own margin, the rest follow the new default.
+  cost = 4;
+  await write(agent, 'put', '/api/admin/sources/upstream', { markupPct: 25, markupFixed: 0, markupTiers: { reseller: { pct: 20, fixed: 0 }, pro: { pct: 5, fixed: 0 } } }).expect(200);
+  await write(agent, 'post', '/api/admin/sources/upstream/sync', {}).expect(200);
+  assert.deepEqual(await prices(), { Alpha: [800, 720, 640], Beta: [800, 720, 640], Gamma: [500, 480, 420] });
+  const info = (await agent.get('/api/admin/sources/upstream').expect(200)).body;
+  assert.deepEqual([info.markupPct, info.markupTiers.reseller.pct, info.markupTiers.pro.pct, info.individualMargins], [25, 20, 5, 2]);
+  assert.equal((await agent.get('/api/admin/sources/upstream/plans?only=individual').expect(200)).body.total, 2);
+  // Remove one chosen individual margin: only that plan goes back under the default.
+  assert.deepEqual((await write(agent, 'post', '/api/admin/sources/upstream/plan-margins/clear', { ids: [id('Alpha')] }).expect(200)).body, { cleared: 1 });
+  assert.deepEqual(await prices(), { Alpha: [500, 480, 420], Beta: [800, 720, 640], Gamma: [500, 480, 420] });
+  // Remove all of them.
+  assert.deepEqual((await write(agent, 'post', '/api/admin/sources/upstream/plan-margins/clear', {}).expect(200)).body, { cleared: 1 });
+  assert.deepEqual(await prices(), { Alpha: [500, 480, 420], Beta: [500, 480, 420], Gamma: [500, 480, 420] });
+  // Bulk delete: ticked products, then everything matching a search; a deleted plan's individual margin goes with it.
+  await write(agent, 'put', `/api/admin/sources/upstream/plans/${id('Gamma')}/margin`, { margin: own }).expect(200);
+  const products = (await agent.get('/api/admin/products').expect(200)).body.data;
+  const pid = name => products.find(p => p.name === name).id;
+  await write(agent, 'post', '/api/admin/products/bulk-delete', {}).expect(400);
+  assert.deepEqual((await write(agent, 'post', '/api/admin/products/bulk-delete', { ids: [pid('Gamma'), pid('Alpha')] }).expect(200)).body, { deleted: 2 });
+  assert.equal((await agent.get('/api/admin/sources/upstream').expect(200)).body.individualMargins, 0);
+  assert.deepEqual((await pool.query("SELECT value FROM settings WHERE key='upstream_plan_margins'")).rows.map(r => (typeof r.value === 'string' ? JSON.parse(r.value) : r.value).v), [{}]);
+  assert.deepEqual((await write(agent, 'post', '/api/admin/products/bulk-delete', { all: true, q: 'bet' }).expect(200)).body, { deleted: 1 });
+  assert.deepEqual((await agent.get('/api/admin/products').expect(200)).body.data.map(p => p.id), [stock.id]);
+});
+test('a pro reseller buys at the pro price, a reseller at the reseller price, a user at the normal price', () => {
+  const plan = { price_cents: '1000', reseller_price_cents: '800', pro_price_cents: '700' };
+  assert.deepEqual(['user', 'reseller', 'pro'].map(tier => priceFor({ tier }, plan, null)), [1000, 800, 700]);
+  assert.equal(priceFor({ tier: 'pro' }, { ...plan, pro_price_cents: null }, null), 800);
+  assert.equal(priceFor({ tier: 'pro' }, { price_cents: 1000, reseller_price_cents: null, pro_price_cents: null }, null), 1000);
+  assert.equal(priceFor({ tier: 'pro' }, plan, 650), 650);
 });

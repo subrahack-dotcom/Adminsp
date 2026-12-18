@@ -8,7 +8,9 @@ import portalCSS from "./user-portal.css?raw";
 import { PortalIcon as Ei, type PortalIconName } from "./user-portal-icons";
 import { PaymentScreen, type PayOrder } from "./user-payment";
 import { SubSellersPage } from "./user-subsellers";
+import { SubFundsPage } from "./user-sub-funds";
 import { HostingPage } from "./user-hosting";
+import { ComplaintsPage, useMyComplaints } from "./user-complaints";
 import { AuthenticatorSetup } from "./authenticator-setup";
 import { OrderHistory } from "./order-history";
 import { lockAdmin } from "@/lib/admin-auth.functions";
@@ -28,7 +30,7 @@ import {
   type Paged,
 } from "@/components/admin/core";
 
-type UserPageId = "home" | "shop" | "purchases" | "transactions" | "reset" | "hosting" | "funds" | "subs" | "api" | "account";
+type UserPageId = "home" | "shop" | "purchases" | "transactions" | "reset" | "hosting" | "funds" | "subs" | "api" | "account" | "complaints";
 type Overview = {
   id: string;
   username: string;
@@ -62,6 +64,7 @@ const PAGE_META: Record<UserPageId, { title: string; icon: PortalIconName }> = {
   subs: { title: "Sub-Sellers", icon: "users" },
   api: { title: "API Access", icon: "api" },
   account: { title: "Account & Security", icon: "gear" },
+  complaints: { title: "Complain to Admin", icon: "complain" },
 };
 const useOverview = () => useAdminQuery<Overview>("/overview");
 
@@ -362,6 +365,8 @@ function FundsPage() {
     openModal(<PaymentRefModal amount={amount} method={form.method} getLabel={chosen ? money(chosen.get * 100) : "After approval"}
       onSubmit={async (reference) => Boolean(await run(() => call("POST", "/deposits", { body: { amount, method: form.method, reference } }), "Payment submitted for review"))} />);
   }
+  // A sub-seller pays their own seller, never the shop.
+  if (overview.data?.parent_id) return <><UserPageHead page="funds" /><SubFundsPage offersFor={(map, subRate) => parseOffers(map?.trim() || DEFAULT_OFFERS, subRate > 0 ? subRate : DEFAULT_GET_RATE)} boxAmount={boxAmount} /></>;
   return (
     <>
       <UserPageHead page="funds" />
@@ -688,6 +693,7 @@ function CurrentPage({ page }: { page: UserPageId }) {
   if (page === "funds") return <FundsPage />;
   if (page === "subs") return <SubSellersPage />;
   if (page === "api") return <ApiPage />;
+  if (page === "complaints") return <ComplaintsPage />;
   return <AccountPage />;
 }
 
@@ -699,6 +705,7 @@ function BalanceBadge() {
 function UserDrawer({ current, open, close, go, name, avatar, signOut, signOutError }: { current: UserPageId; open: boolean; close: () => void; go: (page: UserPageId) => void; name: string; avatar: string; signOut: () => void; signOutError: string }) {
   const overview = useOverview();
   const user = overview.data;
+  const replies = (useMyComplaints().data?.data ?? []).filter((c) => c.unread).length;
   const item = (page: UserPageId, label: string, icon: PortalIconName) => <button className={current === page ? "mi on" : "mi"} aria-current={current === page ? "page" : undefined} onClick={() => go(page)}><i aria-hidden="true">{page === "hosting" ? "🤖" : page === "account" ? "🔐" : <Ei n={icon} />}</i>{label}</button>;
   return (
     <aside id="drawer" className={open ? "on" : ""} aria-label="User menu" aria-hidden={!open}>
@@ -714,6 +721,7 @@ function UserDrawer({ current, open, close, go, name, avatar, signOut, signOutEr
         {item("hosting", "Bot Hosting", "hosting")}
         {user?.api_enabled ? item("api", "API Access", "api") : null}
         {item("account", "Account & Security", "gear")}
+        <button className={current === "complaints" ? "mi on" : "mi"} aria-current={current === "complaints" ? "page" : undefined} onClick={() => go("complaints")}><i aria-hidden="true"><Ei n="complain" /></i>Complain to Admin{replies ? <span className="bd">{replies}</span> : null}</button>
         <button className="mi logout" onClick={signOut}><i><Ei n="logout" /></i>Logout</button>
       </nav>
       {signOutError ? <p role="alert">{signOutError}</p> : null}

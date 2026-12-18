@@ -1,3 +1,4 @@
+import { paidPlanMessage } from '../src/bot/screens.js';
 import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
@@ -42,9 +43,10 @@ async function shop() {
   const press = data => update({ callback_query: { id: 'cb1', from, data, message: { message_id: 7, chat: { id: from.id, type: 'private' } } } });
   const lastEdit = () => fetcher.of('editMessageText').at(-1).body;
   const lastSent = () => fetcher.of('sendMessage').filter(c => c.body.chat_id === from.id).at(-1).body.text;
+  const lastMsg = () => fetcher.of('sendMessage').filter(c => c.body.chat_id === from.id).at(-1).body;
   const wallet = async () => Number((await h.pool.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, from.id])).rows[0].wallet_paise);
   const sellerCents = async () => Number((await h.pool.query("SELECT balance_cents FROM users WHERE username='bot_owner'")).rows[0].balance_cents);
-  return { ...h, as, other: await signIn(h.api, 'other_seller'), bot, base: `/api/me/hosting/bots/${bot.id}`, from, text, press, lastEdit, lastSent, wallet, sellerCents };
+  return { ...h, as, other: await signIn(h.api, 'other_seller'), bot, base: `/api/me/hosting/bots/${bot.id}`, from, text, press, lastEdit, lastSent, lastMsg, wallet, sellerCents };
 }
 const own = async t => (await t.as.get(`${t.base}/ctl/own`).expect(200)).body;
 
@@ -126,12 +128,21 @@ test('a sale from own stock gives the oldest uploaded key at once, takes nothing
   said = await buy();
   assert.match(said, /<code>NF-NEW<\/code>/);
   assert.equal(await t.wallet(), 10200);
-  // No key left: the customer is not charged again.
+  await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  // No key left: the customer can still confirm, and only then is told Out of Stock, with Contact Admin; nothing is taken.
   await t.press(`payw:${planId}`).expect(200);
-  const row = t.lastEdit().reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data ?? '';
-  if (row.startsWith('buy:')) await t.press(row).expect(200);
-  assert.doesNotMatch(t.lastEdit().text, /Paid ₹/);
-  assert.equal(await t.wallet(), 10200); assert.equal(await t.sellerCents(), 0);
+  assert.match(t.lastEdit().text, /CONFIRM PURCHASE/);
+  await t.press(t.lastEdit().reply_markup.inline_keyboard[0][0].callback_data).expect(200);
+  assert.match(t.lastMsg().text, /Out of Stock!/); assert.match(t.lastMsg().text, /₹199\.00 is safe in your wallet/); assert.match(t.lastMsg().text, /contact admin/);
+  assert.deepEqual(t.lastMsg().reply_markup.inline_keyboard[0][0], { text: '📞 Contact Admin', callback_data: 'support', style: 'primary' });
+  // The result is a message of its own; the bubble that was pressed only loses its Confirm button.
+  assert.match(t.lastEdit().text, /Order checked/); assert.equal(t.lastEdit().reply_markup, undefined);
+  // With a support username saved, Contact Admin opens that chat.
+  await t.pool.query("UPDATE hosted_bots SET settings=settings||'{\"support_username\":\"@raj_help\"}'::jsonb WHERE id=$1", [t.bot.id]);
+  await t.press(`payw:${planId}`).expect(200);
+  await t.press(t.lastEdit().reply_markup.inline_keyboard[0][0].callback_data).expect(200);
+  assert.equal(t.lastMsg().reply_markup.inline_keyboard[0][0].url, 'https://t.me/raj_help');
+  assert.equal(await t.wallet(), 50000); assert.equal(await t.sellerCents(), 0);
   plan = (await own(t)).products[0].plans[0];
   assert.deepEqual([plan.stock, plan.sold], [0, 2]);
   // Deleting the product afterwards leaves the delivered keys with the customer.
@@ -146,11 +157,14 @@ test('an own product shows in the bot\'s shop as soon as it is made, with or wit
   const t = await shop();
   const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: 199 }).expect(201)).body;
   await t.text('/start').expect(200);
-  // No keys yet: the product is listed, and its plan says Out of Stock.
+  // No keys yet: the product is listed and its plan can be picked; the customer is not shown that it is out of stock.
   await t.press('shop').expect(200);
   assert.ok(buttons(t).some(b => b.text.includes('NETFLIX') && b.callback_data === `prod:${made.id}`), 'listed in the shop');
   await t.press(`prod:${made.id}`).expect(200);
-  assert.match(t.lastEdit().text, /1 Month/); assert.match(t.lastEdit().text, /Out of Stock/);
+  assert.match(t.lastEdit().text, /1 Month/); assert.doesNotMatch(t.lastEdit().text, /stock/i);
+  assert.ok(buttons(t).some(b => b.callback_data === `plan:${made.plan_id}`), 'plan can be picked with no keys');
+  await t.press(`plan:${made.plan_id}`).expect(200);
+  assert.match(t.lastEdit().text, /Choose a payment method/); assert.doesNotMatch(t.lastEdit().text, /stock/i);
   // With a key: the plan can be picked.
   await t.as.post(`${t.base}/ctl/own/plans/${made.plan_id}/keys`, { keys: ['NF-1'] }).expect(201);
   await t.press(`prod:${made.id}`).expect(200);
@@ -161,4 +175,10 @@ test('an own product shows in the bot\'s shop as soon as it is made, with or wit
   assert.ok(buttons(t).some(b => b.callback_data === 'cat:other'), 'the other category is offered');
   await t.press('cat:other').expect(200);
   assert.ok(buttons(t).some(b => b.callback_data === `prod:${made.id}`), 'listed under the other category');
+});
+
+plain('a UPI payment for a plan that is out of stock: the customer is told Out of Stock with Contact Admin, and the money is in the wallet', () => {
+  const done = paidPlanMessage({ amount_paise: 19900 }, { state: 'kept', problem: 'stock', wallet: 19900 }, { support_username: '@raj_help' });
+  assert.match(done.text, /Out of Stock!/); assert.match(done.text, /Your ₹199\.00 has been added to your wallet/); assert.match(done.text, /contact admin/);
+  assert.equal(done.keyboard[0][0].url, 'https://t.me/raj_help');
 });

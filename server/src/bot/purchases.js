@@ -34,7 +34,8 @@ export async function newBuyNonce(pool, botId, tgUserId) {
 }
 
 /**
- * Step 1. Returns { purchase, wallet } or { problem: 'stale' | 'gone' | 'short', price, wallet }.
+ * Step 1. Returns { purchase, wallet } or { problem: 'stale' | 'gone' | 'stock' | 'short', price, wallet }.
+ * Owner's rule (2026-12-18): a customer is never shown that something is out of stock before paying; 'stock' is the answer after they paid, and their money stays in the wallet.
  * `nonce` is the code from the Confirm button (null when the server itself buys after a UPI payment).
  * `guildId` is the Guild ID saved with a UPI payment; without it a Glory plan uses the one the customer typed for this plan ('guild' when there is none).
  */
@@ -44,12 +45,17 @@ export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildI
     if (!user || user.is_banned) return { problem: 'gone' };
     if (nonce !== null && (!user.buy_nonce || user.buy_nonce !== nonce)) return { problem: 'stale' };
     const found = await findPlan(client, bot, user, planId);
-    if (!found || !found.product.available) return { problem: 'gone' };
+    if (!found || found.product.maintenance) return { problem: 'gone' };
+    const noStock = async () => {
+      await logEvent(client, bot.id, `Out of stock: user ${tgUserId} tried to buy ${found.product.name} — ${found.plan.label}. Nothing was taken from their wallet.`);
+      return { problem: 'stock', price: found.plan.paise, wallet: Number(user.wallet_paise) };
+    };
     const guild = !found.plan.guild ? '' : guildId ?? (user.glory_plan_id === found.plan.id ? user.glory_guild_id : '');
     if (found.plan.guild && !/^\d{1,30}$/.test(guild)) return { problem: 'guild' };
+    if (!found.product.available) return noStock();
     // The bot owner's own stock: one unsold key is set aside in this same step, so the money is only taken when a key is really there.
     const ownKey = found.plan.own ? await lockOwnKey(client, bot.id, found.plan.id) : null;
-    if (found.plan.own && !ownKey) return { problem: 'gone' };
+    if (found.plan.own && !ownKey) return noStock();
     const coupon = await bestCoupon(client, bot.id, tgUserId);
     const price = coupon ? couponPricePaise(found.plan.paise, coupon.percent) : found.plan.paise;
     const wallet = Number(user.wallet_paise);

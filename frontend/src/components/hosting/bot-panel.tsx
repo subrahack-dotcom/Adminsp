@@ -8,6 +8,7 @@ import { ButtonsEditor, ButtonsPreview } from "./message-buttons";
 import { buttonsProblem, tidyButtons, type NotifyButton } from "@/lib/purchase-notify";
 import { em } from "./emoji";
 import { REMOVE_SHOP_KEY_FIRST, apiKeyBoxes } from "@/lib/bot-load-source";
+import { paymentGateway, paymentKeys } from "@/lib/bot-payment";
 import { Busy, LoadError, Loading, rupee, useShopAction } from "./shared";
 
 type Info = { id: string; shop_name: string; bot_username: string; admin_tg_id: string; running: boolean; notify_allowed?: boolean; alerts_allowed?: boolean };
@@ -17,7 +18,7 @@ type Dashboard = {
   top: { item: string; orders: number; revenue_inr: number }[];
   recent: { item: string; user_id: string; date: string; price_inr: number }[];
 };
-type Settings = { settings: Record<string, string>; api_auto: boolean; direct_allowed: boolean; direct_on: boolean };
+type Settings = { settings: Record<string, string>; famgateway?: boolean; api_auto: boolean; direct_allowed: boolean; direct_on: boolean };
 type BroadcastState = { state: "idle" | "running" | "done"; total: number; sent: number; failed: number; blocked: number; max_buttons?: number; button_colors?: string[]; can_test?: boolean };
 type TabId = "dash" | "prod" | "cat" | "users" | "pay" | "dsg" | "bc" | "ntf" | "alr" | "ctl";
 const TABS: [TabId, string][] = [["dash", "📊 Sales"], ["prod", "📦 Products"], ["cat", "🗂 Categories"], ["users", "👥 Users"], ["pay", "💳 Payment"], ["dsg", "🎨 Design"], ["bc", "📣 Broadcast"], ["ntf", "🔔 Notify"], ["alr", "🚨 Alerts"], ["ctl", "🛠 Control"]];
@@ -50,6 +51,7 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
   const [prov, setProv] = useState<"fampay" | "paytm">(data.settings["payment_provider"] === "paytm" ? "paytm" : "fampay");
   const val = (k: string) => (v[k] ?? "").trim();
   const boxes = apiKeyBoxes(data);
+  const gateway = paymentGateway(data);
   const inp = (k: string, label: string, placeholder: string, hint?: string) => <>
     <span className="lbl">{label}</span><input className="tx" aria-label={label} value={v[k] ?? ""} placeholder={placeholder} autoComplete="off" autoCapitalize="off" onChange={(e) => setV({ ...v, [k]: e.target.value })} />
     {hint ? <div className="note" style={{ marginTop: 4 }}>{hint}</div> : null}
@@ -63,7 +65,12 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
     if (!(await act(`use-${next}`, () => call("POST", `${base}/ctl/settings`, { body: { values: { payment_provider: next } } }), `${next === "fampay" ? "FamPay" : "Paytm"} is now active`))) setProv(was);
   }
   return <>
-    <div className="card"><h3>{em("💳")} Payment method</h3>
+    {gateway === "famgateway" ? <div className="card"><h3>{em("💳")} Payment method</h3>
+      <div className="note" style={{ marginBottom: 8 }}>Your users add balance through <b>FamGateway</b> (famgateway.in). The money goes to the FamGateway account connected to the API key you enter below.</div>
+      <div className="sw" style={{ marginBottom: 6 }}><div style={{ minWidth: 0 }}><b>FamGateway</b><div className="note">{val("famgateway_api_key") ? "Details added" : em("⚠ Details missing - users cannot pay yet")}</div></div>
+        <span className="tag g" style={{ flex: "none" }}>{em("✅ ACTIVE")}</span></div>
+      {inp("famgateway_api_key", "FamGateway API key", "Paste your FamGateway key")}
+      {save("payment", paymentKeys(gateway))}</div> : <div className="card"><h3>{em("💳")} Payment method</h3>
       <div className="note" style={{ marginBottom: 8 }}>Only the <b>ACTIVE</b> method is used when your users add balance. The money goes to the account connected to the API key you enter below. Each method (FamPay and Paytm) has its own key from your payment gateway.</div>
       {(["fampay", "paytm"] as const).map((k) => { const on = prov === k, ready = Boolean(val(NEEDS[k])); return <div className="sw" style={{ marginBottom: 6 }} key={k}>
         <div style={{ minWidth: 0 }}><b>{k === "fampay" ? "FamPay" : "Paytm"}</b><div className="note">{ready ? "Details added" : em(`⚠ Details missing${on ? " - users cannot pay yet" : ""}`)}</div></div>
@@ -71,7 +78,7 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
           <button className="ib" style={{ height: 34, flex: "none", padding: "0 12px" }} disabled={on} onClick={() => void activate(k)}>{on ? "Selected" : "Activate"}</button></div></div>; })}
       <div className={prov === "fampay" ? "" : "hide"}>{inp("fampay_api_key", "FamPay API key", "Paste your FamPay key")}</div>
       <div className={prov === "paytm" ? "" : "hide"}>{inp("paytm_gateway_api_key", "Paytm API key", "Paste your Paytm key")}</div>
-      {save("payment", ["fampay_api_key", "paytm_gateway_api_key"], { payment_provider: prov })}</div>
+      {save("payment", paymentKeys(gateway), { payment_provider: prov })}</div>}
     <div className="card"><h3>🏪 Shop details</h3>{inp("store_display_name", "Shop name", "Your shop name")}{inp("support_username", "Support username", "@yourusername", "Shown to your users on the Support button.")}
       {inp("usdt_rate", "USDT rate (₹ per $)", "83")}{inp("reseller_upgrade_price", "Reseller upgrade price (₹)", "250", "A user pays this once from their bot wallet to unlock your reseller prices. Needs the Reseller system switch on.")}{save("shop details", ["store_display_name", "support_username", "usdt_rate", "reseller_upgrade_price"])}</div>
     <div className="card"><h3>{em("⚙")} Switches</h3>{SWITCHES.map(([k, label]) => <div className="sw" key={k}><div><b>{label}</b></div>

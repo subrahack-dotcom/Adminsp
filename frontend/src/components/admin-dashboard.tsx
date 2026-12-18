@@ -8,9 +8,10 @@ import { AdminProvider, PageHead, type IconName, type PageId } from "@/component
 import { UsersPage } from "@/components/admin/users";
 import { AccountPage, ApiMonitorPage, DepositsPage, HomeStats, HostingPage, LogsPage, ManagersPage, SalesPage, SettingsPage } from "@/components/admin/more";
 import { CustomPricesPage, ProductsPage, ResetPage, SourcesPage } from "@/components/admin/products";
+import { AdminComplaintsPage, ComplaintsHomeCard, useUnreadComplaints } from "@/components/admin/complaints";
 import { OrderHistory } from "./order-history";
 
-const PAGES: PageId[] = ["a-home", "a-users", "a-prod", "a-keys", "a-dep", "a-host", "a-mgr", "a-api", "a-src", "a-reset", "a-set", "a-log", "a-acct", "a-cp"];
+const PAGES: PageId[] = ["a-home", "a-users", "a-prod", "a-keys", "a-dep", "a-host", "a-mgr", "a-api", "a-src", "a-reset", "a-set", "a-log", "a-acct", "a-cp", "a-comp"];
 
 // Screens show only real data from the owner's server; a screen that is not wired yet says so instead of showing samples.
 function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: string }) {
@@ -19,6 +20,7 @@ function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: st
       <>
         <div className="hero"><div><span className="mut">Welcome back</span><b>{name}</b></div></div>
         <div className="sec">CONTROL CENTER</div>
+        <ComplaintsHomeCard />
         <HomeStats />
         <OrderHistory admin />
         <div dangerouslySetInnerHTML={{ __html: tiles }} />
@@ -38,7 +40,14 @@ function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: st
   if (page === "a-set") return <SettingsPage />;
   if (page === "a-log") return <LogsPage />;
   if (page === "a-acct") return <AccountPage />;
+  if (page === "a-comp") return <AdminComplaintsPage />;
   return <PageHead page={page} />;
+}
+
+// The rest of the menu is the saved original markup; complaints are new, so this one entry is drawn here.
+function ComplaintsMenuItem({ on, open }: { on: boolean; open: () => void }) {
+  const unread = useUnreadComplaints();
+  return <button className={on ? "mi on" : "mi"} aria-current={on ? "page" : undefined} onClick={open}><i aria-hidden="true">📣</i>Complaints{unread ? <span className="bd">{unread}</span> : null}</button>;
 }
 
 const dashboardRoute = getRouteApi("/dashboard");
@@ -46,6 +55,9 @@ const dashboardRoute = getRouteApi("/dashboard");
 export function AdminDashboardLayout() {
   const data = dashboardRoute.useLoaderData();
   const [current, setCurrent] = useState<PageId>("a-home");
+  // The saved original menus have no entry for the newer Complaints page; it falls back to the home menu.
+  const bottomNav: Record<string, string | undefined> = data.bottomNavigation;
+  const drawerNav: Record<string, string | undefined> = data.navigation;
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [signOutError, setSignOutError] = useState("");
   const navigate = useNavigate();
@@ -158,7 +170,7 @@ export function AdminDashboardLayout() {
         id="bnav"
         aria-label="Primary navigation"
         onClick={handleBottomClick}
-        dangerouslySetInnerHTML={{ __html: data.bottomNavigation[current] }}
+        dangerouslySetInnerHTML={{ __html: bottomNav[current] ?? bottomNav["a-home"] ?? "" }}
       />
       <div id="veil" className={drawerOpen ? "on" : ""} onClick={() => setDrawerOpen(false)} />
       <aside id="drawer" className={drawerOpen ? "on" : ""} aria-label="Admin menu" aria-hidden={!drawerOpen}>
@@ -171,10 +183,11 @@ export function AdminDashboardLayout() {
             </span>
           </button>
         </div>
+        {data.role === "admin" ? <ComplaintsMenuItem on={current === "a-comp"} open={() => openPage("a-comp")} /> : null}
         <nav
           id="d-nav"
           onClick={handleDrawerClick}
-          dangerouslySetInnerHTML={{ __html: data.navigation[current] }}
+          dangerouslySetInnerHTML={{ __html: drawerNav[current] ?? (drawerNav["a-home"] ?? "").replace('class="mi on"', 'class="mi"') }}
         />
         {signOutError && <p role="alert">{signOutError}</p>}
       </aside>

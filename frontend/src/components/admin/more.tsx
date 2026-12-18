@@ -185,7 +185,7 @@ export function HostingPage() {
   const { run, busy } = useAction();
   const settings = useSettings();
   const plans = useAdminQuery<{ data: HostPlan[] }>("/hosting-plans");
-  const bots = useAdminQuery<Paged<{ id: string; name: string; bot_username: string; running: boolean; expires_at: string; username: string; direct_api: boolean; notify_allowed: boolean; alerts_allowed: boolean }>>("/hosted-bots", { limit: "100" });
+  const bots = useAdminQuery<Paged<{ id: string; name: string; bot_username: string; running: boolean; expires_at: string; username: string; direct_api: boolean; notify_allowed: boolean; alerts_allowed: boolean; famgateway: boolean }>>("/hosted-bots", { limit: "100" });
   const [form, setForm] = useState({ label: "", days: "", price: "" });
   const s = settings.data;
   async function add() {
@@ -239,6 +239,8 @@ export function HostingPage() {
             <Toggle label={`Purchase notifications for ${b.name}`} on={Boolean(b.notify_allowed)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/notify`, { body: { on } }), on ? "Purchase notifications opened for this bot" : "Purchase notifications closed for this bot")} /></div>
           <div className="sw"><span>Admin alerts (second bot) <small>({b.alerts_allowed ? "open" : "closed"})</small></span>
             <Toggle label={`Admin alerts for ${b.name}`} on={Boolean(b.alerts_allowed)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/alerts`, { body: { on } }), on ? "Admin alerts opened for this bot" : "Admin alerts closed for this bot")} /></div>
+          <div className="sw"><span>FamGateway payments <small>({b.famgateway ? "FamGateway only" : "PanelPay only"}; switching erases the other gateway's saved details)</small></span>
+            <Toggle label={`FamGateway payments for ${b.name}`} on={Boolean(b.famgateway)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/famgateway`, { body: { on } }), on ? "This bot now uses FamGateway" : "This bot now uses PanelPay")} /></div>
         </div>
       )) : <div className="note">No seller has a bot yet.</div>}
     </>

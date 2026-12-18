@@ -9,8 +9,8 @@ export function parentLoadedText(products: number, r: Synced) {
   return `${products} product${products === 1 ? "" : "s"} loaded · ${r.created} new plan${r.created === 1 ? "" : "s"}, ${r.updated} updated`;
 }
 
-/** Admin → Parent Admin Shop: every product the parent offers; only the ticked ones are loaded, the rest stay as they are. */
-export function ParentLoadBox({ onDone }: { onDone: () => void }) {
+/** Admin → Sources: every product a supplier offers (the Parent Admin Shop unless `base` names another); only the ticked ones are loaded, the rest stay as they are. */
+export function ParentLoadBox({ onDone, base = "/sources/upstream", shop = "parent shop" }: { onDone: () => void; base?: string; shop?: string }) {
   const { call, closeModal, toast } = useAdmin();
   const [items, setItems] = useState<ParentItem[] | null>(null);
   const [problem, setProblem] = useState("");
@@ -21,16 +21,16 @@ export function ParentLoadBox({ onDone }: { onDone: () => void }) {
     let live = true;
     void (async () => {
       try {
-        const list = await call<{ products: ParentItem[] }>("GET", "/sources/upstream/catalog");
+        const list = await call<{ products: ParentItem[] }>("GET", `${base}/catalog`);
         if (live) setItems(list.products);
       } catch (error) {
         // A server without this feature yet answers 404.
         const old = (error as { status?: number } | null)?.status === 404;
-        if (live) setProblem(old ? "Your Railway server doesn't have this feature yet. Redeploy it on Railway, then open Load again." : error instanceof Error ? error.message : "Could not read the parent shop's products");
+        if (live) setProblem(old ? "Your Railway server doesn't have this feature yet. Redeploy it on Railway, then open Load again." : error instanceof Error ? error.message : `Could not read the ${shop}'s products`);
       }
     })();
     return () => { live = false; };
-  }, [call]);
+  }, [call, base, shop]);
   const title = <>📦 Load products</>;
   if (problem) return <Modal title={title}><div className="note" style={{ color: "#fca5a5", marginBottom: 12 }}>{problem}</div><button className="btn ghost sm" onClick={closeModal}>Close</button></Modal>;
   if (!items) return <Modal title={title}>Loading…</Modal>;
@@ -42,7 +42,7 @@ export function ParentLoadBox({ onDone }: { onDone: () => void }) {
   async function load() {
     setBusy(true);
     try {
-      const r = await call<Synced>("POST", "/sources/upstream/sync", { body: { names: [...picked] } });
+      const r = await call<Synced>("POST", `${base}/sync`, { body: { names: [...picked] } });
       toast(parentLoadedText(picked.size, r), "ok");
       onDone();
       closeModal();
@@ -57,7 +57,7 @@ export function ParentLoadBox({ onDone }: { onDone: () => void }) {
       <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b style={{ fontSize: 13 }}>{p.name}</b>
         <span className="note" style={{ display: "block" }}>{p.plans} plan{p.plans === 1 ? "" : "s"}{p.loaded ? " · already in your shop" : " · new"}{p.off ? " · under maintenance" : ""}</span></span>
       <input type="checkbox" aria-label={p.name} style={{ width: 20, height: 20, flex: "none" }} checked={picked.has(p.name)} onChange={() => flip(p.name)} /></label>)
-      : <div className="note">No product found. Try a different word.</div> : <div className="note">The parent shop has no products right now.</div>}</div>
+      : <div className="note">No product found. Try a different word.</div> : <div className="note">The {shop} has no products right now.</div>}</div>
     <div className="note" style={{ margin: "8px 0" }}>{picked.size} of {items.length} selected</div>
     <div className="row"><button className="btn ghost sm" disabled={busy} onClick={closeModal}>Cancel</button>
       <button className="btn sm" disabled={busy || !picked.size} onClick={() => void load()}>{busy ? "Loading…" : `LOAD ${picked.size || ""} PRODUCT${picked.size === 1 ? "" : "S"}`}</button></div>

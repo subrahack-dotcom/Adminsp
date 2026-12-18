@@ -1,5 +1,6 @@
 // Talks to the owner's own API server (server/, deployed on Railway). Runs only on the server.
-export type BackendResult = { ok: true; status: number; json: string } | { ok: false; status: number; error: string };
+// `body` is the server's raw refusal, for the few callers that need more than its message; never show it as-is.
+export type BackendResult = { ok: true; status: number; json: string } | { ok: false; status: number; error: string; body?: string };
 
 export function backendUrl(): string | null {
   const value = process.env["BACKEND_URL"];
@@ -38,5 +39,5 @@ export async function backendFetch(
   } catch {
     // Keep the generic message; never surface raw server output.
   }
-  return { ok: false, status: response.status, error };
+  return { ok: false, status: response.status, error, ...(text ? { body: text } : {}) };
 }

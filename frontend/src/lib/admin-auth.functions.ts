@@ -3,6 +3,7 @@ import { redirect } from "@tanstack/react-router";
 import { setResponseHeader, useSession } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { backendFetch, backendUrl } from "./admin-backend.server";
+import { readBan } from "./ban";
 import {
   originalAdminBottomNavigation,
   originalAdminIcons,
@@ -15,18 +16,21 @@ import {
 // token is the owner's API server session; it stays inside the encrypted cookie and never reaches browser code.
 type AdminSession = { unlocked?: boolean; token?: string; username?: string; role?: string };
 
+/** How long a sign-in lasts without pressing Logout. The API server keeps its own session for the same 7 days (SESSION_MS in server/src/auth.js). */
+export const SESSION_DAYS = 7;
 function getSessionConfig() {
   return {
     password: process.env["SESSION_SECRET"]!,
     name: "admin-shops-session",
-    maxAge: 60 * 60 * 24 * 7,
+    maxAge: 60 * 60 * 24 * SESSION_DAYS,
     // On Vercel the site is opened directly, so the cookie is never sent from other sites. The Lovable preview runs inside a frame and needs "none".
     cookie: { httpOnly: true, secure: true, sameSite: process.env["VERCEL"] ? ("lax" as const) : ("none" as const), path: "/" },
   };
 }
 const adminSession = () => useSession<AdminSession>(getSessionConfig());
 
-type UnlockResult = { ok: true } | { ok: false; twoFactor?: true; maintenance?: true; error?: string };
+// banned: the right password of a banned account; `reason` is what the admin (or the seller, for a sub-seller) wrote.
+type UnlockResult = { ok: true } | { ok: false; twoFactor?: true; maintenance?: true; banned?: true; reason?: string; error?: string };
 
 // The maintenance notice is public and changes rarely: reuse it for a few seconds and never let a slow Railway answer
 // hold the sign-in page or dashboard open for long (the server still enforces maintenance at sign-in).
@@ -43,6 +47,18 @@ async function readLoginStatus(): Promise<{ maintenance: boolean; message: strin
 
 // Public maintenance state for the sign-in pages; contains only the admin's public notice.
 export const getLoginStatus = createServerFn({ method: "GET" }).handler(async () => readLoginStatus());
+
+// The sign-in page asks this first: someone who is still signed in goes straight to the dashboard instead of seeing the form again.
+// Owner's rule: a sign-in lasts 7 days (SESSION_DAYS) and only Logout ends it earlier.
+export const getSignInPage = createServerFn({ method: "GET" }).handler(async () => {
+  setResponseHeader("Cache-Control", "private, no-store");
+  const status = await readLoginStatus();
+  if (!process.env["SESSION_SECRET"]) return { ...status, signedIn: false };
+  const session = await adminSession();
+  // During maintenance only the main admin keeps a session; everyone else sees the notice.
+  const signedIn = Boolean(session.data.unlocked) && (session.data.role === "admin" || !status.maintenance);
+  return { ...status, signedIn };
+});
 
 export const unlockAdmin = createServerFn({ method: "POST" })
   .inputValidator((data) =>
@@ -63,6 +79,10 @@ export const unlockAdmin = createServerFn({ method: "POST" })
         if (result.status === 401 && result.error === "Incorrect authentication code") return { ok: false, twoFactor: true, error: "Incorrect code. Try again." };
         if (result.status === 401 || result.status === 400) return { ok: false };
         if (result.status === 503) return { ok: false, maintenance: true, error: result.error };
+        if (result.status === 403) {
+          const ban = readBan(result.body);
+          if (ban) return { ok: false, banned: true, reason: ban.reason };
+        }
         if (result.status === 403 || result.status === 404) return { ok: false, error: result.error };
         if (result.status === 429) return { ok: false, error: "Too many attempts. Wait a few minutes and try again." };
         return { ok: false, error: "The server could not be reached. Try again." };

@@ -13,13 +13,14 @@ import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.j
 import { applyDefaultCategories, defaultCategories, defaultCategoryOf } from '../bot/default-categories.js';
 import { ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
 import { BUTTON_COLORS, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
+import { hiddenPaymentKeys } from '../bot/deposits.js';
 import { completePurchase, refundPurchase } from '../bot/purchases.js';
 import { tg, TelegramError } from '../bot/telegram.js';
 import { syncCatalog, upstreamConfig } from '../upstream.js';
 
 export const MAX_CATEGORIES = 30;
 // Keys that must never leave the server once saved; the screen only gets a masked hint.
-const SECRET_KEYS = ['fampay_api_key', 'paytm_gateway_api_key', 'store_api_key', DIRECT_KEY];
+const SECRET_KEYS = ['fampay_api_key', 'paytm_gateway_api_key', 'famgateway_api_key', 'store_api_key', DIRECT_KEY];
 const TEXT_KEYS = { store_display_name: 40, support_username: 64, usdt_rate: 12, reseller_upgrade_price: 12, referral_pct: 12, top_buyer_prize: 12,
   spin_balance_pct: 12, spin_coupon_pct: 12, spin_balance_min: 12, spin_balance_max: 12, spin_coupon_min: 12, spin_coupon_max: 12 };
 // Settings that must be a number, with the largest value each may take.
@@ -47,11 +48,12 @@ export const logEvent = (db, botId, line) => db.query('INSERT INTO bot_events(bo
 // A product switched off in the main shop stays listed (disabled: true) so the bot can show it as under maintenance instead of dropping it.
 export async function sellerCatalog(pool, userId) {
   const user = one(await pool.query('SELECT * FROM users WHERE id=$1', [userId]));
-  const products = await pool.query(`SELECT pr.id,pr.name,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock')
+  const products = await pool.query(`SELECT pr.id,pr.name,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock','bantibhaiya')
     AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id=$1) ORDER BY pr.name,pr.id`, [userId]);
   const plans = await pool.query('SELECT * FROM product_plans ORDER BY position,created_at');
   const { quote } = await pricing(pool, user);
-  return products.rows.map(p => ({ id: p.id, name: p.name, source: p.source, disabled: Boolean(p.disabled),
+  // A seller only learns "own stock" or "API": which supplier a product comes from stays with the admin.
+  return products.rows.map(p => ({ id: p.id, name: p.name, source: p.source === 'stock' ? 'stock' : 'upstream', disabled: Boolean(p.disabled),
     plans: plans.rows.filter(pl => pl.product_id === p.id && (p.disabled || !pl.disabled)).map(pl => ({ id: pl.id, label: pl.label, cost_cents: quote(pl).price,
       guild: p.source === 'upstream' && Boolean(pl.needs_guild_id) })) }));   // guild: a Glory launch for a Guild ID, not a key
 }
@@ -387,13 +389,15 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     for (const key of SECRET_KEYS) out[key] = maskSecret(saved[key]);
     // The real admin shop box exists only on bots the admin opened it for.
     if (!req.bot.direct_api) delete out[DIRECT_KEY];
-    res.json({ settings: out, api_auto: !saved.store_api_key, direct_allowed: Boolean(req.bot.direct_api), direct_on: directOn(req.bot) });
+    for (const key of hiddenPaymentKeys(req.bot)) delete out[key];
+    res.json({ settings: out, famgateway: Boolean(req.bot.famgateway), api_auto: !saved.store_api_key, direct_allowed: Boolean(req.bot.direct_api), direct_on: directOn(req.bot) });
   });
   router.post('/ctl/settings', async (req, res) => {
     const { values } = z.object({ values: z.record(z.string(), z.string().max(300)) }).strict().parse(req.body);
     const next = {};
     for (const [key, raw] of Object.entries(values)) {
       const value = raw.trim();
+      if (hiddenPaymentKeys(req.bot).includes(key)) throw new ApiError(400, 'Unknown setting');
       if (key === 'payment_provider') { if (value !== 'fampay' && value !== 'paytm') throw new ApiError(400, 'Choose FamPay or Paytm'); next[key] = value; }
       else if (SWITCH_KEYS.includes(key)) next[key] = value === '1' ? '1' : '0';
       else if (key === DIRECT_KEY && !req.bot.direct_api) throw new ApiError(400, 'Unknown setting');

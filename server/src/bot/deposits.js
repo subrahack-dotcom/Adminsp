@@ -2,6 +2,7 @@
 // the key they saved in Manage My Shop → Payment. Nothing here is shared between bots.
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../db/pool.js';
+import { createFamGateway } from '../famgateway.js';
 import { createPanelPay, PanelPayError } from '../panelpay.js';
 import { queueAlert } from './alerts.js';
 
@@ -20,16 +21,32 @@ export function parseAmountPaise(text) {
   return paise >= MIN_DEPOSIT_PAISE && paise <= MAX_DEPOSIT_PAISE ? paise : null;
 }
 
+/** The gateway a bot's new payments use: famgateway.in while the admin's switch is on for that bot, else PanelPay. */
+export const depositGateway = bot => (bot?.famgateway ? 'famgateway' : 'panelpay');
+// Owner's rule (2026-12-18): the hidden gateway does not work and nothing of it stays saved.
+const GATEWAY_KEYS = { panelpay: ['fampay_api_key', 'paytm_gateway_api_key', 'payment_provider'], famgateway: ['famgateway_api_key'] };
+/** The settings of the gateway this bot does not show: never listed, never saved, erased when the switch changes. */
+export const hiddenPaymentKeys = bot => GATEWAY_KEYS[depositGateway(bot) === 'famgateway' ? 'panelpay' : 'famgateway'];
+/** Run inside the switch's transaction: erases the hidden gateway's saved details and closes its unpaid payments. */
+export async function dropHiddenGateway(client, bot) {
+  await client.query('UPDATE hosted_bots SET settings=settings - $2::text[] WHERE id=$1', [bot.id, hiddenPaymentKeys(bot)]);
+  await client.query("UPDATE bot_deposits SET status='expired',checked_at=now() WHERE bot_id=$1 AND status='pending' AND gateway<>$2", [bot.id, depositGateway(bot)]);
+}
+const gatewayKey = (settings, gateway) => (gateway === 'famgateway' ? settings?.famgateway_api_key : settings?.fampay_api_key);
+const gatewayFor = (gateway, key, fetcher) => (gateway === 'famgateway' ? createFamGateway(key, fetcher) : createPanelPay(key, fetcher));
+
 /** Why this bot cannot take a payment right now, or '' when it can. */
-export function paymentBlock(settings) {
+export function paymentBlock(settings, gateway = 'panelpay') {
   if (settings.payment_maintenance === '1') return 'maintenance';
+  if (gateway === 'famgateway') return settings.famgateway_api_key ? '' : 'no_key';
   if (settings.payment_provider === 'paytm') return 'unsupported';
   return settings.fampay_api_key ? '' : 'no_key';
 }
 
 /** Opens one payment with the bot owner's gateway. Returns { deposit, paymentUrl, upiLink } or { problem }. */
 export async function openDeposit(pool, fetcher, bot, user, amountPaise) {
-  const block = paymentBlock(bot.settings ?? {});
+  const kind = depositGateway(bot);
+  const block = paymentBlock(bot.settings ?? {}, kind);
   if (block) return { problem: block };
   if (!(amountPaise >= MIN_DEPOSIT_PAISE && amountPaise <= MAX_DEPOSIT_PAISE)) return { problem: 'amount' };
   const open = await pool.query("SELECT count(*) AS n FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 AND status='pending'", [bot.id, user.tg_user_id]);
@@ -37,7 +54,7 @@ export async function openDeposit(pool, fetcher, bot, user, amountPaise) {
   const id = randomUUID();
   // The gateway tells payments apart by their exact amount, so it refuses a second unpaid order for the same one
   // (409). The next free amount a paisa higher is used instead, and the customer is credited what they really pay.
-  const gateway = createPanelPay(bot.settings.fampay_api_key, fetcher);
+  const gateway = gatewayFor(kind, gatewayKey(bot.settings, kind), fetcher);
   let made; let paise = amountPaise;
   try {
     for (let tried = 1; ; tried += 1) {
@@ -48,10 +65,14 @@ export async function openDeposit(pool, fetcher, bot, user, amountPaise) {
       }
     }
   } catch (error) { return error instanceof PanelPayError ? { problem: error.code, detail: error.detail } : { problem: 'unreachable', detail: '' }; }
-  const deposit = (await pool.query(`INSERT INTO bot_deposits(id,bot_id,tg_user_id,amount_paise,gateway_order_id,expires_at)
-    VALUES ($1,$2,$3,$4,$5,now()+make_interval(mins => $6)) RETURNING *`, [id, bot.id, user.tg_user_id, paise, made.orderId, ORDER_MINUTES])).rows[0];
+  // famgateway.in names the exact amount to pay itself; that amount is what gets credited.
+  if (made.amountPaise) paise = made.amountPaise;
+  if (!(paise >= MIN_DEPOSIT_PAISE && paise <= MAX_DEPOSIT_PAISE)) return { problem: 'bad_reply', detail: 'the gateway asked for an amount this shop does not accept' };
+  const minutes = made.minutes ?? ORDER_MINUTES;
+  const deposit = (await pool.query(`INSERT INTO bot_deposits(id,bot_id,tg_user_id,amount_paise,gateway_order_id,expires_at,gateway)
+    VALUES ($1,$2,$3,$4,$5,now()+make_interval(mins => $6),$7) RETURNING *`, [id, bot.id, user.tg_user_id, paise, made.orderId, minutes, kind])).rows[0];
   await queueAlert(pool, bot.id, 'deposit', deposit.id, deposit.tg_user_id, { amount_paise: deposit.amount_paise, reference: deposit.gateway_order_id });
-  return { deposit, paymentUrl: made.paymentUrl, upiLink: made.upiLink, note: made.note };
+  return { deposit, paymentUrl: made.paymentUrl, upiLink: made.upiLink, note: made.note, minutes };
 }
 
 /** Adds the money to the customer's wallet exactly once; a second confirmation changes nothing. */
@@ -75,9 +96,15 @@ export async function creditDeposit(pool, id) {
  */
 export async function checkDeposit(pool, fetcher, bot, deposit) {
   if (deposit.status !== 'pending') return { state: deposit.status, credited: false };
-  const key = bot.settings?.fampay_api_key;
+  const kind = deposit.gateway === 'famgateway' ? 'famgateway' : 'panelpay';
+  // A payment of the gateway that is hidden now is closed, never asked about: that gateway does not work here any more.
+  if (kind !== depositGateway(bot)) {
+    await pool.query("UPDATE bot_deposits SET status='expired',checked_at=now() WHERE id=$1 AND status='pending'", [deposit.id]);
+    return { state: 'expired', credited: false };
+  }
+  const key = gatewayKey(bot.settings, kind);
   let seen = 'pending';
-  if (key) { try { seen = await createPanelPay(key, fetcher).check(deposit.gateway_order_id, deposit.amount_paise); } catch { seen = 'unknown'; } }
+  if (key) { try { seen = await gatewayFor(kind, key, fetcher).check(deposit.gateway_order_id, deposit.amount_paise); } catch { seen = 'unknown'; } }
   if (seen === 'paid') { const done = await creditDeposit(pool, deposit.id); return { state: 'paid', credited: done.credited, wallet: done.wallet }; }
   const late = Date.now() - new Date(deposit.expires_at).getTime();
   // An unanswered check does not close a payment for a full day: the customer may have paid.

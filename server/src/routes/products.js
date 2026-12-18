@@ -4,10 +4,11 @@ import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { audit, idSchema, money, one, paged, pagination, text, toCents } from '../validation.js';
+import { readSettings, writeSetting } from '../settings.js';
 
-export const SOURCE_IDS = ['stock','upstream','haxxcker','license','apex','seller','elitehaxx','dolphin'];
+export const SOURCE_IDS = ['stock','upstream','bantibhaiya','haxxcker','license','apex','seller','elitehaxx','dolphin'];
 const planSchema = z.object({ id: idSchema.optional(), label: z.string().trim().min(1).max(60), price: money,
-  resellerPrice: money.nullable().optional(), sourcePlanId: z.string().trim().max(100).default('') }).strict();
+  resellerPrice: money.nullable().optional(), proPrice: money.nullable().optional(), sourcePlanId: z.string().trim().max(100).default('') }).strict();
 const fields = { name: text, badge: z.string().trim().max(60), source: z.enum(SOURCE_IDS), sourceRef: z.string().trim().max(100),
   active: z.boolean(), resetEnabled: z.boolean(), plans: z.array(planSchema).min(1).max(30) };
 
@@ -27,10 +28,27 @@ async function savePlans(client, productId, plans) {
   for (const id of existing.filter(id => !keep.includes(id))) await client.query('DELETE FROM product_plans WHERE id=$1', [id]);
   let position = 0;
   for (const plan of plans) {
-    const values = [plan.label, toCents(plan.price), plan.resellerPrice ? toCents(plan.resellerPrice) : null, plan.sourcePlanId, position++];
-    if (plan.id) await client.query('UPDATE product_plans SET label=$2,price_cents=$3,reseller_price_cents=$4,source_plan_id=$5,position=$6 WHERE id=$1', [plan.id, ...values]);
-    else await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,reseller_price_cents,source_plan_id,position) VALUES ($1,$2,$3,$4,$5,$6,$7)', [randomUUID(), productId, ...values]);
+    const values = [plan.label, toCents(plan.price), plan.resellerPrice ? toCents(plan.resellerPrice) : null, plan.sourcePlanId, position++, plan.proPrice ? toCents(plan.proPrice) : null];
+    if (plan.id) await client.query('UPDATE product_plans SET label=$2,price_cents=$3,reseller_price_cents=$4,source_plan_id=$5,position=$6,pro_price_cents=$7 WHERE id=$1', [plan.id, ...values]);
+    else await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,reseller_price_cents,source_plan_id,position,pro_price_cents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [randomUUID(), productId, ...values]);
   }
+}
+
+// Individual margins are saved per plan id; a deleted plan's margin goes with it so it cannot come back on a later plan.
+async function dropPlanMargins(client, planIds) {
+  if (!planIds.length) return;
+  for (const [lock, key] of [['upstream-settings', 'upstream_plan_margins'], ['banti-settings', 'banti_plan_margins']]) {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [lock]);
+    const saved = (await readSettings(client, [key]))[key] ?? {};
+    const kept = Object.fromEntries(Object.entries(saved).filter(([id]) => !planIds.includes(id)));
+    if (Object.keys(kept).length !== Object.keys(saved).length) await writeSetting(client, key, kept);
+  }
+}
+async function deleteProducts(client, ids) {
+  const plans = (await client.query('SELECT id FROM product_plans WHERE product_id = ANY($1::uuid[])', [ids])).rows.map(r => r.id);
+  const gone = await client.query('DELETE FROM products WHERE id = ANY($1::uuid[]) RETURNING id,name', [ids]);
+  await dropPlanMargins(client, plans);
+  return gone.rows;
 }
 
 export function productsRouter(pool) {
@@ -73,10 +91,24 @@ export function productsRouter(pool) {
   router.delete('/:id', async (req, res) => {
     const id = idSchema.parse(req.params.id);
     await transaction(pool, async client => {
-      const row = one(await client.query('DELETE FROM products WHERE id=$1 RETURNING name', [id]));
+      const row = (await deleteProducts(client, [id]))[0];
+      if (!row) throw new ApiError(404, 'Record not found');
       await audit(client, req, 'product_delete', 'product', id, { name: row.name });
     });
     res.status(204).end();
+  });
+  // Deletes the ticked products, or with all:true every product matching the search (every product when the search is empty).
+  router.post('/bulk-delete', async (req, res) => {
+    const input = z.object({ ids: z.array(idSchema).min(1).max(5000).optional(), all: z.literal(true).optional(), q: z.string().trim().max(200).optional() }).strict()
+      .refine(v => Boolean(v.ids) !== Boolean(v.all), 'Choose the products to delete').parse(req.body);
+    const deleted = await transaction(pool, async client => {
+      const q = (input.q ?? '').toLowerCase();
+      const ids = input.ids ?? (await client.query('SELECT id FROM products WHERE strpos(lower(name),$1)>0 OR strpos(lower(badge),$1)>0', [q])).rows.map(r => r.id);
+      const gone = ids.length ? await deleteProducts(client, ids) : [];
+      await audit(client, req, 'product_bulk_delete', 'product', null, { deleted: gone.length, names: gone.slice(0, 20).map(r => r.name) });
+      return gone.length;
+    });
+    res.json({ deleted });
   });
   // Sellers who pay a special price for any plan of this product.
   router.get('/:id/custom-prices', async (req, res) => {

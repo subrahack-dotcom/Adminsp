@@ -1,12 +1,35 @@
 import { useRef, useState, type ReactNode } from "react";
+import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
 import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, newKey, useAction, useAdmin, useAdminQuery, when, type Paged } from "./core";
 
 export type User = {
-  id: string; username: string; status: "active" | "banned"; balance_cents: string; bot_credit_cents?: string; parent_id: string | null; parent_username: string | null;
-  tier: "user" | "reseller" | "pro"; can_add_funds: boolean; can_sub_sellers: boolean; api_enabled: boolean; api_rate_limit: number | null;
+  id: string; username: string; status: "active" | "banned"; ban_reason?: string | null; balance_cents: string; bot_credit_cents?: string; parent_id: string | null; parent_username: string | null;
+  tier: "user" | "reseller" | "pro"; can_add_funds: boolean; can_sub_sellers: boolean; sub_famgateway?: boolean; sub_own_rate?: boolean; api_enabled: boolean; api_rate_limit: number | null;
   deposit_rate_bp: number; sub_count: string; deposited_cents: string; created_at: string;
 };
 const rate = (bp: number) => String(Number((bp / 10000).toFixed(4)));
+
+/** Ban with a reason: the user reads the reason on the sign-in page after entering the right password. */
+function BanModal({ user }: { user: User }) {
+  const { call, closeModal, toast } = useAdmin();
+  const { run, busy } = useAction();
+  const [reason, setReason] = useState("");
+  async function ban() {
+    const draft = banDraft(reason);
+    if (!draft.ok) return toast(draft.error, "bad");
+    if (await run(async () => { await call("PATCH", `/users/${user.id}`, { body: { status: "banned", banReason: draft.reason } }); return true; }, "User banned")) closeModal();
+  }
+  return (
+    <Modal title="Ban user">
+      <div className="note" style={{ fontSize: 13, marginBottom: 10 }}><b>{user.username}</b> will not be able to sign in, buy keys or use the API. Their balance and history are kept.</div>
+      <textarea className="tx" aria-label="Ban reason" style={{ height: 80, padding: "10px 12px" }} maxLength={BAN_REASON_MAX} placeholder="Reason (the user sees this on the sign-in page)" value={reason} onChange={(e) => setReason(e.target.value)} />
+      <div className="row" style={{ marginTop: 12 }}>
+        <button className="btn ghost sm" onClick={closeModal}>Cancel</button>
+        <button className="btn red sm" disabled={busy} onClick={() => void ban()}>Ban</button>
+      </div>
+    </Modal>
+  );
+}
 
 export function Confirm({ title, text, yes, danger, onYes }: { title: string; text: ReactNode; yes: string; danger?: boolean; onYes: () => Promise<unknown> }) {
   const { closeModal } = useAdmin();
@@ -70,7 +93,7 @@ function BalanceModal({ user, bot = false }: { user: User; bot?: boolean }) {
 function AccessModal({ user }: { user: User }) {
   const { call } = useAdmin();
   const { run, busy } = useAction();
-  const [state, setState] = useState({ tier: user.tier, canAddFunds: user.can_add_funds, canSubSellers: user.can_sub_sellers, apiEnabled: user.api_enabled });
+  const [state, setState] = useState({ tier: user.tier, canAddFunds: user.can_add_funds, canSubSellers: user.can_sub_sellers, apiEnabled: user.api_enabled, subFamgateway: Boolean(user.sub_famgateway), subOwnRate: Boolean(user.sub_own_rate) });
   const save = (patch: Partial<typeof state>) => { setState((s) => ({ ...s, ...patch })); void run(() => call("PATCH", `/users/${user.id}`, { body: patch }), "Saved"); };
   return (
     <Modal title={<>Access · {user.username}</>}>
@@ -83,12 +106,14 @@ function AccessModal({ user }: { user: User }) {
       <div className="note" style={{ margin: "8px 0" }}>Resellers and Pro Resellers pay the 👑 price of a plan when it has one.</div>
       <div className="sw"><b style={{ fontSize: 13 }}>Add Funds</b><Toggle label="Add Funds" on={state.canAddFunds} disabled={busy} onChange={(v) => save({ canAddFunds: v })} /></div>
       <div className="sw"><b style={{ fontSize: 13 }}>Sub-Sellers</b><Toggle label="Sub-Sellers" on={state.canSubSellers} disabled={busy} onChange={(v) => save({ canSubSellers: v })} /></div>
+      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller FamGateway</b><div className="note">{state.subFamgateway ? "FamGateway only" : "PanelPay only"} for this seller's sub-seller payments. Switching erases the other gateway's saved key.</div></span><Toggle label="Sub-seller FamGateway" on={state.subFamgateway} disabled={busy} onChange={(v) => save({ subFamgateway: v })} /></div>}
+      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller own ₹ rate</b><div className="note">{state.subOwnRate ? "This seller sets their own rupees for $1" : "Rate box hidden - your own rupee rate is charged"} for sub-seller payments</div></span><Toggle label="Sub-seller own ₹ rate" on={state.subOwnRate} disabled={busy} onChange={(v) => save({ subOwnRate: v })} /></div>}
       <div className="sw"><b style={{ fontSize: 13 }}>API Access</b><Toggle label="API Access" on={state.apiEnabled} disabled={busy} onChange={(v) => save({ apiEnabled: v })} /></div>
     </Modal>
   );
 }
 
-type PriceRow = { plan_id: string; product_id: string; product_name: string; label: string; price_cents: string; reseller_price_cents: string | null; custom_price_cents: string | null };
+type PriceRow = { plan_id: string; product_id: string; product_name: string; label: string; price_cents: string; reseller_price_cents: string | null; pro_price_cents?: string | null; custom_price_cents: string | null };
 export function PricesModal({ user }: { user: Pick<User, "id" | "username"> }) {
   const { call, toast } = useAdmin();
   const { run, busy } = useAction();
@@ -110,7 +135,7 @@ export function PricesModal({ user }: { user: Pick<User, "id" | "username"> }) {
         <div key={row.plan_id}>
           {rows[index - 1]?.product_id !== row.product_id ? <span className="lbl">{row.product_name}</span> : null}
           <div className="row" style={{ marginBottom: 6 }}>
-            <div className="note" style={{ flex: 2 }}>{row.label} · {money(row.price_cents)}{row.reseller_price_cents !== null ? ` · 👑${money(row.reseller_price_cents)}` : ""}</div>
+            <div className="note" style={{ flex: 2 }}>{row.label} · {money(row.price_cents)}{row.reseller_price_cents !== null ? ` · 👑${money(row.reseller_price_cents)}` : ""}{row.pro_price_cents != null ? ` · ⭐${money(row.pro_price_cents)}` : ""}</div>
             <input className="tx" inputMode="decimal" aria-label={`Special price for ${row.product_name} ${row.label}`} placeholder={row.custom_price_cents !== null ? (Number(row.custom_price_cents) / 100).toFixed(2) : "normal"}
               value={draft[row.plan_id] ?? (row.custom_price_cents !== null ? (Number(row.custom_price_cents) / 100).toFixed(2) : "")} onChange={(e) => setDraft((d) => ({ ...d, [row.plan_id]: e.target.value }))} />
             <button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => void save(row)}>Save</button>
@@ -249,6 +274,7 @@ function UserCard({ user }: { user: User }) {
         {user.parent_id ? <span className="tag p">SUB</span> : null}
         {banned ? <span className="tag r">BANNED</span> : null}
       </div>
+      {banned && user.ban_reason ? <div className="st"><span style={{ overflowWrap: "anywhere" }}>🚫 Ban reason: <b>{user.ban_reason}</b></span></div> : null}
       {Number(user.sub_count) > 0 ? (
         <div className="st"><span><Ei n="users" /> {user.sub_count} sub-seller{Number(user.sub_count) === 1 ? "" : "s"}</span>
           <button className="ib" style={{ height: 30, flex: "none", padding: "0 10px" }} onClick={() => openModal(<SubsModal user={user} />)}>View</button></div>
@@ -267,9 +293,10 @@ function UserCard({ user }: { user: User }) {
         <button className="ib" onClick={() => openModal(<DepositRateModal user={user} />)}>💱 Deposit Rate</button>
         <button className="ib" onClick={() => openModal(<ApiModal user={user} />)}><Ei n="api" /> API</button>
         <button className="ib o" onClick={() => openModal(<PasswordModal min={6} title={<>Password · {user.username}</>} onSave={(password) => run(() => call("POST", `/users/${user.id}/password`, { body: { password } }), "Password changed")} />)}><Ei n="key" /> Password</button>
-        <button className="ib r" onClick={() => openModal(<Confirm title={banned ? "Unban user" : "Ban user"} yes={banned ? "Unban" : "Ban"} danger={!banned}
-          text={banned ? <>Let <b>{user.username}</b> use the shop again?</> : <><b>{user.username}</b> will not be able to buy keys or use the API. Their balance and history are kept.</>}
-          onYes={() => run(() => call("PATCH", `/users/${user.id}`, { body: { status: banned ? "active" : "banned" } }), banned ? "User unbanned" : "User banned")} />)}>{banned ? "✅ Unban" : "🚫 Ban"}</button>
+        <button className="ib r" onClick={() => openModal(banned
+          ? <Confirm title="Unban user" yes="Unban" text={<>Let <b>{user.username}</b> use the shop again?</>}
+              onYes={() => run(() => call("PATCH", `/users/${user.id}`, { body: { status: "active" } }), "User unbanned")} />
+          : <BanModal user={user} />)}>{banned ? "✅ Unban" : "🚫 Ban"}</button>
         <button className="ib r" aria-label={`Delete ${user.username}`} onClick={() => openModal(<Confirm title="Delete user" yes="Delete" danger text={<>Delete <b>{user.username}</b> forever? Users with a balance, sales or payments cannot be deleted — ban them instead.</>}
           onYes={() => run(() => call("DELETE", `/users/${user.id}`), "User deleted")} />)}><Ei n="trash" /></button>
       </div>

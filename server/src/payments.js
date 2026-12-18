@@ -112,6 +112,8 @@ export function paymentsRouter(pool, { fetcher = fetch, env = process.env } = {}
   router.post('/', async (req, res) => {
     const user = await activeUser(req);
     if (!user.can_add_funds) throw new ApiError(403, 'Add Funds is switched off for this account');
+    // A sub-seller's money goes to their seller's gateway (sub-funds.js), never to the shop's.
+    if (user.parent_id) throw new ApiError(403, 'Add funds through your seller');
     const input = z.object({ amount: money }).strict().parse(req.body);
     const q = quote(user, await publicSettings(pool), input.amount);
     if (!gateway.ready) throw new ApiError(503, 'UPI payments are not connected yet');

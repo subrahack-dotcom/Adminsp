@@ -11,6 +11,8 @@ import { resellerRouter } from './reseller.js';
 import { paymentsRouter } from '../payments.js';
 import { subSellersRouter } from './subsellers.js';
 import { hostingRouter } from './hosting.js';
+import { subPaymentsRouter, subStartCents } from '../sub-funds.js';
+import { complaintsRouter } from '../complaints.js';
 
 // Browser dashboard for one shop user. Every record is scoped to the session's verified user id.
 export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) {
@@ -26,7 +28,7 @@ export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) 
     const settings = await publicSettings(pool);
     res.json({ ...user, settings: { shopName: settings.shop_name, inrPerUsd: settings.inr_per_usd,
       usdtToInr: settings.usdt_to_inr, proInrPerUsd: settings.pro_inr_per_usd, addFundsMap: settings.add_funds_map,
-      subSellerStartBalance: settings.subseller_start_balance, maintenanceOn: settings.maintenance_on,
+      subSellerStartBalance: subStartCents(settings) / 100, maintenanceOn: settings.maintenance_on,
       maintenanceMessage: settings.maintenance_message, apiDefaultLimit: settings.api_default_limit } });
   });
   // Read-only counters for the Statistics and API Access screens; scoped to the signed-in user.
@@ -127,7 +129,9 @@ export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) 
   router.use('/payments', paymentsRouter(pool, { fetcher, env }));
   // Creating a sub-seller stays in the shared seller routes below; everything else about them is here.
   router.use('/sub-sellers', subSellersRouter(pool));
+  router.use('/sub-payments', subPaymentsRouter(pool, { fetcher }));
   router.use('/hosting', hostingRouter(pool, { fetcher }));
+  router.use('/complaints', complaintsRouter(pool));
   router.use(resellerRouter(pool, { portal: true, fetcher }));
   return router;
 }
