@@ -5,6 +5,7 @@ import { botTabs } from "@/components/hosting/bot-panel";
 const TOKEN = "987654321:BBHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
 const base: AlertsForm = { on: true, token: TOKEN, send_admin: true, extra_ids: [], events: {} };
 
+const ids = (notify: boolean, alerts: boolean) => botTabs(notify, alerts).map(([id]) => id);
 describe("admin alerts form", () => {
   it("can be saved switched off with nothing filled in", () => {
     expect(alertsProblem({ ...base, on: false, token: "" }, false)).toBeNull();
@@ -22,7 +23,6 @@ describe("admin alerts form", () => {
     expect(tidyIds([" 5400113187 ", "", "5400113187", "8615384039"])).toEqual(["5400113187", "8615384039"]);
   });
   it("shows the Alerts tab only on a bot the admin opened alerts for", () => {
-    const ids = (notify: boolean, alerts: boolean) => botTabs(notify, alerts).map(([id]) => id);
     expect(ids(false, false)).not.toContain("alr");
     expect(ids(true, false)).not.toContain("alr");
     expect(ids(false, true)).toContain("alr");

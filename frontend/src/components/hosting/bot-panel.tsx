@@ -26,11 +26,11 @@ const TABS: [TabId, string][] = [["dash", "📊 Sales"], ["prod", "📦 Products
 /** The Notify tab exists only on bots the admin opened purchase notifications for, the Alerts tab only on bots the admin opened admin alerts for. */
 export const botTabs = (notifyAllowed: boolean, alertsAllowed = false) => TABS.filter(([id]) => (id !== "ntf" || notifyAllowed) && (id !== "alr" || alertsAllowed));
 
+const st = (label: string, value: string | number, cls = "stc") => <div className={cls}><div className="note">{em(label)}</div><b>{value}</b></div>;
 function SalesTab({ base }: { base: string }) {
   const q = useAdminQuery<Dashboard>(`${base}/ctl/dashboard`);
   const d = q.data;
   if (!d) return q.error ? <LoadError error={q.error} /> : <Loading />;
-  const st = (label: string, value: string | number, cls = "stc") => <div className={cls}><div className="note">{em(label)}</div><b>{value}</b></div>;
   return <>
     <div className="sec">SALES</div><div className="grid2">
       {st("💰 Total revenue", rupee(d.revenue_inr), "stc hl")}{st("📅 Revenue today", rupee(d.revenue_today_inr))}{st("🛒 Orders today", d.orders_today)}

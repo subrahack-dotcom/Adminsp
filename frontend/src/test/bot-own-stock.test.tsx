@@ -17,12 +17,12 @@ const plan = { id: "pl1", label: "1 Month", price: 199, stock: 2, sold: 3 };
 const product = { id: "p1", name: "Netflix", plans: [plan] };
 const show = (ui: ReactNode) => render(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>);
 
+const many = (n: number) => Array.from({ length: n }, (_, i) => `K${i}`);
 describe("own stock rules (same as the server's)", () => {
   it("takes one key per line, trimmed, without empty lines or repeats", () => {
     expect(tidyKeys(" KEY-1 \r\n\nKEY-2\nKEY-1\n  \n")).toEqual(["KEY-1", "KEY-2"]);
   });
   it("accepts up to 500 keys at once and refuses none, 501, or a key longer than 500 characters", () => {
-    const many = (n: number) => Array.from({ length: n }, (_, i) => `K${i}`);
     expect(keysProblem([])).toBe("Paste at least one key, one per line");
     expect(keysProblem(many(500))).toBeNull();
     expect(keysProblem(many(501))).toBe("Add at most 500 keys at a time");

@@ -24,7 +24,7 @@ describe("Admin: Bantibhaiya Shop card", () => {
     mocks.call.mockResolvedValue({ updated: 0 });
     render(<BantiShopCard />);
     expect(screen.getByText("NOT CONNECTED")).toBeTruthy();
-    expect((screen.getByRole("button", { name: /Test connection/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Test connection/ }).disabled).toBe(true);
     type("Bantibhaiya API key", "my-api-key"); type("Bantibhaiya master key", "my-master"); type("Rupees per credit", "15");
     expect(screen.getByText(/1 credit = ₹15 = \$0\.60/)).toBeTruthy();
     type("Margin percent", "10"); type("Reseller margin percent", "5"); type("Pro Reseller fixed margin", "0.1");
@@ -46,8 +46,8 @@ describe("Admin: Bantibhaiya Shop card", () => {
     mocks.call.mockResolvedValue({ ok: true, products: 12 });
     render(<BantiShopCard />);
     expect(screen.getByText("CONNECTED · 4 PLANS")).toBeTruthy();
-    expect((screen.getByLabelText("Bantibhaiya API key") as HTMLInputElement).placeholder).toBe("Saved ••••7890 — type to replace");
-    expect((screen.getByLabelText("Bantibhaiya API key") as HTMLInputElement).value).toBe("");
+    expect(screen.getByLabelText<HTMLInputElement>("Bantibhaiya API key").placeholder).toBe("Saved ••••7890 — type to replace");
+    expect(screen.getByLabelText<HTMLInputElement>("Bantibhaiya API key").value).toBe("");
     fireEvent.click(screen.getByRole("button", { name: /Test connection/ }));
     await waitFor(() => expect(screen.getByText("Connected. The shop answered with 12 products.")).toBeTruthy());
     expect(mocks.call).toHaveBeenCalledWith("POST", "/sources/banti/test");

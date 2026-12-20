@@ -129,19 +129,19 @@ body.user-portal-body { --portal-gold: oklch(0.79 0.1 70); --portal-white: oklch
 .user-portal .generator-card .plan-pick-btn:disabled { opacity: .6; cursor: default; border-color: rgb(122,74,38); }
 .user-portal .generator-card .plan-pick-btn b { margin-left: 4px; }
 .user-portal .generator-card .plan-list { list-style: none; margin: 8px 0 0; padding: 0; border: 1.5px solid var(--line); border-radius: 14px; overflow: hidden; background: linear-gradient(rgb(30,18,9), rgb(14,8,4)); box-shadow: rgba(0,0,0,.6) 0 6px 18px; }
-.user-portal .generator-card .plan-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; padding: 0 16px; cursor: pointer; font-size: 15px; color: var(--txt); border-top: 1px solid rgba(228,173,109,.15); }
+.user-portal .generator-card .plan-list [role="option"] { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; padding: 0 16px; cursor: pointer; font-size: 15px; color: var(--txt); border-top: 1px solid rgba(228,173,109,.15); }
 .user-portal .generator-card .plan-list { max-height: 360px; overflow-y: auto; }
-.user-portal .generator-card .plan-list li:hover { background: rgba(228,173,109,.08); }
-.user-portal .generator-card .plan-list li:first-child { border-top: 0; }
-.user-portal .generator-card .plan-list li.on { background: rgba(228,173,109,.14); }
-.user-portal .generator-card .plan-list li b { color: #fff4e0; font-weight: 700; white-space: nowrap; }
+.user-portal .generator-card .plan-list [role="option"]:hover { background: rgba(228,173,109,.08); }
+.user-portal .generator-card .plan-list [role="option"]:first-child { border-top: 0; }
+.user-portal .generator-card .plan-list [role="option"].on { background: rgba(228,173,109,.14); }
+.user-portal .generator-card .plan-list [role="option"] b { color: #fff4e0; font-weight: 700; white-space: nowrap; }
 .user-portal .generator-card .product-off { margin-top: 14px; padding: 16px; border-radius: 14px; text-align: center; font-weight: 700; color: #ff8a8a; background: #2a0e0e; border: 1px solid #6b1f1f; }
 .user-portal .generator-card .pick-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .user-portal .generator-card .plan-list .off-tag { font-style: normal; color: #ff8a8a; }
 .user-portal .pick-veil { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; padding: 12px 12%; }
 .user-portal .pick-sheet { list-style: none; margin: 0; padding: 0; width: 100%; max-width: 420px; max-height: 100%; overflow-y: auto; background: #2a2a2c; border-radius: 22px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
-.user-portal .pick-sheet li { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 66px; padding: 10px 16px 10px 18px; color: #f2f2f2; font-size: 17px; line-height: 1.3; text-transform: uppercase; cursor: pointer; border-top: 1px solid #3c3c3f; }
-.user-portal .pick-sheet li:first-child { border-top: 0; }
+.user-portal .pick-sheet [role="option"] { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 66px; padding: 10px 16px 10px 18px; color: #f2f2f2; font-size: 17px; line-height: 1.3; text-transform: uppercase; cursor: pointer; border-top: 1px solid #3c3c3f; }
+.user-portal .pick-sheet [role="option"]:first-child { border-top: 0; }
 .user-portal .pick-sheet .radio { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #d9d9d9; box-sizing: border-box; }
 .user-portal .pick-sheet .radio.on { border-color: #e4ad6d; box-shadow: inset 0 0 0 4px #2a2a2c, inset 0 0 0 11px #e4ad6d; }
 .user-portal .offer-check { position: absolute; right: -8px; bottom: -10px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 900; font-size: 14px; color: #fff; background: linear-gradient(145deg,#e4ad6d,#a85b23); border: 2px solid #fff4e0; }

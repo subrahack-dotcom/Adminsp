@@ -15,13 +15,13 @@ const small: CSSProperties = { height: 34, padding: "0 10px", flex: "none" };
 // The chosen one of a set of choices is filled in, so it is clear at a glance which is picked.
 const choice = (picked: boolean): CSSProperties => ({ textTransform: "none", padding: "8px 12px", fontWeight: 800, ...(picked ? { background: "#c98a4b", borderColor: "#fff", color: "#1a1205" } : { opacity: 0.75 }) });
 
-/** The screen as it will look in Telegram. Tapping a button that leads to another screen of the list opens that screen here. */
-function Preview({ screen, draft, emojis, known, onOpen }: { screen: DesignScreen; draft: ScreenDraft; emojis: BotEmoji[]; known: (id: string) => boolean; onOpen: (id: string) => void }) {
-  const emojiOf = (n: number | undefined) => (n ? emojis.find((e) => e.n === n) : undefined);
-  const pill = (label: string, color: DesignColor, key: string, extra: { onClick?: () => void; dim?: boolean; id?: string; icon?: BotEmoji | undefined }) => (
+const pill = (label: string, color: DesignColor, key: string, extra: { onClick?: () => void; dim?: boolean; id?: string; icon?: BotEmoji | undefined }) => (
     <button type="button" key={key} disabled={!extra.onClick} onClick={extra.onClick} data-color={color} {...(extra.id ? { "data-button": extra.id } : {})}
       style={{ flex: "1 1 0", minWidth: 0, border: 0, borderRadius: 8, padding: "9px 6px", background: shadeOf(color), color: "#fff", fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
         opacity: extra.dim ? 0.55 : 1, cursor: extra.onClick ? "pointer" : "default" }}>{extra.icon ? <><EmojiPic emoji={extra.icon} size={16} />{" "}</> : null}{label}{extra.onClick ? " ›" : ""}</button>);
+/** The screen as it will look in Telegram. Tapping a button that leads to another screen of the list opens that screen here. */
+function Preview({ screen, draft, emojis, known, onOpen }: { screen: DesignScreen; draft: ScreenDraft; emojis: BotEmoji[]; known: (id: string) => boolean; onOpen: (id: string) => void }) {
+  const emojiOf = (n: number | undefined) => (n ? emojis.find((e) => e.n === n) : undefined);
   return <div data-testid="design-preview" style={{ background: "#0e1621", borderRadius: 14, padding: 10 }}>
     <div data-testid="design-preview-text" style={{ background: "#182533", color: "#fff", borderRadius: 12, padding: "9px 11px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 13.5, lineHeight: 1.4 }}>
       {previewParts(draft.text, screen.fields).map((p, i) => p.emoji ? (() => { const e = emojiOf(p.emoji); return e ? <span key={i} data-emoji={e.n}><EmojiPic emoji={e} size={18} /></span> : null; })() : <span key={i} style={{ fontWeight: p.bold ? 800 : 400, fontStyle: p.italic ? "italic" : "normal",
@@ -109,12 +109,15 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const screen = data.screens.find((s) => s.id === screenId) ?? data.screens[0];
   if (!screen) return <div className="note">Nothing to design yet.</div>;
-  const draftFor = (s: DesignScreen) => drafts[s.id] ?? standardDraft(s);
+  // A screen with no draft yet is shown as the bot has it saved, never as a reset would leave it.
+  const draftFor = (s: DesignScreen) => drafts[s.id] ?? draftOf(s.text, s.rows, s.default_rows);
   const draft = draftFor(screen);
   const set = (patch: Partial<ScreenDraft>) => setDrafts({ ...drafts, [screen.id]: { ...draft, ...patch } });
   const go = (id: string) => { setScreenId(id); setOpenId(null); };
   const bodyOf = (all: (s: DesignScreen) => ScreenDraft) => ({ screens: Object.fromEntries(data.screens.map((s) => [s.id, screenBody(all(s))])) });
   // Compared with what the server holds, so the note disappears by itself once a save is back.
+  // A bot owner's reset goes back to the shop's default design; the admin's own page goes back to the standard one.
+  const plain = !shared && data.screens.some((x) => x.reset_text !== undefined) ? "default" : "standard";
   const dirty = JSON.stringify(bodyOf(draftFor)) !== JSON.stringify(bodyOf((s) => draftOf(s.text, s.rows, s.default_rows)));
 
   // Puts text where the cursor is; with `close`, wraps what is selected.
@@ -146,14 +149,14 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
     await act("save", () => call("POST", `${base}/ctl/design`, { body: bodyOf(all) }), done);
   }
   async function resetAll() {
-    if (!window.confirm(shared ? "Put every screen of the default design back to the standard design?" : "Put every screen of your bot back to the standard design?")) return;
+    if (!window.confirm(shared ? "Put every screen of the default design back to the standard design?" : `Put every screen of your bot back to the ${plain} design?`)) return;
     setDrafts(Object.fromEntries(data.screens.map((s) => [s.id, standardDraft(s)]))); setOpenId(null);
-    await save(standardDraft, shared ? "New bots start with the standard design again" : "Your bot is back to the standard design");
+    await save(standardDraft, shared ? "New bots start with the standard design again" : `Your bot is back to the ${plain} design`);
   }
 
   return <>
     <div className="card"><h3>{shared ? "🎨 Default design for new bots" : "🎨 Design your bot"}</h3>
-      {shared ? <div className="note" style={{ marginBottom: 8 }}>Set how every new bot looks on each screen. A bot gets this design at the moment it is created, and its owner can still change it afterwards. Bots that already exist are not changed. Nothing is saved until you press <b>Save design</b>.</div>
+      {shared ? <div className="note" style={{ marginBottom: 8 }}>Set how every new bot looks on each screen. A bot gets this design at the moment it is created, and its owner can still change it afterwards. Bots that already exist are not changed by themselves; when an owner resets a screen, it goes back to this design. Nothing is saved until you press <b>Save design</b>.</div>
         : <div className="note" style={{ marginBottom: 8 }}>Change what your customers read and how the buttons look on each screen of your bot. Only the look changes: every button keeps doing its own job. Nothing reaches your bot until you press <b>Save design</b>.</div>}
       <span className="lbl">Screen</span>
       <div role="tablist" aria-label="Screen" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{data.screens.map((s) =>
@@ -206,12 +209,12 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
       {draft.hidden.length ? <><span className="lbl">Hidden buttons</span>
         {draft.hidden.map((b) => <div className="sw" key={b.id}><div style={{ minWidth: 0 }}><b style={{ opacity: 0.7 }}>{b.label}</b><div className="note">Not shown in your bot</div></div>
           <button type="button" className="ib" style={small} aria-label={`Show ${b.label}`} onClick={() => unhide(b.id)}>Show again</button></div>)}</> : null}
-      <button type="button" className="ib" style={{ ...small, marginTop: 10 }} disabled={isStandard(screen, draft)} onClick={() => { set(standardDraft(screen)); setOpenId(null); }}>Put this screen back to standard</button>
+      <button type="button" className="ib" style={{ ...small, marginTop: 10 }} disabled={isStandard(screen, draft)} onClick={() => { set(standardDraft(screen)); setOpenId(null); }}>Put this screen back to {plain}</button>
     </div>
 
     {dirty ? <div className="note" data-testid="design-unsaved" style={{ color: "#fcd34d", marginBottom: 8 }}>{shared ? "Not saved yet. New bots still get the old default until you press Save design." : "Not saved yet. Your bot still shows the old design until you press Save design."}</div> : null}
     <button className="btn" disabled={busy !== null} onClick={() => void save()}><Busy on={busy === "save"} text="SAVING">💾 Save design</Busy></button>
-    <button type="button" className="ib r" style={{ ...small, marginTop: 10 }} disabled={busy !== null} onClick={() => void resetAll()}>Reset every screen to the standard design</button>
+    <button type="button" className="ib r" style={{ ...small, marginTop: 10 }} disabled={busy !== null} onClick={() => void resetAll()}>Reset every screen to the {plain} design</button>
   </>;
 }
 

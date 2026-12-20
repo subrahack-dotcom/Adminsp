@@ -30,7 +30,7 @@ export function BantiShopCard() {
   </div>;
   if (!d) return null;
   const dirty = durationMargins !== null || draft !== null || url !== null || rate !== null || !!apiKey || !!masterKey;
-  const defaultMargin: Margin = { pct: d.markupPct, fixed: d.markupFixed, ...(d.markupTiers ?? {}) };
+  const defaultMargin: Margin = { pct: d.markupPct, fixed: d.markupFixed, ...d.markupTiers };
   const saved = marginDraft(defaultMargin);
   const typedRate = rate ?? (d.creditInr > 0 ? String(d.creditInr) : "");
   const clear = () => { setUrl(null); setApiKey(""); setMasterKey(""); setRate(null); setDraft(null); setDurationMargins(null); };

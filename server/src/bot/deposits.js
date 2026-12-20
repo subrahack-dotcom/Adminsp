@@ -10,6 +10,12 @@ export const MIN_DEPOSIT_PAISE = 100;        // ₹1
 export const MAX_DEPOSIT_PAISE = 10000000;   // ₹1,00,000
 const OPEN_LIMIT = 3;                        // payments one customer may have open at a time
 const ORDER_MINUTES = 15;                    // PanelPay orders expire after 15 minutes
+// Owner's rule (2026-12-20): a QR is good for five minutes, then the customer is told it expired.
+export const PAY_MINUTES = 5;
+const CLOSE_AFTER_MS = 20000;                // a payment made in the last second still has time to show up
+// The gateway keeps its own order open longer than our five minutes. Money that reaches that very order after the
+// customer was told "expired" is still theirs, so the order keeps being asked about quietly for this long.
+export const LATE_MINUTES = 30;
 const WALLET_MAX = 99999999999;
 const BUSY_TRIES = 15;                       // amounts tried when the gateway already has an unpaid order for one
 
@@ -68,7 +74,7 @@ export async function openDeposit(pool, fetcher, bot, user, amountPaise) {
   // famgateway.in names the exact amount to pay itself; that amount is what gets credited.
   if (made.amountPaise) paise = made.amountPaise;
   if (!(paise >= MIN_DEPOSIT_PAISE && paise <= MAX_DEPOSIT_PAISE)) return { problem: 'bad_reply', detail: 'the gateway asked for an amount this shop does not accept' };
-  const minutes = made.minutes ?? ORDER_MINUTES;
+  const minutes = Math.max(1, Math.min(PAY_MINUTES, made.minutes ?? ORDER_MINUTES));
   const deposit = (await pool.query(`INSERT INTO bot_deposits(id,bot_id,tg_user_id,amount_paise,gateway_order_id,expires_at,gateway)
     VALUES ($1,$2,$3,$4,$5,now()+make_interval(mins => $6),$7) RETURNING *`, [id, bot.id, user.tg_user_id, paise, made.orderId, minutes, kind])).rows[0];
   await queueAlert(pool, bot.id, 'deposit', deposit.id, deposit.tg_user_id, { amount_paise: deposit.amount_paise, reference: deposit.gateway_order_id });
@@ -91,27 +97,29 @@ export async function creditDeposit(pool, id) {
 }
 
 /**
- * Asks the gateway about one open payment. Returns { state: 'paid'|'pending'|'expired', credited, wallet }.
- * A payment is given up only after the gateway says so, or a few minutes after the order ran out.
+ * Asks the gateway about one payment. Returns { state: 'paid'|'pending'|'expired', credited, wallet, closed }.
+ * Money is added only when the gateway reports this very order as paid with exactly this amount, and only once.
+ * `closed` is true the one time a waiting payment runs out, so the customer is told exactly once.
+ * An expired payment is still asked about for LATE_MINUTES: a customer who paid that QR late is not left without money.
  */
 export async function checkDeposit(pool, fetcher, bot, deposit) {
-  if (deposit.status !== 'pending') return { state: deposit.status, credited: false };
+  if (deposit.status !== 'pending' && deposit.status !== 'expired') return { state: deposit.status, credited: false };
   const kind = deposit.gateway === 'famgateway' ? 'famgateway' : 'panelpay';
+  const late = Date.now() - new Date(deposit.expires_at).getTime();
+  const waiting = deposit.status === 'pending';
+  const close = async () => {
+    const done = await pool.query("UPDATE bot_deposits SET status='expired',checked_at=now() WHERE id=$1 AND status='pending' RETURNING id", [deposit.id]);
+    return { state: 'expired', credited: false, closed: done.rowCount > 0 };
+  };
   // A payment of the gateway that is hidden now is closed, never asked about: that gateway does not work here any more.
-  if (kind !== depositGateway(bot)) {
-    await pool.query("UPDATE bot_deposits SET status='expired',checked_at=now() WHERE id=$1 AND status='pending'", [deposit.id]);
-    return { state: 'expired', credited: false };
-  }
+  if (kind !== depositGateway(bot)) return waiting ? close() : { state: 'expired', credited: false };
+  if (!waiting && !(late <= LATE_MINUTES * 60000)) return { state: 'expired', credited: false };
   const key = gatewayKey(bot.settings, kind);
   let seen = 'pending';
   if (key) { try { seen = await gatewayFor(kind, key, fetcher).check(deposit.gateway_order_id, deposit.amount_paise); } catch { seen = 'unknown'; } }
   if (seen === 'paid') { const done = await creditDeposit(pool, deposit.id); return { state: 'paid', credited: done.credited, wallet: done.wallet }; }
-  const late = Date.now() - new Date(deposit.expires_at).getTime();
   // An unanswered check does not close a payment for a full day: the customer may have paid.
-  if (seen === 'expired' || (seen === 'pending' && late > 3 * 60000) || late > 24 * 3600000) {
-    await pool.query("UPDATE bot_deposits SET status='expired',checked_at=now() WHERE id=$1 AND status='pending'", [deposit.id]);
-    return { state: 'expired', credited: false };
-  }
+  if (waiting && (seen === 'expired' || (seen === 'pending' && late > CLOSE_AFTER_MS) || late > 24 * 3600000)) return close();
   await pool.query('UPDATE bot_deposits SET checked_at=now() WHERE id=$1', [deposit.id]);
-  return { state: 'pending', credited: false };
+  return { state: deposit.status, credited: false };
 }

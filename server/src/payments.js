@@ -5,6 +5,7 @@ import { transaction } from './db/pool.js';
 import { ApiError } from './errors.js';
 import { publicSettings } from './settings.js';
 import { audit, balanceAfter, idSchema, money, one, toCents } from './validation.js';
+import { readFamOrder } from './famgateway.js';
 
 const GATEWAY = 'https://famgateway.in';
 // Paying $1 always costs this many rupees; the admin only sets how many rupees buy $1 of balance.
@@ -39,10 +40,12 @@ function gatewayTime(text) {
 }
 export function createGateway(env, fetcher) {
   const key = env.FAMGATEWAY_API_KEY;
-  async function call(url, init) {
+  async function call(url, init, expiredOk = false) {
     let response;
     try { response = await fetcher(url, { ...init, signal: AbortSignal.timeout(15000) }); }
     catch { throw new ApiError(502, 'The payment service could not be reached. Try again.'); }
+    // The gateway answers 408 for an order whose time to pay ran out.
+    if (expiredOk && response.status === 408) { const gone = new ApiError(502, 'The payment has expired.'); gone.expired = true; throw gone; }
     let body = null; try { body = await response.json(); } catch { /* handled below */ }
     if (!response.ok || !body || typeof body !== 'object') throw new ApiError(502, 'The payment service could not be reached. Try again.');
     return body;
@@ -60,14 +63,15 @@ export function createGateway(env, fetcher) {
       return { orderId: String(d.order_id), payable: Number(d.payable_amount ?? d.amount).toFixed(2), upiId: String(d.upi_id ?? '').slice(0, 200),
         upiIntent: String(d.upi_intent ?? '').slice(0, 1000), expiresAt: gatewayTime(d.expires_at_ist) };
     },
-    // Paid only when the gateway reports success together with a bank reference.
+    // Paid only when the gateway reports success together with a bank reference, for this very order.
     async verify(orderId) {
-      const body = await call(`${GATEWAY}/api/verify-order.php?api_key=${encodeURIComponent(key)}&order_id=${encodeURIComponent(orderId)}`, { method: 'GET', headers: { 'X-Api-Key': key } });
-      const d = body.data && typeof body.data === 'object' ? body.data : body;
-      const status = String(d.status ?? d.payment_status ?? '').toLowerCase();
-      const reference = d.utr ?? d.transaction_id;
-      if (['success', 'paid', 'completed'].includes(status) && reference) return { state: 'paid', amount: d.payable_amount ?? d.amount, utr: String(reference).slice(0, 100) };
-      return { state: status === 'expired' ? 'expired' : 'pending' };
+      let body;
+      try { body = await call(`${GATEWAY}/api/verify-order.php?api_key=${encodeURIComponent(key)}&order_id=${encodeURIComponent(orderId)}`, { method: 'GET', headers: { 'X-Api-Key': key } }, true); }
+      catch (error) { if (error instanceof ApiError && error.expired) return { state: 'expired' }; throw error; }
+      const seen = readFamOrder(body, orderId);
+      // No amount in the answer is refused as "not paid yet": the wallet is only credited for the exact amount asked.
+      if (seen.state === 'paid') return seen.amounts.length ? { state: 'paid', amount: seen.amounts[0] / 100, utr: seen.utr } : { state: 'pending' };
+      return { state: seen.state };
     },
   };
 }

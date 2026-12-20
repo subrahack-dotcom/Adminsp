@@ -1,3 +1,5 @@
+import { isRecord, jsonRecord } from "./json";
+
 // Talks to the owner's own API server (server/, deployed on Railway). Runs only on the server.
 // `body` is the server's raw refusal, for the few callers that need more than its message; never show it as-is.
 export type BackendResult = { ok: true; status: number; json: string } | { ok: false; status: number; error: string; body?: string };
@@ -32,10 +34,13 @@ export async function backendFetch(
   if (response.ok) return { ok: true, status: response.status, json: text || "null" };
   let error = "The request could not be completed.";
   try {
-    const parsed = JSON.parse(text) as { error?: unknown; fields?: { field?: string; message?: string }[] };
-    if (typeof parsed.error === "string") error = parsed.error;
-    const field = parsed.fields?.[0];
-    if (field?.message) error = `${error}: ${field.field ? `${field.field} - ` : ""}${field.message}`;
+    const parsed = jsonRecord(text);
+    if (typeof parsed["error"] === "string") error = parsed["error"];
+    const fields: unknown = parsed["fields"];
+    const first: unknown = Array.isArray(fields) ? fields[0] : undefined;
+    const field = isRecord(first) ? first : {};
+    const name = field["field"], message = field["message"];
+    if (typeof message === "string" && message) error = `${error}: ${typeof name === "string" && name ? `${name} - ` : ""}${message}`;
   } catch {
     // Keep the generic message; never surface raw server output.
   }

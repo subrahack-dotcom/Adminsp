@@ -150,7 +150,8 @@ export function cleanDesign(input) {
 }
 
 // ---- The shop's default design: the main admin's own version of the screens, copied into every bot when it is created. ----
-// Owner's rule (2026-12-19): only a new bot gets it. Bots that already exist keep their design, and a bot owner can change theirs afterwards.
+// Owner's rule (2026-12-19): only a new bot gets it by itself. Bots that already exist keep their design, and a bot owner can change theirs afterwards.
+// Owner's rule (2026-12-20): when a bot owner resets a screen on the Design page, it goes back to this default (see designView).
 const DEFAULT_KEY = 'bot_default_design';
 /** As cleanDesign, but without premium emojis: those belong to one bot each (bot_emojis), so a design shared by all bots cannot name one. */
 export function cleanDefaultDesign(input) {
@@ -242,13 +243,18 @@ export function screenKeyboard(look, special = {}, book = null, values = {}, rep
   });
 }
 
-/** Everything the Design page needs: each screen as saved, its standard version, and the limits. */
-export function designView(bot) {
+/**
+ * Everything the Design page needs: each screen as saved, its standard version, and the limits. `base` is the admin's default
+ * design: a screen's `reset_text`/`reset_rows` is what its reset button puts back, the admin's version of the screen when there
+ * is one and the standard screen otherwise (owner's rule, 2026-12-20: a bot owner's reset returns to the admin's default).
+ */
+export function designView(bot, base = null) {
   const full = Boolean(bot.products_full_line);   // the owner's one width for every product button
   return { max_label: MAX_LABEL, max_per_row: MAX_PER_ROW, colors: DESIGN_COLORS, products_full_line: full,
     screens: SCREENS.map(s => {
       const look = screenLook(bot, s.id);
-      return { id: s.id, title: s.title, note: s.note, max_text: maxText(s), text: look.text, rows: look.rows, custom: look.custom, default_text: s.text, default_rows: standardRows(s),
+      const reset = screenLook({ design: base }, s.id);
+      return { reset_text: reset.text, reset_rows: reset.rows, id: s.id, title: s.title, note: s.note, max_text: maxText(s), text: look.text, rows: look.rows, custom: look.custom, default_text: s.text, default_rows: standardRows(s),
         fields: s.fields.map(key => ({ key, help: FIELDS[key][0], sample: FIELDS[key][1](bot) })), locked: s.buttons.filter(b => b.locked).map(b => b.id),
         opens: Object.fromEntries(s.buttons.filter(b => b.opens).map(b => [b.id, b.opens])),
         notes: Object.fromEntries(s.buttons.filter(b => b.note).map(b => [b.id, b.note])), needs: Object.fromEntries(s.buttons.filter(b => b.needs).map(b => [b.id, b.needs])),

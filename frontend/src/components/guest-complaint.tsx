@@ -1,3 +1,4 @@
+import { formText } from "@/lib/json";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState, type FormEvent } from "react";
@@ -73,14 +74,14 @@ export default function GuestComplaint({ onClose }: { onClose: () => void }) {
     if (gone) leave("Your earlier ticket was not found. You can start a new one.");
   }, [gone]);
 
-  function use(next: GuestKey) {
+  function remember(next: GuestKey) {
     saveGuestKey(next);
     setKey(next);
     setError("");
   }
   const startTicket = useMutation({
     mutationFn: (body: { name: string; telegram: string; phone: string; body: string }) => start({ data: body }),
-    onSuccess: (result) => (result.ok ? use({ number: result.number, token: result.token }) : setError(result.error)),
+    onSuccess: (result) => (result.ok ? remember({ number: result.number, token: result.token }) : setError(result.error)),
     onError: () => setError("Could not start the ticket. Please try again."),
   });
   const openTicket = useMutation({
@@ -88,7 +89,7 @@ export default function GuestComplaint({ onClose }: { onClose: () => void }) {
     onSuccess: ({ result, next }) => {
       if (!result.ok) return setError(result.error);
       queryClient.setQueryData(["guest-ticket", next.token], result.ticket);
-      use(next);
+      remember(next);
     },
     onError: () => setError("Could not open the ticket. Please try again."),
   });
@@ -110,7 +111,7 @@ export default function GuestComplaint({ onClose }: { onClose: () => void }) {
   function submitNew(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const draft = guestDraft({ name: String(form.get("name") ?? ""), telegram: String(form.get("telegram") ?? ""), phone: String(form.get("phone") ?? ""), body: String(form.get("body") ?? "") });
+    const draft = guestDraft({ name: formText(form, "name"), telegram: formText(form, "telegram"), phone: formText(form, "phone"), body: formText(form, "body") });
     if (!draft.ok) return setError(draft.error);
     setError("");
     startTicket.mutate(draft.body);
@@ -118,7 +119,7 @@ export default function GuestComplaint({ onClose }: { onClose: () => void }) {
   function submitHave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const draft = ticketLogin({ number: String(form.get("number") ?? ""), secret: String(form.get("secret") ?? "") });
+    const draft = ticketLogin({ number: formText(form, "number"), secret: formText(form, "secret") });
     if (!draft.ok) return setError(draft.error);
     setError("");
     openTicket.mutate(draft.key);
@@ -126,7 +127,7 @@ export default function GuestComplaint({ onClose }: { onClose: () => void }) {
   const t = ticket.data;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-[10px] sm:items-center" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-[10px] sm:items-center" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <style>{CSS}</style>
       <div className="gc flex max-h-[92dvh] w-full max-w-[440px] flex-col rounded-[20px] border-[1.5px] border-solid border-[#7a4a26] bg-[#150c05] shadow-[0_0_40px_rgba(0,0,0,0.8)]" role="dialog" aria-modal="true" aria-labelledby="gc-title">
         <div className="flex items-center gap-[10px] border-0 border-b border-solid border-[#543e2c] px-[16px] py-[12px]">

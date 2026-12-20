@@ -4,10 +4,10 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { logEvent } from '../routes/bot-shop.js';
 import { idSchema } from '../validation.js';
 import { ALERT_MAX_AGE_MS, alertMessage, alertRecipients, savedAlerts, takeFreshAlert } from './alerts.js';
-import { checkDeposit } from './deposits.js';
+import { checkDeposit, LATE_MINUTES } from './deposits.js';
 import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
-import { depositPaidText, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage } from './screens.js';
+import { depositExpiredMessage, depositPaidText, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage } from './screens.js';
 import { tg, TelegramError } from './telegram.js';
 
 // Where Telegram can reach this server. Railway provides RAILWAY_PUBLIC_DOMAIN by itself; PUBLIC_URL overrides it.
@@ -115,9 +115,15 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   }
 
   // Asks each bot owner's gateway about payments still open, and tells the customer the moment money is added.
+  // A waiting QR is asked about every few seconds; one that ran out is asked about quietly for a while longer
+  // (see checkDeposit), so money paid late on that very QR still reaches the customer.
   async function deposits() {
     const open = await pool.query(`SELECT d.* FROM bot_deposits d JOIN hosted_bots b ON b.id=d.bot_id
-      WHERE d.status='pending' AND b.running AND (d.checked_at IS NULL OR d.checked_at<now()-interval '15 seconds') ORDER BY d.checked_at NULLS FIRST LIMIT 40`);
+      WHERE b.running AND (
+        (d.status='pending' AND (d.checked_at IS NULL OR d.checked_at<now()-(CASE WHEN d.expires_at>now()-interval '1 minute' THEN interval '4 seconds' ELSE interval '30 seconds' END)))
+        OR (d.status='expired' AND d.gateway_order_id<>'' AND d.created_at>now()-interval '2 hours' AND d.expires_at>now()-make_interval(mins => $1)
+          AND (d.checked_at IS NULL OR d.checked_at<now()-interval '30 seconds')))
+      ORDER BY d.checked_at NULLS FIRST LIMIT 40`, [LATE_MINUTES]);
     const bots = new Map();
     for (const d of open.rows) {
       if (!bots.has(d.bot_id)) bots.set(d.bot_id, (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [d.bot_id])).rows[0]);
@@ -130,6 +136,12 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
           await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: done.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: done.keyboard } }).catch(() => {});
         } else if (seen.credited) await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: depositPaidText(d.amount_paise, seen.wallet), parse_mode: 'HTML',
           reply_markup: { inline_keyboard: [[{ text: 'Back', callback_data: 'menu', style: 'danger' }]] } }).catch(() => {});
+        else if (seen.closed) {
+          // Five minutes passed unpaid: the QR is taken away and the customer is told once.
+          if (d.message_id) await call(bot, 'deleteMessage', { chat_id: Number(d.tg_user_id), message_id: Number(d.message_id) }).catch(() => {});
+          const gone = depositExpiredMessage(d);
+          await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: gone.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: gone.keyboard } }).catch(() => {});
+        }
       } catch (error) { console.error(`bot_deposit_check_failed ${d.id} ${error.message}`); }
     }
   }
@@ -233,6 +245,10 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   const alerts = () => (alerting ??= drainAlerts().finally(() => { alerting = null; }));
   const kickAlerts = () => { takeFreshAlert(); alerts().catch(error => console.error(`bot_alerts_failed ${error.message}`)); };
 
+  // One pass at a time: the quick payment timer and the sweep share it.
+  let paying = null;
+  const payments = () => (paying ??= deposits().finally(() => { paying = null; }));
+
   // Runs at startup and every few seconds: starts, restarts and stops bots, then sends waiting broadcasts.
   async function sweep() {
     const due = await pool.query(`SELECT id FROM hosted_bots WHERE
@@ -241,7 +257,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     for (const row of due.rows) await once(row.id).catch(error => console.error(`bot_sync_failed ${row.id} ${error.message}`));
     const jobs = await pool.query("SELECT * FROM bot_broadcasts WHERE state='running' ORDER BY created_at LIMIT 20");
     for (const job of jobs.rows) await broadcast(job).catch(error => console.error(`bot_broadcast_failed ${job.id} ${error.message}`));
-    await deposits().catch(error => console.error(`bot_deposits_failed ${error.message}`));
+    await payments().catch(error => console.error(`bot_deposits_failed ${error.message}`));
     await purchases().catch(error => console.error(`bot_purchases_failed ${error.message}`));
     await pool.query("DELETE FROM bot_updates WHERE created_at<now()-interval '2 days'");
     await pool.query("DELETE FROM bot_purchase_notices WHERE created_at<now()-interval '2 days'");
@@ -281,5 +297,5 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     if (takeFresh()) kickNotices();
     if (takeFreshAlert()) kickAlerts();
   };
-  return { sync: refresh, stop, sweep, webhook, tellPurchase, notices, alerts, enabled: Boolean(base) };
+  return { sync: refresh, stop, sweep, payments, webhook, tellPurchase, notices, alerts, enabled: Boolean(base) };
 }

@@ -1,18 +1,19 @@
+import { isRecord } from "./json";
 // Owner's rule: saving a Parent shop margin also puts it on the prices; there is no separate Apply step to forget.
-type Call = <T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, options?: { body?: unknown }) => Promise<T>;
+type Call = (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, options?: { body?: unknown }) => Promise<unknown>;
 
 export const APPLY_MARGINS_PATH = "/sources/upstream/apply-margins";
 
 /** Saves a margin setting, then recalculates every price of that supplier from it (the Parent shop unless applyPath names another). Returns how many plan prices were updated. */
 export async function saveMarginAndApply(call: Call, path: string, body: unknown, applyPath: string = APPLY_MARGINS_PATH): Promise<number> {
   await call("PUT", path, { body });
-  let out: { updated?: number };
+  let out: unknown;
   try {
-    out = await call<{ updated?: number }>("POST", applyPath);
+    out = await call("POST", applyPath);
   } catch {
     throw new Error("Margin saved, but prices were not updated. Press Apply saved margins to try again.");
   }
-  return Number(out?.updated ?? 0);
+  return isRecord(out) ? Number(out["updated"] ?? 0) : 0;
 }
 
 // Three prices per plan: one margin for each role. The server keeps the same shape (`marginSchema` in server/src/source-margins.js).

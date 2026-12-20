@@ -7,7 +7,7 @@ import { pricing } from '../pricing.js';
 import { publicSettings } from '../settings.js';
 import { audit, idSchema, one } from '../validation.js';
 import { ALERT_KINDS, MAX_ALERT_IDS, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
-import { SCREENS, cleanDesign, designView } from '../bot/design.js';
+import { SCREENS, cleanDesign, defaultDesign, designView } from '../bot/design.js';
 import { emojiView } from '../bot/emojis.js';
 import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.js';
 import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '../bot/default-categories.js';
@@ -500,13 +500,13 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   };
 
   // ---- Design: the bot owner's own texts and buttons for the bot's screens. Looks only; what a button does is never part of it. ----
-  router.get('/ctl/design', (req, res) => res.json(designView(req.bot)));
+  router.get('/ctl/design', async (req, res) => res.json(designView(req.bot, await defaultDesign(pool))));
   router.post('/ctl/design', async (req, res) => {
     const next = cleanDesign(req.body);
     await pool.query('UPDATE hosted_bots SET design=$2::jsonb WHERE id=$1', [req.bot.id, JSON.stringify(next)]);
     const changed = SCREENS.filter(s => next.screens[s.id]).map(s => s.title);
     await logEvent(pool, req.bot.id, changed.length ? `Bot design saved. Your own design is used on: ${changed.join(', ')}` : 'Bot design saved: every screen uses the standard design');
-    res.json({ ok: true, ...designView({ ...req.bot, design: next }) });
+    res.json({ ok: true, ...designView({ ...req.bot, design: next }, await defaultDesign(pool)) });
   });
   // One width for every product button of the bot's Shop: all on a half line (two side by side) or all on a full line. Saved at once.
   router.post('/ctl/design/products-line', async (req, res) => {

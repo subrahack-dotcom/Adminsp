@@ -14,7 +14,10 @@ export const emojiToken = (n: number): string => `{e${n}}`;
 export type DesignField = { key: string; help: string; sample: string };
 export type DesignScreen = {
   id: string; title: string; note: string; max_text: number; text: string; rows: DesignButton[][]; custom: boolean;
-  default_text: string; default_rows: DesignButton[][]; fields: DesignField[]; locked: string[]; opens: Record<string, string>;
+  default_text: string; default_rows: DesignButton[][];
+  /** What a reset puts back: the admin's default design for this screen, or the standard screen. Missing on a server that does not send it yet. */
+  reset_text?: string; reset_rows?: DesignButton[][];
+  fields: DesignField[]; locked: string[]; opens: Record<string, string>;
   /** Example buttons the bot adds by itself; one with `opens` leads to another screen of the list (a product in the Shop). */
   sample_rows: { label: string; color: DesignColor; opens?: string }[][];
   /** Per button id, all missing on a server that does not have the Product screen yet: a note for the editor, the {word} the name must keep, and the made-up copies of a button the bot repeats (one per plan). */
@@ -39,7 +42,8 @@ export function draftOf(text: string, rows: DesignButton[][], standard: DesignBu
   const used = new Set(items.map((b) => b.id));
   return { text, items, hidden: standard.flat().filter((b) => !used.has(b.id)) };
 }
-export const standardDraft = (s: DesignScreen): ScreenDraft => draftOf(s.default_text, s.default_rows, s.default_rows);
+/** The screen as a reset leaves it: the admin's default design when the server sends one, else the standard screen. */
+export const standardDraft = (s: DesignScreen): ScreenDraft => draftOf(s.reset_text ?? s.default_text, s.reset_rows ?? s.default_rows, s.default_rows);
 
 /** The editor's list as lines of buttons: two half buttons in a row share a line, anything else gets a line of its own. */
 export function rowsOf(items: DesignItem[]): DesignButton[][] {
@@ -97,12 +101,13 @@ export function screenProblem(s: DesignScreen, d: ScreenDraft, maxLabel = 40): s
 
 /** One screen as it is sent to the server. */
 export const screenBody = (d: ScreenDraft) => ({ text: d.text.trim(), rows: rowsOf(d.items.map((b) => ({ ...b, label: b.label.trim() }))) });
-/** True while the screen looks exactly as the standard one. */
-export const isStandard = (s: DesignScreen, d: ScreenDraft): boolean => JSON.stringify(screenBody(d)) === JSON.stringify({ text: s.default_text, rows: s.default_rows });
+/** True while the screen looks exactly as a reset would leave it. */
+export const isStandard = (s: DesignScreen, d: ScreenDraft): boolean => JSON.stringify(screenBody(d)) === JSON.stringify(screenBody(standardDraft(s)));
 
 export type TextPart = { text: string; emoji?: number; bold?: true; italic?: true; underline?: true; strike?: true; code?: true };
 const STYLE = { b: "bold", i: "italic", u: "underline", s: "strike", code: "code" } as const;
 type Tag = keyof typeof STYLE;
+const TAGS: Tag[] = ["b", "i", "u", "s", "code"];
 /**
  * The message as the bot will show it, with the {words} of the screen filled in with made-up values. Only <b>, <i>, <u>, <s>
  * and <code> format text, and only when they are closed in order; anything else shows as typed (`designHtml` on the server).
@@ -124,7 +129,9 @@ export function previewParts(text: string, fields: DesignField[]): TextPart[] {
   const tag = /<(\/?)(b|i|u|s|code)>/g;
   let last = 0;
   for (let m = tag.exec(text); m; m = tag.exec(text)) {
-    const name = m[2] as Tag, closing = m[1] === "/", top = open[open.length - 1];
+    const name = TAGS.find((t) => t === m[2]);
+    if (!name) continue;
+    const closing = m[1] === "/", top = open[open.length - 1];
     const counts = closing ? top === name : top !== "code" && !open.includes(name);
     push(text.slice(last, counts ? m.index : tag.lastIndex));
     last = tag.lastIndex;

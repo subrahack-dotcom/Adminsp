@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
@@ -66,7 +66,10 @@ export function AdminProvider(props: {
     async <T,>(method: Method, path: string, options?: { query?: Query; body?: unknown }): Promise<T> => {
       const send = portal ? sendPortal : sendAdmin;
       const result = await send({ data: { method, path, ...(options?.query ? { query: options.query } : {}), ...(options?.body !== undefined ? { body: options.body } : {}) } });
-      if (result.ok) return JSON.parse(result.json) as T;
+      if (result.ok) {
+        const parsed: T = JSON.parse(result.json);
+        return parsed;
+      }
       // The server session ended (expired, password changed, signed out elsewhere): back to sign in.
       if (result.status === 401) void navigate({ to: "/", replace: true });
       throw new ApiError(result.status, result.error);
@@ -83,7 +86,7 @@ export function AdminProvider(props: {
     <Context.Provider value={value}>
       {props.children}
       <div id="toast" role="status" className={`${toastState.on ? "on" : ""} ${toastState.kind}`}>{toastState.message}</div>
-      <div id="modal" className={modal ? "" : "hide"} onClick={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
+      <div id="modal" role="presentation" className={modal ? "" : "hide"} onClick={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
         {modal ? <div className="box" role="dialog" aria-modal="true" style={{ maxHeight: "86vh", overflowY: "auto" }}>{modal}</div> : null}
       </div>
     </Context.Provider>
@@ -91,7 +94,7 @@ export function AdminProvider(props: {
 }
 
 /** Reads from the API server; stays idle (and shows nothing) until the server is connected. */
-export function useAdminQuery<T>(path: string, query?: Query, enabled = true) {
+export function useAdminQuery<T>(path: string, query?: Query, enabled = true): UseQueryResult<T> {
   const { call, connected, portal } = useAdmin();
   return useQuery({
     queryKey: [portal ? "portal" : "admin", path, query ?? {}],
@@ -113,7 +116,8 @@ export function useAction() {
   const run = useCallback(
     async <T,>(job: () => Promise<T>, success?: string): Promise<T | undefined> => {
       try {
-        const result = (await mutation.mutateAsync(job)) as T;
+        let result: T | undefined;
+        await mutation.mutateAsync(async () => { result = await job(); });
         if (success) toast(success, "ok");
         return result;
       } catch (error) {
@@ -178,6 +182,61 @@ export function Toggle({ on, onChange, label, disabled }: { on: boolean; onChang
   return <button type="button" className={on ? "tog on" : "tog"} role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)} />;
 }
 
+/**
+ * Sends many independent changes side by side, at most `limit` at a time, so many switches cost about one wait instead of one each.
+ * Every started change is allowed to finish; the first failure is then thrown. Changes that must follow each other stay inside one job.
+ */
+export async function sendTogether(jobs: (() => Promise<unknown>)[], limit = 6): Promise<void> {
+  let next = 0;
+  const failures: unknown[] = [];
+  const worker = async () => {
+    while (next < jobs.length) {
+      const job = jobs[next++];
+      if (!job) continue;
+      try { await job(); } catch (error) { failures.push(error); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, jobs.length) }, worker));
+  if (failures.length) throw failures[0];
+}
+
+/**
+ * Owner's rule: a switch changes on screen at once and nothing is sent until Save, so many switches cost one wait instead of one each.
+ * `send` receives every changed switch (its key and its new state) and sends them the way the screen needs.
+ */
+export function useSwitches(send: (changes: [string, boolean][]) => Promise<unknown>, done = "Saved") {
+  const { run, busy } = useAction();
+  const [changes, setChanges] = useState<Record<string, boolean>>({});
+  const flip = (key: string, saved: boolean, next: boolean) =>
+    setChanges((now) => {
+      const rest = Object.fromEntries(Object.entries(now).filter(([k]) => k !== key));
+      return next === saved ? rest : { ...rest, [key]: next };
+    });
+  const save = async () => {
+    const ok = await run(async () => { await send(Object.entries(changes)); return true; }, done);
+    if (ok) setChanges({});
+    return Boolean(ok);
+  };
+  return {
+    count: Object.keys(changes).length,
+    busy,
+    save,
+    cancel: () => setChanges({}),
+    /** What a Toggle needs: `saved` is the state the server has now. */
+    bind: (key: string, saved: boolean) => ({ on: changes[key] ?? saved, disabled: busy, onChange: (next: boolean) => flip(key, saved, next) }),
+  };
+}
+/** Shows only while switches wait to be saved. `page` keeps it above the bottom menu of a full page. */
+export function SaveSwitches({ switches, page = false }: { switches: ReturnType<typeof useSwitches>; page?: boolean }) {
+  if (!switches.count) return null;
+  return (
+    <div className="row" data-testid="save-switches" style={{ position: "sticky", bottom: page ? "calc(72px + env(safe-area-inset-bottom, 0px))" : 0, zIndex: 5, marginTop: 10, padding: 8, borderRadius: 14, border: "1px solid var(--line)", background: "var(--card)" }}>
+      <button type="button" className="btn ghost sm" disabled={switches.busy} onClick={switches.cancel}>Cancel</button>
+      <button type="button" className="btn sm" style={{ flex: 1 }} disabled={switches.busy} onClick={() => void switches.save()}>{switches.busy ? "SAVING…" : `SAVE CHANGES (${switches.count})`}</button>
+    </div>
+  );
+}
+
 export function Pager({ page, total, limit, onPage }: { page: number; total: number; limit: number; onPage: (page: number) => void }) {
   const pages = Math.max(1, Math.ceil(total / limit));
   if (pages <= 1) return null;
@@ -198,10 +257,10 @@ export function amountInput(value: string): string | null {
   if (!/^\d{1,8}(\.\d{1,2})?$/.test(trimmed)) return null;
   return trimmed.replace(/^0+(?=\d)/, "");
 }
+const two = (n: number) => String(n).padStart(2, "0");
 export function when(value: string | null | undefined) {
   if (!value) return "";
   const date = new Date(value);
-  const two = (n: number) => String(n).padStart(2, "0");
   const hours = date.getHours();
   return `${two(date.getDate())}/${two(date.getMonth() + 1)}/${String(date.getFullYear()).slice(2)} ${two(hours % 12 || 12)}:${two(date.getMinutes())} ${hours < 12 ? "am" : "pm"}`;
 }

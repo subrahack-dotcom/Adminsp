@@ -12,7 +12,7 @@ export function ImportUsersModal({ bot }: { bot: { id: string; name: string } })
   const [done, setDone] = useState<Result | null>(null);
   async function go() {
     if (!isDatabaseAddress(url)) return toast("Paste the PostgreSQL address of the old bot, starting with postgres://", "bad");
-    const result = await run(() => call("POST", `/hosted-bots/${bot.id}/import-users`, { body: { databaseUrl: url.trim() } }) as Promise<Result>);
+    const result = await run(() => call<Result>("POST", `/hosted-bots/${bot.id}/import-users`, { body: { databaseUrl: url.trim() } }));
     if (result) { setDone(result); setUrl(""); }
   }
   return (

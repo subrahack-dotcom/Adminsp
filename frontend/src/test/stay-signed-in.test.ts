@@ -13,7 +13,7 @@ vi.mock("@/lib/admin-backend.server", () => ({ backendUrl: () => "https://server
 import { getSignInPage, SESSION_DAYS } from "@/lib/admin-auth.functions";
 
 afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
-const page = getSignInPage as unknown as () => Promise<{ signedIn: boolean; maintenance: boolean }>;
+const page = () => getSignInPage();
 const open = (data: object, maintenance = false) => {
   vi.stubEnv("SESSION_SECRET", "test-only-session-secret-with-at-least-32-characters");
   mocks.session.mockResolvedValue({ data });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { cleanPick, fieldName, loadBody, priceText, samePick, TARGETS, withPick, type PlanPrices, type PriceField, type PricePick } from "@/lib/source-prices";
-import { Modal, useAdmin } from "./core";
+import { ApiError, Modal, useAdmin } from "./core";
 
 // what: "original" = the supplier's original at the last Load against its original now (owner's rule: a margin or a hand-typed price never counts).
 // An older server sends "price" (shop price now → price after Load), "cost" or nothing.
@@ -48,7 +48,7 @@ export function ParentLoadBox({ onDone, base = "/sources/upstream", shop = "pare
         setItems(risenFirst(list.products));
       } catch (error) {
         // A server without this feature yet answers 404.
-        const old = (error as { status?: number } | null)?.status === 404;
+        const old = error instanceof ApiError && error.status === 404;
         if (live) setProblem(old ? "Your Railway server doesn't have this feature yet. Redeploy it on Railway, then open Load again." : error instanceof Error ? error.message : `Could not read the ${shop}'s products`);
       }
     })();

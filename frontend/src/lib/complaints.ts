@@ -1,3 +1,4 @@
+import { jsonRecord } from "./json";
 // Rules for a complaint chat with the main admin. Mirrors COMPLAINT and its schemas in server/src/complaints.js; change both together.
 export const COMPLAINT = { bodyMax: 2000, nameMin: 2, nameMax: 60, telegramMin: 2, telegramMax: 60, phoneMin: 6, phoneMax: 20 } as const;
 export const COMPLAINTS_BASE = "/complaints";
@@ -50,12 +51,13 @@ export function ticketLogin(input: { number: string; secret: string }): { ok: tr
   if (!TICKET_SECRET.test(token)) return { ok: false, error: "Paste the full secret you got with your ticket" };
   return { ok: true, key: { number, token } };
 }
+const text = (field: unknown) => (typeof field === "string" || typeof field === "number" ? String(field) : "");
 /** Reads the ticket saved in this browser; anything damaged counts as no ticket. */
 export function savedGuestKey(raw: string | null): GuestKey | null {
   if (!raw) return null;
   try {
-    const value = JSON.parse(raw) as { number?: unknown; token?: unknown } | null;
-    const checked = ticketLogin({ number: String(value?.number ?? ""), secret: String(value?.token ?? "") });
+    const value = jsonRecord(raw);
+    const checked = ticketLogin({ number: text(value["number"]), secret: text(value["token"]) });
     return checked.ok ? checked.key : null;
   } catch {
     return null;

@@ -1,3 +1,4 @@
+import { isRecord } from "./json";
 // Load pop-up (Admin → Sources): which of a supplier's prices becomes which selling price.
 // The server keeps the same targets in server/src/source-prices.js (TARGETS); change both together.
 export const TARGETS = [
@@ -28,8 +29,8 @@ export function priceText(field: PriceField, value: number): string {
 /** Only the choices that name a role and a price this supplier really sends. */
 export function cleanPick(pick: unknown, fields: PriceField[]): PricePick {
   const out: PricePick = {};
-  if (!pick || typeof pick !== "object") return out;
-  const given = pick as Record<string, unknown>;
+  if (!isRecord(pick)) return out;
+  const given = pick;
   for (const target of TARGETS) {
     const value = given[target.id];
     if (typeof value === "string" && fields.some((f) => f.id === value)) out[target.id] = value;

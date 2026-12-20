@@ -12,7 +12,7 @@ export type Hosting = { enabled: boolean; maxBots: number; bot_credit_cents?: st
 export const rupee = (value: number | string | null | undefined) =>
   "₹" + (Math.round(Number(value ?? 0) * 100) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 /** A saved price as it sits in an input: no trailing zeros, empty when not set. */
-export const priceText = (value: number | null | undefined) => (value ? String(+Number(value).toFixed(4)) : "");
+export const priceText = (value: number | string | null | undefined) => (value ? String(+Number(value).toFixed(4)) : "");
 
 /** "24d 8h left", "5h 12m left", "40m left", or "ended". */
 export function leftText(seconds: number) {

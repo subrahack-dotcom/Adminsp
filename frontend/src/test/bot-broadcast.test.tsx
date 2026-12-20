@@ -27,7 +27,7 @@ describe("Manage My Shop → Broadcast", () => {
     expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/broadcast/test", { body: { text: "Sale today" } });
     expect(confirm).not.toHaveBeenCalled();
     // The typed message stays, ready to be sent to everyone after the test.
-    expect((screen.getByLabelText("Broadcast message") as HTMLTextAreaElement).value).toBe(" Sale today ");
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Broadcast message").value).toBe(" Sale today ");
   });
   it("hides the test button on a server that cannot send one yet", () => {
     show(idle);

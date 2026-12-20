@@ -47,7 +47,7 @@ function AlertsFormView({ base, data }: { base: string; data: AlertsData }) {
   }
   async function test() {
     let result: TestResult | null = null;
-    const ok = await act("test", async () => { result = (await call("POST", `${base}/ctl/alerts/test`)) as TestResult; });
+    const ok = await act("test", async () => { result = await call<TestResult>("POST", `${base}/ctl/alerts/test`); });
     const got = result as TestResult | null;
     if (!ok || !got) return;
     setMissed(got.failed);

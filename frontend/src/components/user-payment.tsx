@@ -85,8 +85,8 @@ export function PaymentScreen({ order: opened, onClose, path = "/payments" }: { 
         )}
       </div>
       {asking && order.status === "pending" ? (
-        <div className="pay-confirm-veil" onClick={() => { if (!busy) setAsking(false); }}>
-          <div className="pay-confirm" role="alertdialog" aria-modal="true" aria-labelledby="pay-confirm-title" aria-describedby="pay-confirm-text" onClick={(event) => event.stopPropagation()}>
+        <div className="pay-confirm-veil" role="presentation" onClick={(event) => { if (event.target === event.currentTarget && !busy) setAsking(false); }}>
+          <div className="pay-confirm" role="alertdialog" aria-modal="true" aria-labelledby="pay-confirm-title" aria-describedby="pay-confirm-text">
             <h4 id="pay-confirm-title">Cancel this payment?</h4>
             <p id="pay-confirm-text">If you have already paid, do not cancel. Your balance is added automatically within a minute.</p>
             <div className="pay-confirm-row">

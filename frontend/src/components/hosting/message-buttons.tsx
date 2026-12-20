@@ -1,4 +1,4 @@
-import { BUTTON_COLORS, BUTTON_KINDS, buttonText, type ButtonColor, type NotifyButton, type NotifyButtonKind } from "@/lib/purchase-notify";
+import { BUTTON_COLORS, BUTTON_KINDS, buttonText, type ButtonColor, type NotifyButton } from "@/lib/purchase-notify";
 import type React from "react";
 import { em } from "./emoji";
 
@@ -16,7 +16,7 @@ export function ButtonsEditor({ buttons, max, colors = [], onChange }: { buttons
     <div className="note" style={{ marginBottom: 8 }}>Up to {max} buttons. Each one opens your bot, a chat with a username, or any link you choose.</div>
     {buttons.map((b, i) => <div className="card" style={{ margin: "0 0 8px" }} key={i}>
       <span className="lbl">Button {i + 1} name</span><input className="tx" aria-label={`Button ${i + 1} name`} maxLength={40} placeholder="Buy now" value={b.label} onChange={(e) => setButton(i, { label: e.target.value })} />
-      <span className="lbl">What it does</span><select className="sel" aria-label={`Button ${i + 1} action`} value={b.kind} onChange={(e) => setButton(i, { kind: e.target.value as NotifyButtonKind, value: "" })}>
+      <span className="lbl">What it does</span><select className="sel" aria-label={`Button ${i + 1} action`} value={b.kind} onChange={(e) => { const kind = BUTTON_KINDS.find(([k]) => k === e.target.value)?.[0]; if (kind) setButton(i, { kind, value: "" }); }}>
         {BUTTON_KINDS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select>
       {b.kind === "bot" ? <div className="note" style={{ marginTop: 6 }}>Opens your bot and starts it.</div> : <>
         <span className="lbl">{b.kind === "dm" ? "Telegram username" : "Link"}</span>

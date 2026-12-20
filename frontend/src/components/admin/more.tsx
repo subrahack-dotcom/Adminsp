@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, when, type Paged } from "./core";
+import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, when, type Paged } from "./core";
 import { Confirm } from "./users";
 import { DefaultCategories } from "./bot-defaults";
 import { BotCreditCodes } from "./bot-credit-codes";
@@ -23,11 +23,11 @@ function UserPicker({ value, onPick }: { value: { id: string; username: string }
   );
 }
 
+const item = (label: string, value: string | number) => <div className="sw" key={label}><span className="note">{label}</span><b>{value}</b></div>;
 export function HomeStats() {
   const stats = useAdminQuery<{ totalUsers: number; totalProducts: number; salesTodayCents: string; salesToday: number; depositedTodayCents: string; pendingDeposits: number; activeToday: number; stockLeft: number }>("/dashboard");
   const s = stats.data;
   if (!s) return null;
-  const item = (label: string, value: string | number) => <div className="sw" key={label}><span className="note">{label}</span><b>{value}</b></div>;
   return (
     <div className="card" data-testid="home-stats">
       <h3><Ei n="catalog" /> Today</h3>
@@ -145,6 +145,7 @@ export function SettingsPage() {
   const settings = useSettings();
   const s = settings.data;
   const put = (patch: Partial<Settings>, msg = "Saved") => void run(() => call("PUT", "/settings", { body: patch }), msg);
+  const switches = useSwitches(async (changes) => { for (const [, on] of changes) await call("PUT", "/settings", { body: { maintenance_on: on } }); });
   const [text, setText] = useState<{ shop_name?: string; add_funds_map?: string; maintenance_message?: string }>({});
   return (
     <>
@@ -170,13 +171,14 @@ export function SettingsPage() {
               <button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => put({ add_funds_map: (text.add_funds_map ?? s.add_funds_map).trim() })}>Save</button></div>
           </div>
           <div className="card">
-            <div className="sw"><b>🛠️ Maintenance mode</b><Toggle label="Maintenance mode" on={s.maintenance_on} disabled={busy} onChange={(on) => put({ maintenance_on: on }, on ? "Maintenance on" : "Maintenance off")} /></div>
+            <div className="sw"><b>🛠️ Maintenance mode</b><Toggle label="Maintenance mode" {...switches.bind("maintenance_on", s.maintenance_on)} /></div>
             <span className="lbl">Message shown to sellers</span>
             <textarea className="tx" maxLength={500} aria-label="Maintenance message" value={text.maintenance_message ?? s.maintenance_message} onChange={(e) => setText({ ...text, maintenance_message: e.target.value })} />
             <button className="btn sm ghost" style={{ marginTop: 8 }} disabled={busy} onClick={() => put({ maintenance_message: (text.maintenance_message ?? s.maintenance_message).trim() })}>Save message</button>
           </div>
         </>
       ) : null}
+      <SaveSwitches switches={switches} page />
     </>
   );
 }
@@ -187,8 +189,25 @@ export function HostingPage() {
   const { run, busy } = useAction();
   const settings = useSettings();
   const plans = useAdminQuery<{ data: HostPlan[] }>("/hosting-plans");
-  const bots = useAdminQuery<Paged<{ id: string; name: string; bot_username: string; running: boolean; expires_at: string; username: string; direct_api: boolean; notify_allowed: boolean; alerts_allowed: boolean; famgateway: boolean }>>("/hosted-bots", { limit: "100" });
+  const bots = useAdminQuery<Paged<{ id: string; name: string; bot_username: string; running: boolean; expires_at: string; username: string; direct_api: boolean; notify_allowed?: boolean; alerts_allowed?: boolean; famgateway?: boolean }>>("/hosted-bots", { limit: "100" });
   const [form, setForm] = useState({ label: "", days: "", price: "" });
+  // "Expired" is judged against the moment the page was opened; the list is re-read after every change anyway.
+  const [openedAt] = useState(() => Date.now());
+  // Keys: "set" (bot hosting on/off), "plan|<id>", "bot|<id>|<switch>". Different bots, plans and the hosting switch go side by side;
+  // one bot's own switches go one after another: a bot's gateway switch must not race its other switches.
+  const switches = useSwitches((changes) => {
+    const groups = new Map<string, (() => Promise<unknown>)[]>();
+    for (const [key, on] of changes) {
+      const [kind, id, what] = key.split("|");
+      const job = kind === "set" ? () => call("PUT", "/settings", { body: { hosting_enabled: on } })
+        : kind === "plan" && id ? () => call("PATCH", `/hosting-plans/${id}`, { body: { enabled: on } })
+        : kind === "bot" && id && what ? () => call("POST", `/hosted-bots/${id}/${what}`, { body: { on } }) : null;
+      if (!job) continue;
+      const group = kind === "bot" ? `bot|${id}` : key;
+      groups.set(group, [...(groups.get(group) ?? []), job]);
+    }
+    return sendTogether([...groups.values()].map((jobs) => async () => { for (const job of jobs) await job(); }));
+  });
   const s = settings.data;
   async function add() {
     const days = Number(form.days); const price = amountInput(form.price);
@@ -204,7 +223,7 @@ export function HostingPage() {
       <PageHead page="a-host" />
       {s ? (
         <div className="card">
-          <div className="sw"><b>Bot hosting</b><Toggle label="Bot hosting" on={s.hosting_enabled} disabled={busy} onChange={(on) => void run(() => call("PUT", "/settings", { body: { hosting_enabled: on } }), on ? "Hosting on" : "Hosting off")} /></div>
+          <div className="sw"><b>Bot hosting</b><Toggle label="Bot hosting" {...switches.bind("set", s.hosting_enabled)} /></div>
           <NumField label="Max bots per user" integer value={s.hosting_max_bots} onSave={(v) => v !== null && void run(() => call("PUT", "/settings", { body: { hosting_max_bots: v } }), "Saved")} />
           <NumField label="Markup for users ($)" value={s.hosting_markup_user} onSave={(v) => void run(() => call("PUT", "/settings", { body: { hosting_markup_user: v } }), "Saved")} />
           <NumField label="Markup for resellers ($)" value={s.hosting_markup_reseller} onSave={(v) => void run(() => call("PUT", "/settings", { body: { hosting_markup_reseller: v } }), "Saved")} />
@@ -223,7 +242,7 @@ export function HostingPage() {
         <div className="sw" key={p.id}>
           <span><b>{p.label}</b> · {p.days} days · {money(p.price_cents)}</span>
           <span style={{ display: "flex", gap: 6, flex: "none" }}>
-            <Toggle label={`Enable ${p.label}`} on={p.enabled} disabled={busy} onChange={(on) => void run(() => call("PATCH", `/hosting-plans/${p.id}`, { body: { enabled: on } }), on ? "Plan on" : "Plan off")} />
+            <Toggle label={`Enable ${p.label}`} {...switches.bind(`plan|${p.id}`, p.enabled)} />
             <button className="ib r" aria-label={`Delete ${p.label}`} onClick={() => openModal(<Confirm title="Delete plan" yes="Delete" danger text={<>Delete <b>{p.label}</b>?</>} onYes={() => run(() => call("DELETE", `/hosting-plans/${p.id}`), "Plan deleted")} />)}><Ei n="trash" /></button>
           </span>
         </div>
@@ -235,18 +254,19 @@ export function HostingPage() {
       {bots.data?.data.length ? bots.data.data.map((b) => (
         <div className="card" key={b.id} style={{ margin: "0 0 8px" }}>
           <div style={{ minWidth: 0, overflowWrap: "anywhere", marginBottom: 6 }}><b>{b.name}</b>{b.bot_username ? ` · @${b.bot_username}` : ""} · {b.username}<br />
-            <small>{new Date(b.expires_at).getTime() <= Date.now() ? "Expired" : b.running ? "Running" : "Stopped"} · {when(b.expires_at)}</small></div>
+            <small>{new Date(b.expires_at).getTime() <= openedAt ? "Expired" : b.running ? "Running" : "Stopped"} · {when(b.expires_at)}</small></div>
           <div className="sw"><span>Real Admin Shop API <small>({b.direct_api ? "open" : "closed"})</small></span>
-            <Toggle label={`Real Admin Shop API for ${b.name}`} on={b.direct_api} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/direct`, { body: { on } }), on ? "Real Admin Shop API opened for this bot" : "Real Admin Shop API closed for this bot")} /></div>
+            <Toggle label={`Real Admin Shop API for ${b.name}`} {...switches.bind(`bot|${b.id}|direct`, b.direct_api)} /></div>
           <div className="sw"><span>Purchase notifications <small>({b.notify_allowed ? "open" : "closed"})</small></span>
-            <Toggle label={`Purchase notifications for ${b.name}`} on={Boolean(b.notify_allowed)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/notify`, { body: { on } }), on ? "Purchase notifications opened for this bot" : "Purchase notifications closed for this bot")} /></div>
+            <Toggle label={`Purchase notifications for ${b.name}`} {...switches.bind(`bot|${b.id}|notify`, Boolean(b.notify_allowed))} /></div>
           <div className="sw"><span>Admin alerts (second bot) <small>({b.alerts_allowed ? "open" : "closed"})</small></span>
-            <Toggle label={`Admin alerts for ${b.name}`} on={Boolean(b.alerts_allowed)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/alerts`, { body: { on } }), on ? "Admin alerts opened for this bot" : "Admin alerts closed for this bot")} /></div>
+            <Toggle label={`Admin alerts for ${b.name}`} {...switches.bind(`bot|${b.id}|alerts`, Boolean(b.alerts_allowed))} /></div>
           <div className="sw"><span>FamGateway payments <small>({b.famgateway ? "FamGateway only" : "PanelPay only"}; switching erases the other gateway's saved details)</small></span>
-            <Toggle label={`FamGateway payments for ${b.name}`} on={Boolean(b.famgateway)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/famgateway`, { body: { on } }), on ? "This bot now uses FamGateway" : "This bot now uses PanelPay")} /></div>
+            <Toggle label={`FamGateway payments for ${b.name}`} {...switches.bind(`bot|${b.id}|famgateway`, Boolean(b.famgateway))} /></div>
           <button className="ib" style={{ marginTop: 8 }} onClick={() => openModal(<ImportUsersModal bot={b} />)}>Bring users from old bot</button>
         </div>
       )) : <div className="note">No seller has a bot yet.</div>}
+      <SaveSwitches switches={switches} page />
     </>
   );
 }
@@ -269,6 +289,13 @@ export function ManagersPage() {
   const { run, busy } = useAction();
   const managers = useAdminQuery<{ data: Manager[]; permissions: string[] }>("/managers", undefined, role === "admin");
   const [form, setForm] = useState({ username: "", password: "" });
+  // Keys: "<manager id>|<permission>". A manager's permissions are sent as one list, so several switches of one manager cannot overwrite each other.
+  const switches = useSwitches((changes) => sendTogether((managers.data?.data ?? []).flatMap((m) => {
+      const own = changes.flatMap(([key, on]) => { const [id, perm] = key.split("|"); return id === m.id && perm ? [{ perm, on }] : []; });
+      if (!own.length) return [];
+      const off = own.filter((c) => !c.on).map((c) => c.perm), on = own.filter((c) => c.on).map((c) => c.perm);
+      return [() => call("PATCH", `/managers/${m.id}`, { body: { permissions: [...m.permissions.filter((p) => !off.includes(p) && !on.includes(p)), ...on] } })];
+    })), "Access saved");
   if (role !== "admin") return (<><PageHead page="a-mgr" /><div className="note">Only the main admin can manage managers.</div></>);
   async function add() {
     if (!/^[a-zA-Z0-9_-]{3,80}$/.test(form.username.trim())) return toast("Username: 3 or more letters, numbers, _ or -", "bad");
@@ -295,8 +322,7 @@ export function ManagersPage() {
           <div className="st"><span><Ei n="clock" /> {m.last_login_at ? `Last sign-in ${when(m.last_login_at)}` : "Never signed in"}</span></div>
           {perms.map((p) => (
             <div className="sw" key={p}><span>{PERM_NAMES[p] ?? p}</span>
-              <Toggle label={`${m.username} ${PERM_NAMES[p] ?? p}`} on={m.permissions.includes(p)} disabled={busy}
-                onChange={(on) => void run(() => call("PATCH", `/managers/${m.id}`, { body: { permissions: on ? [...m.permissions, p] : m.permissions.filter((x) => x !== p) } }), "Access saved")} /></div>
+              <Toggle label={`${m.username} ${PERM_NAMES[p] ?? p}`} {...switches.bind(`${m.id}|${p}`, m.permissions.includes(p))} /></div>
           ))}
           <div className="acts">
             <button className="ib" onClick={() => void run(() => call("PATCH", `/managers/${m.id}`, { body: { disabled: !m.disabled } }), m.disabled ? "Manager enabled" : "Manager disabled")}>{m.disabled ? "✅ Enable" : "🚫 Disable"}</button>
@@ -305,6 +331,7 @@ export function ManagersPage() {
           </div>
         </div>
       ))}
+      <SaveSwitches switches={switches} page />
     </>
   );
 }
@@ -353,7 +380,7 @@ export function LogsPage() {
       </div>
       <ListState query={logs} empty={!rows.length} icon="log" emptyTitle="No activity yet" />
       {rows.map((l) => {
-        const details = l.details && typeof l.details === "object" ? Object.entries(l.details as Record<string, unknown>).map(([k, v]) => `${k}: ${String(v)}`).join(" · ") : "";
+        const details = l.details && typeof l.details === "object" ? Object.entries(l.details).map(([k, v]) => `${k}: ${String(v)}`).join(" · ") : "";
         return (
           <div className="sub" key={l.id}>
             <div className="h"><Ei n="log" /> {l.action.replaceAll("_", " ")}<span className="note" style={{ marginLeft: "auto" }}>{when(l.created_at)}</span></div>

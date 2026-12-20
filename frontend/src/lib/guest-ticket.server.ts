@@ -2,6 +2,7 @@
 // and kept in their browser); the owner's API server recognises the ticket by it and returns nothing without it.
 import { backendFetch } from "./admin-backend.server";
 import type { GuestStart, GuestTicket } from "./complaints";
+import { jsonRecord } from "./json";
 
 type Refused = { ok: false; error: string };
 /** ticket null = no ticket has this secret (any more). */
@@ -12,7 +13,10 @@ const OFFLINE: Refused = { ok: false, error: "Complaints are not available right
 
 export async function readGuestTicket(token: string): Promise<GuestReadResult> {
   const result = await backendFetch(`${BASE}/read`, { method: "POST", body: { token } });
-  if (result.ok) return { ok: true, ticket: JSON.parse(result.json) as GuestTicket };
+  if (result.ok) {
+    const ticket: GuestTicket = JSON.parse(result.json);
+    return { ok: true, ticket };
+  }
   if (result.status === 404) return { ok: true, ticket: null };
   return { ok: false, error: result.error };
 }
@@ -27,8 +31,10 @@ export async function startGuestTicket(input: GuestStart): Promise<GuestStartRes
   const result = await backendFetch(`${BASE}/start`, { method: "POST", body: input });
   // An older server does not know complaints yet.
   if (!result.ok) return result.status === 404 ? OFFLINE : { ok: false, error: result.error };
-  const made = JSON.parse(result.json) as { token: string; number: number | string };
-  return { ok: true, number: String(made.number), token: made.token };
+  const made = jsonRecord(result.json);
+  const token = made["token"], number = made["number"];
+  if (typeof token !== "string" || (typeof number !== "string" && typeof number !== "number")) return OFFLINE;
+  return { ok: true, number: String(number), token };
 }
 export async function sendGuestMessage(token: string, body: string): Promise<GuestReadResult> {
   const result = await backendFetch(`${BASE}/send`, { method: "POST", body: { token, body } });

@@ -30,7 +30,7 @@ function NotifyForm({ base, data, shop }: { base: string; data: NotifyData; shop
   // A test goes out even while its switch is off; the server then says that real purchases are not announced.
   async function test(key: string, path: string, done: string) {
     let said = "";
-    const ok = await act(key, async () => { said = ((await call("POST", `${base}${path}`)) as { warning?: string } | null)?.warning ?? ""; });
+    const ok = await act(key, async () => { said = (await call<{ warning?: string } | null>("POST", `${base}${path}`))?.warning ?? ""; });
     if (!ok) return;
     setWarning(said);
     toast(said || done, said ? "bad" : "ok");

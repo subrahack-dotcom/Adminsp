@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Modal, Toggle, useAction, useAdmin, useAdminQuery } from "./core";
+import { Modal, SaveSwitches, Toggle, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches } from "./core";
 import { Confirm } from "./users";
 
 type DefaultCategory = { id: string; name: string; emoji: string; pids: string[] };
@@ -10,7 +10,8 @@ const PATH = "/hosted-bots/default-categories";
 /** Which products sit in one default category. A product may be switched on in several categories. */
 function DefaultProducts({ categoryId }: { categoryId: string }) {
   const { call } = useAdmin();
-  const { run, busy } = useAction();
+  // Keys are product ids. One at a time: on an older server switching a product on moves it out of another category.
+  const switches = useSwitches((changes) => sendTogether(changes.map(([pid, on]) => () => call("POST", `${PATH}/${categoryId}/products`, { body: { pid, on } }))));
   const q = useAdminQuery<Defaults>(PATH);
   const [search, setSearch] = useState("");
   const cat = q.data?.categories.find((c) => c.id === categoryId);
@@ -24,8 +25,9 @@ function DefaultProducts({ categoryId }: { categoryId: string }) {
     <div className="note" style={{ margin: "6px 0" }}>{cat.pids.length} in this category · showing {shown.length} of {q.data.products.length} products</div>
     <div style={{ maxHeight: "52vh", overflow: "auto" }}>{q.data.products.length ? shown.map((p) => { const on = cat.pids.includes(p.id); const other = elsewhere(p.id); return <div className="sw" key={p.id}>
       <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b style={{ fontSize: 13 }}>{p.name}</b>{other ? <span className="note" style={{ display: "block" }}>{q.data.multi ? `Also in ${other}` : `Now in ${other}. Switching on moves it here.`}</span> : null}</span>
-      <Toggle label={p.name} on={on} disabled={busy} onChange={(next) => void run(() => call("POST", `${PATH}/${cat.id}/products`, { body: { pid: p.id, on: next } }))} /></div>; })
+      <Toggle label={p.name} {...switches.bind(p.id, on)} /></div>; })
       : <div className="note">The shop has no products yet.</div>}</div>
+    <SaveSwitches switches={switches} />
   </Modal>;
 }
 function DefaultCategoryBox({ category }: { category: DefaultCategory }) {

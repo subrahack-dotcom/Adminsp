@@ -1,3 +1,4 @@
+import { formText } from "@/lib/json";
 import { useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { lazy, Suspense, useState, type FormEvent } from "react";
@@ -33,8 +34,8 @@ export function LoginPage({ mode, message }: { mode: LoginMode; message: string 
     setPending(true);
     setError("");
     const form = new FormData(event.currentTarget);
-    const username = String(form.get("username") ?? "").trim();
-    const password = String(form.get("password") ?? "");
+    const username = formText(form, "username").trim();
+    const password = formText(form, "password");
     if (!username || !password) {
       setError("Enter your username and password");
       setPending(false);
@@ -124,16 +125,16 @@ export function LoginPage({ mode, message }: { mode: LoginMode; message: string 
         </svg>
         <div className="lcard [background:linear-gradient(135deg,rgba(80,50,26,0.16),rgba(6,3,1,0.34)_55%,rgba(0,0,0,0.42))] max-w-[372px] pt-[36px] pr-[24px] pb-[22px] pl-[24px] w-full z-2">
           <svg className="corner left-[-2px] pointer-events-none absolute top-[-2px] z-3 [clip-path:inset(0px_round_30px_0px_0px)] [filter:drop-shadow(rgba(0,0,0,0.6)_0px_2px_4px)]" viewBox="0 0 100 150" aria-hidden="true">
-            <use {...({ href: "#cornerArt" } as any)} />
+            <use {...({ href: "#cornerArt" })} />
           </svg>
           <svg className="corner tr pointer-events-none absolute right-[-2px] top-[-2px] z-3 [clip-path:inset(0px_round_30px_0px_0px)] [filter:drop-shadow(rgba(0,0,0,0.6)_0px_2px_4px)]" viewBox="0 0 100 150" aria-hidden="true">
-            <use {...({ href: "#cornerArt" } as any)} />
+            <use {...({ href: "#cornerArt" })} />
           </svg>
           <svg className="corner bl bottom-[-2px] left-[-2px] pointer-events-none absolute z-3 [clip-path:inset(0px_round_30px_0px_0px)] [filter:drop-shadow(rgba(0,0,0,0.6)_0px_2px_4px)]" viewBox="0 0 100 150" aria-hidden="true">
-            <use {...({ href: "#cornerArt" } as any)} />
+            <use {...({ href: "#cornerArt" })} />
           </svg>
           <svg className="corner br bottom-[-2px] pointer-events-none absolute right-[-2px] z-3 [clip-path:inset(0px_round_30px_0px_0px)] [filter:drop-shadow(rgba(0,0,0,0.6)_0px_2px_4px)]" viewBox="0 0 100 150" aria-hidden="true">
-            <use {...({ href: "#cornerArt" } as any)} />
+            <use {...({ href: "#cornerArt" })} />
           </svg>
           <h1 className="[background:linear-gradient(rgb(248,213,150)_0%,rgb(217,146,74)_55%,rgb(168,98,42)_100%)_padding-box_text] text-transparent tracking-[0.5px] leading-[1.1] mt-[8px] mr-0 mb-[22px] ml-0 text-center whitespace-nowrap [filter:drop-shadow(rgba(0,0,0,0.65)_0px_2px_5px)] [text-shadow:none]">Admin Shops</h1>
           {mode === "closed" ? (

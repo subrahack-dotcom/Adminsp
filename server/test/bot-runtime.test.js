@@ -342,8 +342,9 @@ test('Add Balance uses the bot owner\'s own gateway key and adds the money once,
   const pay = last('sendPhoto');
   assert.match(pay.caption, /Total Amount: <b>₹50\.00<\/b>/); assert.match(pay.caption, /Ref ID: <code>ord_T1<\/code>/); assert.match(pay.caption, /Scan this UPI QR/);
   assert.deepEqual([...new Uint8Array(await pay.photo.arrayBuffer()).slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);   // a PNG picture
-  assert.ok(!JSON.stringify(pay.reply_markup).includes('url'));
-  const depositId = pay.reply_markup.inline_keyboard[0][0].callback_data.split(':')[1];
+  // Owner's rule: nothing to press under a QR, the payment is checked by itself, and the QR is good for five minutes.
+  assert.equal(pay.reply_markup, undefined); assert.match(pay.caption, /verified automatically/); assert.match(pay.caption, /expire in 5 minutes/);
+  const depositId = (await t.pool.query('SELECT id FROM bot_deposits ORDER BY created_at DESC LIMIT 1')).rows[0].id;
   assert.equal(gw.created[0].order_reference, depositId);
   // "I Have Paid" before the gateway has the money adds nothing.
   await t.update(t.press(`dep:${depositId}`)).expect(200);
@@ -425,7 +426,8 @@ test('when the admin switches FamGateway on for a bot, PanelPay is hidden and Ad
   assert.deepEqual(fam.created, [50]); assert.equal(gw.created.length, 1);
   const pay = last('sendPhoto');
   assert.match(pay.caption, /Total Amount: <b>₹50\.03<\/b>/); assert.match(pay.caption, /Ref ID: <code>fg_T1<\/code>/); assert.match(pay.caption, /Pay exactly <b>₹50\.03<\/b>/);
-  const depositId = pay.reply_markup.inline_keyboard[0][0].callback_data.split(':')[1];
+  assert.equal(pay.reply_markup, undefined);
+  const depositId = (await t.pool.query("SELECT id FROM bot_deposits WHERE gateway='famgateway'")).rows[0].id;
   // Not paid yet, success without a bank reference, or a wrong amount: nothing is added.
   await t.update(t.press(`dep:${depositId}`)).expect(200);
   assert.equal(await wallet(), '0');
@@ -861,6 +863,81 @@ test('a UPI payment for a plan delivers its key as soon as the money arrives, on
   await t.pool.query('UPDATE bot_deposits SET checked_at=NULL');
   await t.app.locals.botRuntime.sweep();
   assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_purchases')).rows[0].n), 1);
+});
+
+test('a QR payment is checked by itself: only that very QR, paid with the exact amount, delivers the key, once; an unpaid QR expires after five minutes', async () => {
+  const t = await hostedBot();
+  const fam = t.fetcher.fam; fam.key = 'owner-famgateway-key';
+  const planId = t.product.plans[0].id; const base = `/api/me/hosting/bots/${t.bot.id}`;
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 40, reseller_price: 35 }).expect(200);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/famgateway`, { on: true }).expect(200);
+  await t.as.post(`${base}/ctl/settings`, { values: { famgateway_api_key: 'owner-famgateway-key' } }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  const mine = () => t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id);
+  const keysGiven = async () => Number((await t.pool.query('SELECT count(*) AS n FROM bot_purchases')).rows[0].n);
+  const sweep = async () => { await t.pool.query('UPDATE bot_deposits SET checked_at=NULL'); await t.app.locals.botRuntime.payments(); };
+  const open = async () => { await t.update(t.press(`payu:${planId}`)).expect(200); return (await t.pool.query('SELECT * FROM bot_deposits ORDER BY created_at DESC,id LIMIT 1')).rows[0]; };
+
+  // The QR has no button at all and promises five minutes.
+  const first = await open();
+  const qr = t.fetcher.of('sendPhoto').at(-1).body;
+  assert.equal(qr.reply_markup, undefined); assert.match(qr.caption, /expire in 5 minutes/); assert.match(qr.caption, /delivered here after payment confirmation/);
+  assert.ok(new Date(first.expires_at) - Date.now() <= 5 * 60000 + 2000);
+  const order = fam.orders.get(first.gateway_order_id);
+  // Nobody paid: nothing is given.
+  await sweep(); assert.equal(await keysGiven(), 0);
+  // "Success" without a bank reference: nothing.
+  order.status = 'success'; await sweep(); assert.equal(await keysGiven(), 0);
+  // Paid, but another amount: nothing.
+  Object.assign(order, { utr: '428712345678', amount: '4.00', payable_amount: '4.00' }); await sweep(); assert.equal(await keysGiven(), 0);
+  Object.assign(order, { amount: '400.00', payable_amount: '400.00' }); await sweep(); assert.equal(await keysGiven(), 0);
+  // The right amount, but the gateway is talking about another order (someone else's QR): nothing.
+  Object.assign(order, { amount: '40.00', payable_amount: '40.00', order_id: 'fg_OTHER' }); await sweep(); assert.equal(await keysGiven(), 0);
+  // An answer with no amount at all is not trusted either.
+  Object.assign(order, { order_id: first.gateway_order_id, amount: undefined, payable_amount: undefined }); await sweep(); assert.equal(await keysGiven(), 0);
+  assert.equal(await walletOf(t, t.from.id), 0);
+  // This very QR, the exact amount: the key arrives by itself, and checking again never gives a second one.
+  Object.assign(order, { amount: '40.00', payable_amount: '40.00' }); await sweep();
+  assert.equal(await keysGiven(), 1); assert.match(mine().at(-1).body.text, /Payment Successful!/);
+  await sweep(); await sweep();
+  assert.equal(await keysGiven(), 1); assert.equal(await walletOf(t, t.from.id), 0);
+
+  // A second QR left unpaid: after five minutes the QR is taken away, the customer is told once, nothing is given.
+  const second = await open();
+  await t.pool.query("UPDATE bot_deposits SET message_id=555, expires_at=now()-interval '1 minute' WHERE id=$1", [second.id]);
+  const before = mine().length;
+  await sweep();
+  assert.equal((await t.pool.query('SELECT status FROM bot_deposits WHERE id=$1', [second.id])).rows[0].status, 'expired');
+  assert.match(mine().at(-1).body.text, /QR EXPIRED/); assert.equal(mine().length, before + 1);
+  assert.equal(t.fetcher.of('deleteMessage').at(-1).body.message_id, 555);
+  await sweep(); assert.equal(mine().length, before + 1);   // told only once
+  assert.equal(await keysGiven(), 1);
+  // Money that reaches that very QR a little late is not lost: it is delivered, once.
+  Object.assign(fam.orders.get(second.gateway_order_id), { status: 'success', utr: '428700000001' });
+  await sweep(); await sweep();
+  assert.equal(await keysGiven(), 2);
+  // A QR that expired long ago is never asked about again, whatever the gateway says later.
+  const third = await open();
+  await t.pool.query("UPDATE bot_deposits SET expires_at=now()-interval '1 minute' WHERE id=$1", [third.id]);
+  await sweep();
+  await t.pool.query("UPDATE bot_deposits SET expires_at=now()-interval '40 minutes' WHERE id=$1", [third.id]);
+  Object.assign(fam.orders.get(third.gateway_order_id), { status: 'success', utr: '428700000002' });
+  await sweep();
+  assert.equal(await keysGiven(), 2); assert.equal(await walletOf(t, t.from.id), 0);
+});
+
+test('famgateway answers are read in both shapes its documentation shows, and a 408 means the QR ran out', async () => {
+  const { readFamOrder, createFamGateway } = await import('../src/famgateway.js');
+  assert.deepEqual(readFamOrder({ status: 'success', order_id: 'fg_A', amount: '199.00', utr: '428712345678' }, 'fg_A'), { state: 'paid', amounts: [19900], utr: '428712345678' });
+  assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_A', amount: '199.00', utr: '4287' } }, 'fg_A').state, 'paid');
+  assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_A', status: 'pending', amount: '199.00', utr: '4287' } }, 'fg_A').state, 'pending');
+  assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_B', amount: '199.00', utr: '4287' } }, 'fg_A').state, 'pending');
+  assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_A', amount: '199.00' } }, 'fg_A').state, 'pending');
+  assert.equal(readFamOrder({ status: 'pending' }, 'fg_A').state, 'pending');
+  assert.equal(readFamOrder({ status: 'expired', order_id: 'fg_A' }, 'fg_A').state, 'expired');
+  assert.equal(readFamOrder(null, 'fg_A').state, 'pending');
+  const gone = createFamGateway('k', async () => ({ ok: false, status: 408, json: async () => ({ status: 'error' }) }));
+  assert.equal(await gone.check('fg_A', 19900), 'expired');
 });
 
 test('an API order left unfinished keeps the customer\'s payment waiting; the key or the refund follows the shop owner\'s decision', async () => {

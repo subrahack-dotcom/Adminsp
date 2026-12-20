@@ -15,7 +15,8 @@ const products = [
   { name: "Drip Lite", plans: 1, loaded: false, off: false },
   { name: "Windows Key", plans: 2, loaded: false, off: false },
 ];
-const box = (name: string) => screen.getByRole("checkbox", { name }) as HTMLInputElement;
+const role = (name: string) => screen.getByRole<HTMLSelectElement>("combobox", { name });
+const box = (name: string) => screen.getByRole<HTMLInputElement>("checkbox", { name });
 
 describe("Admin: load products from the parent shop", () => {
   it("ticks nothing by itself and loads only the chosen products", async () => {
@@ -25,7 +26,7 @@ describe("Admin: load products from the parent shop", () => {
     await waitFor(() => expect(screen.getByText("Drip Client")).toBeTruthy());
     expect(screen.getByText("0 of 3 selected")).toBeTruthy();
     expect(screen.getByText(/already in your shop/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: /LOAD/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /LOAD/ }).disabled).toBe(true);
     fireEvent.click(box("Windows Key"));
     fireEvent.click(screen.getByRole("button", { name: "LOAD 1 PRODUCT" }));
     await waitFor(() => expect(mocks.closeModal).toHaveBeenCalled());
@@ -76,7 +77,6 @@ describe("Admin: load products from the parent shop", () => {
     expect(screen.queryByRole("button", { name: "Show prices: Drip Lite" })).toBeNull();
     // The five roles start with the saved choice; a saved price the supplier no longer sends is dropped.
     fireEvent.click(screen.getByRole("button", { name: /Supplier prices \(1 chosen\)/ }));
-    const role = (name: string) => screen.getByRole("combobox", { name }) as HTMLSelectElement;
     expect(["User Price", "Reseller Price", "Pro Reseller Price", "Bot Default User Price", "Bot Default Reseller Price"].map((n) => role(n).value)).toEqual(["default_user_price", "", "", "", ""]);
     expect(screen.queryByTestId("price-pick-changed")).toBeNull();
     fireEvent.change(role("Reseller Price"), { target: { value: "default_reseller_price" } });

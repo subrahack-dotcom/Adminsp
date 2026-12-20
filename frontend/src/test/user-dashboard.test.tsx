@@ -105,14 +105,14 @@ describe("User generator preserves purchase rules", () => {
   });
 });
 
+async function openApi(numbered = false) {
+  openPortal(3, numbered);
+  await screen.findByText("Test seller");
+  fireEvent.click(screen.getByRole("button", { name: "menu" }));
+  fireEvent.click(await screen.findByRole("button", { name: "API Access" }));
+  return screen.findByRole("region", { name: "Generate API code" });
+}
 describe("API generate code", () => {
-  async function openApi(numbered = false) {
-    openPortal(3, numbered);
-    await screen.findByText("Test seller");
-    fireEvent.click(screen.getByRole("button", { name: "menu" }));
-    fireEvent.click(await screen.findByRole("button", { name: "API Access" }));
-    return screen.findByRole("region", { name: "Generate API code" });
-  }
 
   it("shows complete Python code for a legacy server without #numbers", async () => {
     const code = await openApi();

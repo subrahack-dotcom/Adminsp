@@ -23,7 +23,7 @@ function answers(connection = { api_auto: false, direct_on: false, direct_allowe
   });
 }
 const show = () => render(<QueryClientProvider client={new QueryClient()}><LoadBox base={base} /></QueryClientProvider>);
-const box = (name: string) => screen.getByRole("checkbox", { name }) as HTMLInputElement;
+const box = (name: string) => screen.getByRole<HTMLInputElement>("checkbox", { name });
 
 describe("Load products pop-up", () => {
   it("lists every product with nothing ticked, and loads only the ticked ones", async () => {
@@ -33,7 +33,7 @@ describe("Load products pop-up", () => {
     expect(screen.getByText("0 of 3 selected")).toBeTruthy();
     expect(screen.getByText(/3 plans · 📁 Games/)).toBeTruthy();
     expect(screen.getByText(/already in your bot/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: /LOAD/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /LOAD/ }).disabled).toBe(true);
     fireEvent.click(box("Windows Key"));
     fireEvent.click(box("Drip Lite"));
     fireEvent.click(screen.getByRole("button", { name: "LOAD 2 PRODUCTS" }));

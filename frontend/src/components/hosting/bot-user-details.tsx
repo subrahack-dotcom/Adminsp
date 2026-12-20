@@ -76,7 +76,7 @@ function Details({ d }: { d: UserDetails }) {
     {tab === "more" ? (counts.more ? <>
       {d.tickets.length ? <><div className="sec">SUPPORT TICKETS</div><div className="sub">{d.tickets.map((k) => <Line key={k.id} label={`${k.id} · ${istTime(k.created_at)}`}>{k.status === "open" ? "Open" : "Closed"} · {k.messages} message{k.messages === 1 ? "" : "s"}</Line>)}</div></> : null}
       {d.coupons.length ? <><div className="sec">COUPONS</div><div className="sub">{d.coupons.map((c) => <Line key={c.code} label={`${c.code} · ${c.percent}% off`}>{c.used_at ? `Used ${istTime(c.used_at)}` : "Not used"}</Line>)}</div></> : null}
-      {d.spins.length ? <><div className="sec">DAILY SPINS</div><div className="sub">{d.spins.map((s) => <Line key={s.day} label={String(s.day).slice(0, 10)}>{s.prize === "balance" ? `Won ${rupee(s.value)}` : s.prize === "coupon" ? `Won a ${s.value}% coupon` : "No prize"}</Line>)}</div></> : null}
+      {d.spins.length ? <><div className="sec">DAILY SPINS</div><div className="sub">{d.spins.map((s) => <Line key={s.day} label={s.day.slice(0, 10)}>{s.prize === "balance" ? `Won ${rupee(s.value)}` : s.prize === "coupon" ? `Won a ${s.value}% coupon` : "No prize"}</Line>)}</div></> : null}
       {d.old_admin_log.length ? <><div className="sec">ADMIN ACTIONS IN THE OLD BOT</div><div className="sub">{d.old_admin_log.map((a, i) => <Line key={i} label={istTime(a.created_at)}>{a.action.replaceAll("_", " ")}{a.details ? ` · ${a.details}` : ""}</Line>)}</div></> : null}
     </> : <EmptyBox title="Nothing else saved" />) : null}
   </>;

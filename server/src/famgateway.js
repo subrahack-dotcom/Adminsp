@@ -12,11 +12,32 @@ function minutesLeft(text, now = Date.now()) {
   return left >= 1 ? Math.min(60, left) : 10;
 }
 
+const PAID = ['success', 'paid', 'completed'];
+const DEAD = ['expired', 'cancelled', 'failed'];
+/**
+ * Reads the gateway's answer about one order. Its documentation shows the order's fields either at the top of the
+ * reply or under `data`, with the status in either place, so both are read. 'paid' needs every status in the reply
+ * to say so, a bank reference, and the very order that was asked about; anything unreadable is "not paid".
+ * `amounts` are the amounts the reply names, in paise: the caller compares them with what it asked the customer to pay.
+ */
+export function readFamOrder(body, id) {
+  const top = body && typeof body === 'object' ? body : {};
+  const d = top.data && typeof top.data === 'object' ? top.data : {};
+  const pick = name => d[name] ?? top[name];
+  const statuses = [top.status, d.status, pick('payment_status')].filter(v => typeof v === 'string' && v).map(v => v.toLowerCase());
+  const reference = pick('utr') ?? pick('transaction_id');
+  const amounts = [pick('payable_amount'), pick('amount')].map(toPaise).filter(v => v !== null);
+  const paid = statuses.length > 0 && statuses.every(s => PAID.includes(s)) && Boolean(reference) && String(pick('order_id') ?? '') === String(id);
+  return { state: paid ? 'paid' : statuses.some(s => DEAD.includes(s)) ? 'expired' : 'pending', amounts, utr: reference ? String(reference).slice(0, 100) : '' };
+}
+
 export function createFamGateway(key, fetcher) {
   async function call(url, init) {
     let response;
     try { response = await fetcher(url, { ...init, headers: { ...(init.headers ?? {}), 'X-Api-Key': key }, signal: AbortSignal.timeout(15000) }); }
     catch { throw new GatewayError('unreachable', 'the gateway did not answer'); }
+    // The gateway answers 408 for an order whose time to pay ran out: an ordinary unpaid ending, not a failure.
+    if (response.status === 408 && init.method === 'GET') return { status: 'expired' };
     if (response.status === 401 || response.status === 403) throw new GatewayError('bad_key');
     const body = await response.json().catch(() => null);
     if (!response.ok || !body || typeof body !== 'object') throw new GatewayError(response.status >= 500 ? 'unreachable' : 'bad_reply', `the gateway answered ${response.status}`);
@@ -37,15 +58,11 @@ export function createFamGateway(key, fetcher) {
       if (missing) throw new GatewayError('bad_reply', `${missing} in the gateway reply; reply fields: ${Object.keys(d).slice(0, 25).join(', ').slice(0, 300)}`);
       return { orderId: id, amountPaise: paise, paymentUrl: '', upiLink: upi, note: '', minutes: minutesLeft(d.expires_at_ist) };
     },
-    // 'paid' only when the gateway reports success with a bank reference, for this amount.
+    // 'paid' only when the gateway reports success with a bank reference, for this very order and exactly this amount.
     async check(id, amountPaise) {
-      const body = await call(`${FAMGATEWAY}/api/verify-order.php?api_key=${encodeURIComponent(key)}&order_id=${encodeURIComponent(id)}`, { method: 'GET' });
-      const d = body.data && typeof body.data === 'object' ? body.data : body;
-      const status = String(d.status ?? d.payment_status ?? '').toLowerCase();
-      const amount = d.payable_amount ?? d.amount;
-      const sameOrder = d.order_id === undefined || String(d.order_id) === String(id);
-      if (['success', 'paid', 'completed'].includes(status) && (d.utr ?? d.transaction_id) && sameOrder && (amount === undefined || toPaise(amount) === Number(amountPaise))) return 'paid';
-      return ['expired', 'cancelled', 'failed'].includes(status) ? 'expired' : 'pending';
+      const seen = readFamOrder(await call(`${FAMGATEWAY}/api/verify-order.php?api_key=${encodeURIComponent(key)}&order_id=${encodeURIComponent(id)}`, { method: 'GET' }), id);
+      if (seen.state === 'paid') return seen.amounts.includes(Number(amountPaise)) ? 'paid' : 'pending';
+      return seen.state;
     },
   };
 }

@@ -297,11 +297,19 @@ async function addBalanceScreen(ctx) {
   return paint(ctx, 'addbal', {}, { before: keyboard });
 }
 
+// Told once, when a QR ran out unpaid.
+export function depositExpiredMessage(deposit) {
+  const text = [header('⌛', 'QR EXPIRED'), '', 'This payment QR has expired and nothing was charged.', 'Please do not pay on the old QR. Start again to get a new one.'].join('\n');
+  return { text, keyboard: [[deposit.plan_id ? green('Shop Now', 'shop') : green('Add Balance', 'addbal')], BACK_MENU] };
+}
+
 // Shows one payment to the customer: the UPI QR to scan, or a Pay Now link when the gateway gave no UPI link.
+// Owner's rule (2026-12-20): no "I Have Paid" and no Cancel under a QR. The payment is checked by itself every few
+// seconds, the key or balance arrives by itself, and an unpaid QR is closed after five minutes.
 // `item` names the plan being paid for; without it this is a plain Add Balance.
 // Every payment (QR, link or a problem starting it) is a message of its own, never an edit of the menu bubble.
 async function payScreen(ctx, amountPaise, fresh, item = null) {
-  const back = item ? [red('Back', `plan:${item.planId}`)] : CANCEL;
+  const back = item ? [red('Back', `plan:${item.planId}`)] : BACK_MENU;
   const title = item ? `PAYMENT FOR ${escapeHtml(item.title)}` : 'ADD BALANCE';
   const made = await openDeposit(ctx.pool, ctx.fetcher, ctx.bot, ctx.user, amountPaise);
   if (made.problem) {
@@ -309,21 +317,22 @@ async function payScreen(ctx, amountPaise, fresh, item = null) {
     if (made.problem === 'bad_key') await logEvent(ctx.pool, ctx.bot.id, 'Add Balance failed: the payment gateway rejected your API key. Check it in Payment.');
     else if (made.detail) await logEvent(ctx.pool, ctx.bot.id, `Payment could not be started: ${made.detail}`.slice(0, 480));
     const text = [header('💳', title), '', PAY_PROBLEMS[made.problem] ?? '❌ The payment could not be started. Please try again.'].join('\n');
-    const keyboard = [item ? back : BACK_MENU];
-    return send(ctx, text, keyboard);
+    return send(ctx, text, [back]);
   }
   if (item) await ctx.pool.query('UPDATE bot_deposits SET plan_id=$2,guild_id=$3 WHERE id=$1', [made.deposit.id, item.planId, item.guildId ?? '']);
-  const paid = [blue('I Have Paid', `dep:${made.deposit.id}`)];
+  // The QR message is remembered so it can be taken away when it expires.
+  const remember = sent => (sent?.message_id ? ctx.pool.query('UPDATE bot_deposits SET message_id=$2 WHERE id=$1', [made.deposit.id, sent.message_id]) : null);
   // The amount to pay can be a few paise above what was asked for (see openDeposit); all of it reaches the wallet.
   const asked = amountPaise; amountPaise = Number(made.deposit.amount_paise);
   const exact = amountPaise === asked ? [] : [`⚠️ Pay exactly <b>${rupees(amountPaise)}</b>. The full amount is added to your wallet.`];
   if (made.upiLink) {
     const caption = [`💸 <b>${title}</b>`, `💰 Total Amount: <b>${rupees(amountPaise)}</b>`, `🆔 Ref ID: <code>${escapeHtml(made.deposit.gateway_order_id)}</code>`, ...exact, '',
       '📲 Scan this UPI QR with Paytm, PhonePe, or any UPI app.',
-      '⚡ Payment is verified automatically. The amount is added to your wallet as soon as it is received.',
+      item ? '⚡ Payment is verified automatically. Your order will be delivered here after payment confirmation.'
+        : '⚡ Payment is verified automatically. The amount is added to your wallet as soon as it is received.',
       `⏰ This order will expire in ${made.minutes} minutes.`].join('\n');
     try {
-      await ctx.tg('sendPhoto', { chat_id: ctx.chatId, photo: await qrPng(made.upiLink), caption, parse_mode: 'HTML', reply_markup: { inline_keyboard: [paid, back] } });
+      await remember(await ctx.tg('sendPhoto', { chat_id: ctx.chatId, photo: await qrPng(made.upiLink), caption, parse_mode: 'HTML' }));
       return;
     } catch (error) {
       if (!made.paymentUrl) throw error;   // otherwise the link below still lets the customer pay
@@ -332,9 +341,8 @@ async function payScreen(ctx, amountPaise, fresh, item = null) {
   } else await logEvent(ctx.pool, ctx.bot.id, `QR could not be made, a payment link was shown instead: ${made.note}`.slice(0, 480));
   const text = [header('💳', title), '', `— 💵 Amount: <b>${rupees(amountPaise)}</b>`, ...exact, '',
     '1️⃣ Tap <b>Pay Now</b> and pay the exact amount.', '2️⃣ Come back here after paying.', '',
-    `⏳ Your balance is added automatically once the payment is received. This payment is valid for ${made.minutes} minutes.`].join('\n');
-  const keyboard = [[{ text: 'Pay Now ↗', url: made.paymentUrl, style: 'success' }], paid, back];
-  return send(ctx, text, keyboard);
+    `⚡ Payment is verified automatically; nothing else needs to be pressed. This payment is valid for ${made.minutes} minutes.`].join('\n');
+  await remember(await send(ctx, text, [[{ text: 'Pay Now ↗', url: made.paymentUrl, style: 'success' }]]));
 }
 
 /* ───────────── paying for a plan ───────────── */
@@ -488,7 +496,7 @@ async function depositStatus(ctx, id) {
     const wallet = seen.wallet ?? (await ctx.pool.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [ctx.bot.id, ctx.user.tg_user_id])).rows[0].wallet_paise;
     return send(ctx, depositPaidText(deposit.amount_paise, wallet), [BACK_MENU]);
   }
-  if (seen.state === 'expired') return send(ctx, [header('💳', 'ADD BALANCE'), '', '⌛ This payment has expired and nothing was added.', 'If you already paid, please contact support.'].join('\n'), [[green('Add Balance', 'addbal')], BACK_MENU]);
+  if (seen.state === 'expired') { const gone = depositExpiredMessage(deposit); return send(ctx, gone.text, gone.keyboard); }
   return send(ctx, '⏳ Payment not received yet. It can take a minute after you pay — your balance is added automatically.');
 }
 

@@ -29,7 +29,22 @@ use the editor.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
 
+## Linting
 
+The `lint` script runs Oxlint with the rules in `oxlint.config.ts`.
+Run it after changing code and fix each finding in the code: do not disable a
+rule, add an ignore or add a cast. Fix type errors first.
+
+Common findings:
+
+- Unhandled promise: `await` it, return it or give it a `.catch()`. Use `void`
+  only when a failure needs no handling.
+- `as` cast: check the value instead.
+- `sort()` or `reverse()`: use `toSorted()` or `toReversed()`.
+- Impure render: read the clock, random values and refs in an effect or a
+  handler.
+- Component defined inside a component: move it to module level.
+- File over 600 lines: move a component, hook or helper into its own file.
 ## Project architecture
 - Layout in this Lovable project: the website sits at the project root (`src/`, `public/`, `docs/`, `HANDOFF.md`, `roadmap.md`) and the API server in `server/` beside it. The owner's two-folder export (`frontend/` for Vercel, `server/` for Railway) is the same content with the root minus `server/` placed in `frontend/`; notes that say `frontend/` or `../server/` mean the root and `server/` here.
 - The TanStack Start frontend in `src/` is separate from the Express + PostgreSQL server in `server/`, which is deployed outside Lovable; the frontend reaches it only from server functions via `BACKEND_URL` (`src/lib/admin-backend.server.ts`), so its bearer tokens never reach browser code.
@@ -56,3 +71,4 @@ use the editor.
 - Sub-seller Add Funds prices come from `subQuote` (`server/src/sub-funds.js`), which reuses the shop's `quote` (`payments.js`) with the seller's rate in use; the website draws the boxes with the reseller page's own `parseOffers`, so both pages cannot drift. `subCreditCents` in `src/lib/sub-payment.ts` mirrors it for the seller's Payment box.
 - Suppliers: the Parent Admin Shop (`server/src/upstream.js`, settings prefix `upstream`, products.source `upstream`) and Bantibhaiya Shop (`server/src/banti.js`, prefix `banti`, source `bantibhaiya`) share one set of margin addresses, `marginRoutes` in `server/src/routes/manage.js`, and one set of margin screens, `src/components/admin/margins.tsx` and `ParentLoadBox` (both take the supplier's address as `base`). A change to margins goes there once, never into one supplier's card. Bantibhaiya cost = credits x `banti_credit_inr` / `inr_per_usd` (`bantiCostCents`; `creditCostCents` in `src/lib/banti.ts` mirrors it) and is fixed at Load, so a new rupee rate needs a new Load.
 - Guest complaint chat (`src/components/guest-complaint.tsx`): the browser keeps the ticket's number + secret in localStorage (`guest-ticket-store.ts`) and sends the secret with every `guestChat` call; no ticket cookie (owner's choice). `ThreadView` (`complaint-thread-view.tsx`) is the one chat drawing for guests and signed-in users.
+

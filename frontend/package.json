@@ -8,7 +8,7 @@
     "build": "vite build",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
-    "lint": "eslint .",
+    "lint": "oxlint",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -93,6 +93,8 @@
     "globals": "^15.15.0",
     "jsdom": "^20.0.3",
     "nitro": "3.0.260603-beta",
+    "oxlint": "1.94.0",
+    "oxlint-tsgolint": "7.0.2009",
     "prettier": "^3.7.3",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.73.0",

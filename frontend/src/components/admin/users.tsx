@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
-import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, newKey, useAction, useAdmin, useAdminQuery, when, type Paged } from "./core";
+import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, newKey, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, when, type Paged } from "./core";
 
 export type User = {
   id: string; username: string; status: "active" | "banned"; ban_reason?: string | null; balance_cents: string; bot_credit_cents?: string; parent_id: string | null; parent_username: string | null;
@@ -90,11 +90,18 @@ function BalanceModal({ user, bot = false }: { user: User; bot?: boolean }) {
   );
 }
 
+const SWITCH_KEYS = ["atCost", "canAddFunds", "canSubSellers", "subFamgateway", "subOwnRate", "apiEnabled"];
 function AccessModal({ user }: { user: User }) {
   const { call } = useAdmin();
   const { run, busy } = useAction();
   const [state, setState] = useState({ tier: user.tier, canAddFunds: user.can_add_funds, canSubSellers: user.can_sub_sellers, apiEnabled: user.api_enabled, subFamgateway: Boolean(user.sub_famgateway), subOwnRate: Boolean(user.sub_own_rate), atCost: Boolean(user.at_cost) });
   const save = (patch: Partial<typeof state>) => { setState((s) => ({ ...s, ...patch })); void run(() => call("PATCH", `/users/${user.id}`, { body: patch }), "Saved"); };
+  // All changed switches of this user go to the server as one change.
+  const switches = useSwitches(async (changes) => {
+    const patch = Object.fromEntries(changes.filter(([key]) => SWITCH_KEYS.includes(key)));
+    await call("PATCH", `/users/${user.id}`, { body: patch });
+    setState((s) => ({ ...s, ...patch }));
+  });
   return (
     <Modal title={<>Access · {user.username}</>}>
       <span className="lbl" style={{ marginTop: 0 }}>Account type</span>
@@ -104,12 +111,13 @@ function AccessModal({ user }: { user: User }) {
         ))}
       </div>
       <div className="note" style={{ margin: "8px 0" }}>Resellers and Pro Resellers pay the 👑 price of a plan when it has one.</div>
-      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Original price</b><div className="note">{state.atCost ? "Pays the price loaded from the supplier, with no margin" : "Pays the price of their account type"}. Special prices are not used while this is on. Own-stock products keep their normal price.</div></span><Toggle label="Original price" on={state.atCost} disabled={busy} onChange={(v) => save({ atCost: v })} /></div>}
-      <div className="sw"><b style={{ fontSize: 13 }}>Add Funds</b><Toggle label="Add Funds" on={state.canAddFunds} disabled={busy} onChange={(v) => save({ canAddFunds: v })} /></div>
-      <div className="sw"><b style={{ fontSize: 13 }}>Sub-Sellers</b><Toggle label="Sub-Sellers" on={state.canSubSellers} disabled={busy} onChange={(v) => save({ canSubSellers: v })} /></div>
-      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller FamGateway</b><div className="note">{state.subFamgateway ? "FamGateway only" : "PanelPay only"} for this seller's sub-seller payments. Switching erases the other gateway's saved key.</div></span><Toggle label="Sub-seller FamGateway" on={state.subFamgateway} disabled={busy} onChange={(v) => save({ subFamgateway: v })} /></div>}
-      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller own ₹ rate</b><div className="note">{state.subOwnRate ? "This seller sets their own rupees for $1" : "Rate box hidden - your own rupee rate is charged"} for sub-seller payments</div></span><Toggle label="Sub-seller own ₹ rate" on={state.subOwnRate} disabled={busy} onChange={(v) => save({ subOwnRate: v })} /></div>}
-      <div className="sw"><b style={{ fontSize: 13 }}>API Access</b><Toggle label="API Access" on={state.apiEnabled} disabled={busy} onChange={(v) => save({ apiEnabled: v })} /></div>
+      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Original price</b><div className="note">{state.atCost ? "Pays the price loaded from the supplier, with no margin" : "Pays the price of their account type"}. Special prices are not used while this is on. Own-stock products keep their normal price.</div></span><Toggle label="Original price" {...switches.bind("atCost", state.atCost)} /></div>}
+      <div className="sw"><b style={{ fontSize: 13 }}>Add Funds</b><Toggle label="Add Funds" {...switches.bind("canAddFunds", state.canAddFunds)} /></div>
+      <div className="sw"><b style={{ fontSize: 13 }}>Sub-Sellers</b><Toggle label="Sub-Sellers" {...switches.bind("canSubSellers", state.canSubSellers)} /></div>
+      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller FamGateway</b><div className="note">{state.subFamgateway ? "FamGateway only" : "PanelPay only"} for this seller's sub-seller payments. Switching erases the other gateway's saved key.</div></span><Toggle label="Sub-seller FamGateway" {...switches.bind("subFamgateway", state.subFamgateway)} /></div>}
+      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller own ₹ rate</b><div className="note">{state.subOwnRate ? "This seller sets their own rupees for $1" : "Rate box hidden - your own rupee rate is charged"} for sub-seller payments</div></span><Toggle label="Sub-seller own ₹ rate" {...switches.bind("subOwnRate", state.subOwnRate)} /></div>}
+      <div className="sw"><b style={{ fontSize: 13 }}>API Access</b><Toggle label="API Access" {...switches.bind("apiEnabled", state.apiEnabled)} /></div>
+      <SaveSwitches switches={switches} />
     </Modal>
   );
 }
@@ -149,7 +157,8 @@ export function PricesModal({ user }: { user: Pick<User, "id" | "username"> }) {
 
 function VisibilityModal({ user }: { user: User }) {
   const { call } = useAdmin();
-  const { run, busy } = useAction();
+  // Keys are product ids; each product is its own row on the server, so they are sent together.
+  const switches = useSwitches((changes) => sendTogether(changes.map(([productId, visible]) => () => call("PUT", `/users/${user.id}/visibility`, { body: { productId, hidden: !visible } }))));
   const list = useAdminQuery<{ data: { id: string; name: string; active: boolean; hidden: boolean }[] }>(`/users/${user.id}/visibility`);
   const rows = list.data?.data ?? [];
   return (
@@ -160,9 +169,10 @@ function VisibilityModal({ user }: { user: User }) {
       {rows.map((row) => (
         <div className="sw" key={row.id}>
           <b style={{ fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>{row.name}{row.active ? "" : " (disabled)"}</b>
-          <Toggle label={`Show ${row.name}`} on={!row.hidden} disabled={busy} onChange={(visible) => void run(() => call("PUT", `/users/${user.id}/visibility`, { body: { productId: row.id, hidden: !visible } }))} />
+          <Toggle label={`Show ${row.name}`} {...switches.bind(row.id, !row.hidden)} />
         </div>
       ))}
+      <SaveSwitches switches={switches} />
     </Modal>
   );
 }
@@ -190,6 +200,9 @@ export function ApiModal({ user }: { user: Pick<User, "id" | "username" | "api_e
   const { call, toast } = useAdmin();
   const { run, busy } = useAction();
   const [enabled, setEnabled] = useState(user.api_enabled);
+  const switches = useSwitches(async (changes) => {
+    for (const [, on] of changes) { await call("PATCH", `/users/${user.id}`, { body: { apiEnabled: on } }); setEnabled(on); }
+  });
   const [limit, setLimit] = useState(user.api_rate_limit === null ? "" : String(user.api_rate_limit));
   const [fresh, setFresh] = useState<string | null>(null);
   const tokens = useAdminQuery<Paged<Token>>("/keys", { userId: user.id, limit: "20" });
@@ -205,7 +218,8 @@ export function ApiModal({ user }: { user: Pick<User, "id" | "username" | "api_e
   const active = (tokens.data?.data ?? []).filter((t) => !t.revoked_at && new Date(t.expires_at) > new Date());
   return (
     <Modal title={<>API · {user.username}</>}>
-      <div className="sw"><b style={{ fontSize: 13 }}>API Access</b><Toggle label="API Access" on={enabled} disabled={busy} onChange={(v) => { setEnabled(v); void run(() => call("PATCH", `/users/${user.id}`, { body: { apiEnabled: v } }), v ? "API switched on" : "API switched off"); }} /></div>
+      <div className="sw"><b style={{ fontSize: 13 }}>API Access</b><Toggle label="API Access" {...switches.bind("apiEnabled", enabled)} /></div>
+      <SaveSwitches switches={switches} />
       <span className="lbl">Calls per minute (empty = default)</span>
       <div className="row"><input className="tx" inputMode="numeric" placeholder="default" value={limit} onChange={(e) => setLimit(e.target.value)} /><button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => void saveLimit()}>Save</button></div>
       <span className="lbl">API tokens</span>
@@ -262,10 +276,10 @@ function SubsModal({ user }: { user: User }) {
   );
 }
 
+const flag = (on: boolean, label: string) => <span><Ei n={on ? "check" : "cross"} /> {label}</span>;
 function UserCard({ user }: { user: User }) {
   const { call, openModal } = useAdmin();
   const { run } = useAction();
-  const flag = (on: boolean, label: string) => <span><Ei n={on ? "check" : "cross"} /> {label}</span>;
   const banned = user.status === "banned";
   return (
     <div className="sub" data-testid={`user-${user.username}`}>

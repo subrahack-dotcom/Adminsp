@@ -36,9 +36,18 @@ try {
   void sweepBots();
   const botTimer = setInterval(sweepBots, 20000);
   botTimer.unref();
+  // Waiting QR payments are checked every few seconds, so a customer gets the key right after paying.
+  let paying = 0;
+  const checkPayments = async () => {
+    if (!bots.enabled || (paying && Date.now() - paying < 60000)) return;
+    const mine = paying = Date.now();
+    try { await bots.payments(); } catch (error) { console.error(`Payment check failed (${describeDbError(error)})`); } finally { if (paying === mine) paying = 0; }
+  };
+  const payTimer = setInterval(checkPayments, 5000);
+  payTimer.unref();
   let stopping = false;
   const shutdown = () => {
-    if (stopping) return; stopping = true; clearInterval(cleanup); clearInterval(botTimer);
+    if (stopping) return; stopping = true; clearInterval(cleanup); clearInterval(botTimer); clearInterval(payTimer);
     const timeout = setTimeout(() => process.exit(1), 10000); timeout.unref();
     server.close(async () => { await pool.end(); clearTimeout(timeout); process.exit(0); });
   };

@@ -29,7 +29,7 @@ describe("extra bot owners", () => {
     fireEvent.change(screen.getByLabelText("Owner Telegram ID"), { target: { value: "6100224455" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/owners", { body: { ids: ["5400113187", "6100224455"] } }));
-    await waitFor(() => expect((screen.getByRole("button", { name: "Remove 5400113187" }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Remove 5400113187" }).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Remove 5400113187" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/owners", { body: { ids: [] } }));
   });

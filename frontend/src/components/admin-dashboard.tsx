@@ -1,10 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import capturedCSS from "../../.site-import/captured.css?raw";
 import { lockAdmin } from "@/lib/admin-auth.functions";
-import { AdminProvider, PageHead, type IconName, type PageId } from "@/components/admin/core";
+import { AdminProvider, PageHead, type PageId } from "@/components/admin/core";
 import { UsersPage } from "@/components/admin/users";
 import { AccountPage, ApiMonitorPage, DepositsPage, HomeStats, HostingPage, LogsPage, ManagersPage, SalesPage, SettingsPage } from "@/components/admin/more";
 import { CustomPricesPage, ProductsPage, ResetPage, SourcesPage } from "@/components/admin/products";
@@ -48,6 +48,24 @@ function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: st
 function ComplaintsMenuItem({ on, open }: { on: boolean; open: () => void }) {
   const unread = useUnreadComplaints();
   return <button className={on ? "mi on" : "mi"} aria-current={on ? "page" : undefined} onClick={open}><i aria-hidden="true">📣</i>Complaints{unread ? <span className="bd">{unread}</span> : null}</button>;
+}
+
+/**
+ * The saved original menus are plain markup, so one listener on their container finds which entry was tapped.
+ * The entries themselves are real buttons/links (keyboard and screen readers reach them); the container only listens.
+ */
+function useClicksInside<T extends HTMLElement>(onClick: (target: Element) => void) {
+  const ref = useRef<T>(null);
+  const latest = useRef(onClick);
+  useEffect(() => { latest.current = onClick; });
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const listen = (event: MouseEvent) => { if (event.target instanceof Element) latest.current(event.target); };
+    node.addEventListener("click", listen);
+    return () => node.removeEventListener("click", listen);
+  }, []);
+  return ref;
 }
 
 const dashboardRoute = getRouteApi("/dashboard");
@@ -95,14 +113,12 @@ export function AdminDashboardLayout() {
     window.scrollTo(0, 0);
   }
 
-  function handleViewClick(event: MouseEvent<HTMLElement>) {
-    const target = event.target as HTMLElement;
+  const viewRef = useClicksInside<HTMLElement>((target) => {
     const destination = target.closest<HTMLElement>("[data-go]")?.dataset["go"];
     if (destination) openPage(destination);
-  }
+  });
 
-  function handleDrawerClick(event: MouseEvent<HTMLElement>) {
-    const target = event.target as HTMLElement;
+  const drawerNavRef = useClicksInside<HTMLElement>((target) => {
     const destination = target.closest<HTMLElement>("[data-p]")?.dataset["p"];
     if (!destination) return;
     if (destination === "logout") {
@@ -110,15 +126,14 @@ export function AdminDashboardLayout() {
       return;
     }
     openPage(destination);
-  }
+  });
 
-  function handleBottomClick(event: MouseEvent<HTMLElement>) {
-    const target = event.target as HTMLElement;
+  const bottomNavRef = useClicksInside<HTMLElement>((target) => {
     const destination = target.closest<HTMLElement>("[data-b]")?.dataset["b"];
     if (!destination) return;
     if (destination === "menu") setDrawerOpen(true);
     else openPage(destination);
-  }
+  });
 
   async function handleSignOut() {
     setSignOutError("");
@@ -135,7 +150,7 @@ export function AdminDashboardLayout() {
   return (
     <>
       <style>{capturedCSS + "\nhtml, body { line-height: normal; }"}</style>
-      <AdminProvider connected={data.connected} role={data.role} icons={data.icons as Record<IconName, string>} titles={data.titles} go={openPage}>
+      <AdminProvider connected={data.connected} role={data.role} icons={data.icons} titles={data.titles} go={openPage}>
       <div id="app">
         <header className="top">
           <div className="crown">
@@ -159,7 +174,7 @@ export function AdminDashboardLayout() {
         <main
           id="view"
           data-pg={current}
-          onClick={handleViewClick}
+          ref={viewRef}
         >
           <PageView page={current} name={data.name} tiles={data.tiles} />
         </main>
@@ -169,10 +184,10 @@ export function AdminDashboardLayout() {
         className="bnav"
         id="bnav"
         aria-label="Primary navigation"
-        onClick={handleBottomClick}
+        ref={bottomNavRef}
         dangerouslySetInnerHTML={{ __html: bottomNav[current] ?? bottomNav["a-home"] ?? "" }}
       />
-      <div id="veil" className={drawerOpen ? "on" : ""} onClick={() => setDrawerOpen(false)} />
+      <div id="veil" role="presentation" className={drawerOpen ? "on" : ""} onClick={() => setDrawerOpen(false)} />
       <aside id="drawer" className={drawerOpen ? "on" : ""} aria-label="Admin menu" aria-hidden={!drawerOpen}>
         <div className="me">
           <div className="av" id="d-av">{data.avatar}</div>
@@ -186,7 +201,7 @@ export function AdminDashboardLayout() {
         {data.role === "admin" ? <ComplaintsMenuItem on={current === "a-comp"} open={() => openPage("a-comp")} /> : null}
         <nav
           id="d-nav"
-          onClick={handleDrawerClick}
+          ref={drawerNavRef}
           dangerouslySetInnerHTML={{ __html: drawerNav[current] ?? (drawerNav["a-home"] ?? "").replace('class="mi on"', 'class="mi"') }}
         />
         {signOutError && <p role="alert">{signOutError}</p>}

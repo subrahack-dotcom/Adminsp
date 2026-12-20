@@ -1,7 +1,7 @@
 import { Ban, Check, CircleDollarSign, KeyRound, Lock, Plus, RectangleHorizontal, Settings, Trash2, TrendingUp, User, Users, Wallet, type LucideIcon } from "lucide-react";
 import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
 import { useEffect, useState, type ReactNode } from "react";
-import { ListState, Pager, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, type Paged } from "@/components/admin/core";
+import { ListState, Pager, SaveSwitches, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, useSwitches, type Paged } from "@/components/admin/core";
 import { takeBackLimit } from "@/lib/sub-payment";
 import { PRESET_NAME_MAX, fillPrices, presetName, presetPrices, type Preset, type SavedPrice } from "@/lib/price-presets";
 import { SubPaymentCard } from "./user-sub-funds";
@@ -177,17 +177,20 @@ function BalanceModal({ sub, mine }: { sub: SubSeller; mine: string }) {
 
 function AccessModal({ sub }: { sub: SubSeller }) {
   const { call, closeModal } = useAdmin();
-  const { run, busy } = useAction();
   const [state, setState] = useState({ apiEnabled: Boolean(sub.api_enabled), canAddFunds: Boolean(sub.can_add_funds) });
-  async function flip(key: "apiEnabled" | "canAddFunds", next: boolean) {
-    if (await run(() => call("PATCH", `/sub-sellers/${sub.id}`, { body: { [key]: next } }), "Access saved")) setState({ ...state, [key]: next });
-  }
+  // Both switches go to the server as one change.
+  const switches = useSwitches(async (changes) => {
+    const patch = Object.fromEntries(changes.filter(([key]) => key === "apiEnabled" || key === "canAddFunds"));
+    await call("PATCH", `/sub-sellers/${sub.id}`, { body: patch });
+    setState((now) => ({ ...now, ...patch }));
+  }, "Access saved");
   return (
     <div className="ss-modal">
       <h3>Access for {sub.username}</h3>
       <p className="ss-intro">Choose what this sub-seller may use on their own.</p>
-      <div className="sw"><span>API</span><Toggle on={state.apiEnabled} disabled={busy} label="API" onChange={(next) => void flip("apiEnabled", next)} /></div>
-      <div className="sw"><span>Add Funds</span><Toggle on={state.canAddFunds} disabled={busy} label="Add Funds" onChange={(next) => void flip("canAddFunds", next)} /></div>
+      <div className="sw"><span>API</span><Toggle label="API" {...switches.bind("apiEnabled", state.apiEnabled)} /></div>
+      <div className="sw"><span>Add Funds</span><Toggle label="Add Funds" {...switches.bind("canAddFunds", state.canAddFunds)} /></div>
+      <SaveSwitches switches={switches} />
       <div className="ss-foot one"><button type="button" className="ss-line" onClick={closeModal}>CLOSE</button></div>
     </div>
   );

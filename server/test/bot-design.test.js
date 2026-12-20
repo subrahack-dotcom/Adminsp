@@ -241,7 +241,14 @@ test("the admin's default design is copied into every bot created afterwards; ol
   assert.equal(saved.screens[0].custom, true);
   assert.equal((await t.agent.get(PATH).expect(200)).body.screens[0].text, 'Welcome to {shop}, {name}!');
   // The bot that already existed keeps the standard design.
-  assert.equal((await t.as.get(`${t.base}/ctl/design`).expect(200)).body.screens[0].custom, false);
+  const old = (await t.as.get(`${t.base}/ctl/design`).expect(200)).body.screens[0];
+  assert.equal(old.custom, false); assert.equal(old.text, old.default_text);
+  // ...but its reset button now puts back the admin's default; a screen the admin left alone resets to the standard one.
+  assert.equal(old.reset_text, 'Welcome to {shop}, {name}!'); assert.deepEqual(old.reset_rows.map(row => row.map(b => b.label)), [['🛒 Buy now'], ['Help']]);
+  const other = (await t.as.get(`${t.base}/ctl/design`).expect(200)).body.screens[1];
+  assert.equal(other.reset_text, other.default_text); assert.deepEqual(other.reset_rows, other.default_rows);
+  // The admin's own page resets to the standard design.
+  assert.equal(saved.screens[0].reset_text, saved.screens[0].default_text);
 
   // A bot created now starts with the default, and its owner can still change it.
   const plan = (await t.as.get('/api/me/hosting').expect(200)).body.plans[0];

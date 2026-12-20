@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { bulkDeleteBody, marginDraft, marginText, readMarginDraft, saveMarginAndApply, type Margin, type MarginDraft } from "@/lib/source-margins";
-import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, type Paged } from "./core";
+import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, type Paged } from "./core";
 import { Confirm, PricesModal } from "./users";
 import { parentBalanceText, type ParentBalanceReply } from "@/lib/parent-balance";
 import { ParentLoadBox } from "./parent-load";
@@ -193,7 +193,8 @@ export function ProductsPage() {
 
 export function ResetPage() {
   const { call } = useAdmin();
-  const { run, busy } = useAction();
+  // Keys are product ids.
+  const switches = useSwitches((changes) => sendTogether(changes.map(([id, on]) => () => call("PATCH", `/products/${id}`, { body: { resetEnabled: on } }))));
   const products = useAdminQuery<Paged<Product>>("/products", { limit: "100" });
   const rows = products.data?.data ?? [];
   return (
@@ -205,10 +206,11 @@ export function ResetPage() {
         <div className="card">
           {rows.map((product) => (
             <div className="sw" key={product.id}><b>{product.name}</b>
-              <Toggle label={`Reset for ${product.name}`} on={product.reset_enabled} disabled={busy} onChange={(on) => void run(() => call("PATCH", `/products/${product.id}`, { body: { resetEnabled: on } }), on ? "Reset allowed" : "Reset switched off")} /></div>
+              <Toggle label={`Reset for ${product.name}`} {...switches.bind(product.id, product.reset_enabled)} /></div>
           ))}
         </div>
       ) : null}
+      <SaveSwitches switches={switches} page />
     </>
   );
 }
@@ -245,10 +247,10 @@ function ParentShopCard() {
   const [durationMargins, setDurationMargins] = useState<Record<string, Margin> | null>(null);
   const [balance, setBalance] = useState("");
   const [busy, setBusy] = useState("");
-  const d = info.data ?? (info.error ? { url: "", connected: false, markupPct: 0, markupFixed: 0, plans: 0 } as Upstream : undefined);
+  const d = info.data ?? (info.error ? { url: "", connected: false, markupPct: 0, markupFixed: 0, plans: 0 } : undefined);
   const dirty = durationMargins !== null || draft !== null || url !== null || !!token;
   const hasTiers = d?.markupTiers !== undefined;
-  const defaultMargin: Margin = { pct: d?.markupPct ?? 0, fixed: d?.markupFixed ?? 0, ...(d?.markupTiers ?? {}) };
+  const defaultMargin: Margin = { pct: d?.markupPct ?? 0, fixed: d?.markupFixed ?? 0, ...d?.markupTiers };
   const saved = marginDraft(defaultMargin);
   async function act(name: string, work: () => Promise<void>) {
     setBusy(name);
@@ -291,7 +293,7 @@ function ParentShopCard() {
       const m = (durationMargins ?? d.durationMargins ?? {})[duration.key];
       return <div className="source-margin-row" key={duration.key}><div><b>{duration.label}</b><div className="note">{duration.count} plans · {m ? marginText(m) : "Default margin"}</div></div>
         <button className="ib" disabled={!!busy} onClick={() => openModal(<MarginEditor title={`Margin · ${duration.label}`} margin={m ?? defaultMargin} onSave={async margin => {
-          const next = { ...(durationMargins ?? d.durationMargins ?? {}) }; if (margin) next[duration.key] = margin; else delete next[duration.key]; setDurationMargins(next);
+          const next = { ...durationMargins ?? d.durationMargins }; if (margin) next[duration.key] = margin; else delete next[duration.key]; setDurationMargins(next);
           toast("Duration margin ready. Save Parent shop to keep it.", "ok");
         }} />)}>Edit margin</button></div>;
     })}

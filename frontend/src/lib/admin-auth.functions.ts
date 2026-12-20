@@ -1,9 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { redirect } from "@tanstack/react-router";
-import { setResponseHeader, useSession } from "@tanstack/react-start/server";
+import { setResponseHeader, useSession as openSession } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { backendFetch, backendUrl } from "./admin-backend.server";
 import { readBan } from "./ban";
+import { jsonRecord } from "./json";
 import {
   originalAdminBottomNavigation,
   originalAdminIcons,
@@ -27,7 +28,7 @@ function getSessionConfig() {
     cookie: { httpOnly: true, secure: true, sameSite: process.env["VERCEL"] ? ("lax" as const) : ("none" as const), path: "/" },
   };
 }
-const adminSession = () => useSession<AdminSession>(getSessionConfig());
+const adminSession = () => openSession<AdminSession>(getSessionConfig());
 
 // banned: the right password of a banned account; `reason` is what the admin (or the seller, for a sub-seller) wrote.
 type UnlockResult = { ok: true } | { ok: false; twoFactor?: true; maintenance?: true; banned?: true; reason?: string; error?: string };
@@ -39,8 +40,9 @@ async function readLoginStatus(): Promise<{ maintenance: boolean; message: strin
   if (statusCache && Date.now() - statusCache.at < 15000) return statusCache.value;
   const result = await backendFetch("/api/auth/status", { method: "GET", timeoutMs: 2500 });
   if (!result.ok) return statusCache?.value ?? { maintenance: false, message: "" };
-  const body = JSON.parse(result.json) as { maintenance?: boolean; message?: string };
-  const value = { maintenance: Boolean(body.maintenance), message: body.message ?? "" };
+  const body = jsonRecord(result.json);
+  const message = body["message"];
+  const value = { maintenance: Boolean(body["maintenance"]), message: typeof message === "string" ? message : "" };
   statusCache = { at: Date.now(), value };
   return value;
 }
@@ -87,11 +89,12 @@ export const unlockAdmin = createServerFn({ method: "POST" })
         if (result.status === 429) return { ok: false, error: "Too many attempts. Wait a few minutes and try again." };
         return { ok: false, error: "The server could not be reached. Try again." };
       }
-      const body = JSON.parse(result.json) as { ok?: boolean; twoFactorRequired?: boolean; token?: string; username?: string; role?: string };
-      if (body.twoFactorRequired) return { ok: false, twoFactor: true };
-      if (!body.ok || !body.token) return { ok: false };
+      const body = jsonRecord(result.json);
+      const token = body["token"], username = body["username"], role = body["role"];
+      if (body["twoFactorRequired"]) return { ok: false, twoFactor: true };
+      if (!body["ok"] || typeof token !== "string" || !token) return { ok: false };
       const session = await adminSession();
-      await session.update({ unlocked: true, token: body.token, username: body.username ?? "admin", role: body.role ?? "admin" });
+      await session.update({ unlocked: true, token, username: typeof username === "string" ? username : "admin", role: typeof role === "string" ? role : "admin" });
       return { ok: true };
     }
 
@@ -134,10 +137,10 @@ export const getAdminDashboardData = createServerFn({ method: "GET" }).handler(a
     // Public seller API address for the user's API documentation; not a secret.
     apiBase: `${(process.env["BACKEND_URL"] ?? "").replace(/\/+$/, "")}/api/v1`,
     icons: originalAdminIcons,
-    titles: user ? {} as Record<string, string> : originalAdminTitles,
+    titles: user ? {} : originalAdminTitles,
     tiles: user ? "" : originalAdminTiles,
-    navigation: user ? {} as Record<string, string> : originalAdminNavigation,
-    bottomNavigation: user ? {} as Record<string, string> : originalAdminBottomNavigation,
+    navigation: user ? {} : originalAdminNavigation,
+    bottomNavigation: user ? {} : originalAdminBottomNavigation,
   };
 });
 

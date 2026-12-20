@@ -1,3 +1,4 @@
+import { jsonRecord } from "./json";
 // Ban with a reason. Mirrors BAN_REASON_MAX / banReason in server/src/validation.js; change both together.
 export const BAN_REASON_MAX = 200;
 
@@ -11,9 +12,10 @@ export function banDraft(reason: string): { ok: true; reason: string } | { ok: f
 export function readBan(body: string | undefined): { reason: string } | null {
   if (!body) return null;
   try {
-    const parsed = JSON.parse(body) as { banned?: unknown; reason?: unknown } | null;
-    if (parsed?.banned !== true) return null;
-    return { reason: typeof parsed.reason === "string" ? parsed.reason.trim().slice(0, BAN_REASON_MAX) : "" };
+    const parsed = jsonRecord(body);
+    if (parsed["banned"] !== true) return null;
+    const reason = parsed["reason"];
+    return { reason: typeof reason === "string" ? reason.trim().slice(0, BAN_REASON_MAX) : "" };
   } catch {
     return null;
   }

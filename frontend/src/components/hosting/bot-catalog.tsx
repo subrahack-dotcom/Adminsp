@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
-import { useAdmin, useAdminQuery } from "@/components/admin/core";
+import { SaveSwitches, Toggle, sendTogether, useAdmin, useAdminQuery, useSwitches } from "@/components/admin/core";
 import { OwnStock } from "./bot-own-stock";
 import { em } from "./emoji";
 import { Busy, EmptyBox, LoadError, Loading, PriceMoveTag, priceText, rupee, useShopAction } from "./shared";
@@ -40,6 +40,7 @@ function WaitingOrders({ base }: { base: string }) {
       </div></div>)}
   </div>;
 }
+const saved = (x: ShopPlan): [string, string] => [priceText(x.price), priceText(x.reseller_price)];
 function ProductCard({ base, product, forceOpen, open, onToggle, draft, setDraft }: {
   base: string; product: ShopProduct; forceOpen: boolean; open: boolean; onToggle: (open: boolean) => void;
   draft: Record<string, [string, string]>; setDraft: (next: Record<string, [string, string]>) => void;
@@ -48,7 +49,6 @@ function ProductCard({ base, product, forceOpen, open, onToggle, draft, setDraft
   const { act, busy } = useShopAction();
   const [emoji, setEmoji] = useState(showEmoji(product.emoji_id));
   const p = product, live = p.plans.filter((x) => x.visible).length, hidden = p.plans.length - live;
-  const saved = (x: ShopPlan): [string, string] => [priceText(x.price), priceText(x.reseller_price)];
   const dirty = p.plans.some((x) => draft[x.id]);
   // Save prices: every changed plan of this product in one go.
   async function savePrices() {
@@ -95,7 +95,7 @@ export function ProductsTab({ base }: { base: string }) {
   const all = q.data.products, term = norm(search).trim();
   // Plans the shop gave a default bot reseller price; an older server sends none and the button stays away.
   const withDefault = all.flatMap((p) => p.plans).filter((x) => (x.default_reseller ?? 0) > 0);
-  async function useDefault() {
+  async function applyDefault() {
     if (!window.confirm(`Set the reseller price of ${withDefault.length} plan${withDefault.length === 1 ? "" : "s"} to the shop's default? Reseller prices you typed for them are replaced. User prices stay.`)) return;
     const ok = await act("reseller-default", () => call("POST", `${base}/ctl/products/reseller-default`, { body: {} }), "Default reseller prices set");
     // A reseller price typed but not saved must not put the old number back on the next Save.
@@ -108,7 +108,7 @@ export function ProductsTab({ base }: { base: string }) {
     <button className="btn" style={{ margin: "0 0 6px" }} onClick={() => openModal(<LoadBox base={base} />)}>{em("📦")} LOAD PRODUCTS FROM SHOP</button>
     <div className="note" style={{ marginBottom: 12 }}>Opens the list of every product from the API whose key you set in Payment. Choose the ones to load, or all of them: each loaded plan is set to that API's price (a price you changed by hand goes back to it), and the product goes into the shop's default category by itself.</div>
     {withDefault.length ? <div data-testid="reseller-default" style={{ marginBottom: 12 }}>
-      <button className="btn ghost" style={{ margin: "0 0 6px" }} disabled={busy !== null} onClick={() => void useDefault()}><Busy on={busy === "reseller-default"}>{em("🏷")} USE DEFAULT RESELLER PRICE</Busy></button>
+      <button className="btn ghost" style={{ margin: "0 0 6px" }} disabled={busy !== null} onClick={() => void applyDefault()}><Busy on={busy === "reseller-default"}>{em("🏷")} USE DEFAULT RESELLER PRICE</Busy></button>
       <div className="note">Sets the reseller price of every plan to the default the shop gives it ({withDefault.length} plan{withDefault.length === 1 ? "" : "s"}), in one tap. You can still type your own reseller price for any plan afterwards.</div></div> : null}
     <OwnStock base={base} />
     <div className="sec">ALL PRODUCTS IN YOUR BOT</div>
@@ -122,7 +122,8 @@ export function ProductsTab({ base }: { base: string }) {
 /* ---------------- Categories ---------------- */
 function ProductPicker({ base, categoryId }: { base: string; categoryId: string }) {
   const { call, closeModal } = useAdmin();
-  const { act, busy } = useShopAction();
+  // Keys are product ids; sent one at a time because a product can only sit in one of the bot's categories.
+  const switches = useSwitches((changes) => sendTogether(changes.map(([pid, on]) => () => call("POST", `${base}/ctl/categories/${categoryId}/products`, { body: { pid, on } }))));
   const q = useAdminQuery<Categories>(`${base}/ctl/categories`);
   const [search, setSearch] = useState("");
   const cat = q.data?.categories.find((c) => c.id === categoryId);
@@ -134,8 +135,9 @@ function ProductPicker({ base, categoryId }: { base: string; categoryId: string 
     <div className="note" style={{ margin: "6px 0" }}>{cat.pids.length} selected · showing {shown.length} of {products.length} products</div>
     <div style={{ maxHeight: "52vh", overflow: "auto" }}>{products.length ? shown.map((p) => { const on = cat.pids.includes(p.pid); return <div className="sw" style={{ marginBottom: 4 }} key={p.pid}>
       <div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{p.name}</b>{p.visible ? null : <div className="note">No price yet - customers do not see it</div>}</div>
-      <button className={on ? "tog on" : "tog"} role="switch" aria-checked={on} aria-label={p.name} disabled={busy === p.pid} onClick={() => void act(p.pid, () => call("POST", `${base}/ctl/categories/${categoryId}/products`, { body: { pid: p.pid, on: !on } }))} /></div>; })
+      <Toggle label={p.name} {...switches.bind(p.pid, on)} /></div>; })
       : <div className="note">You have no products yet.</div>}</div>
+    <SaveSwitches switches={switches} />
     <button className="btn" style={{ margin: "10px 0 0" }} onClick={closeModal}>DONE</button>
   </>;
 }
@@ -157,9 +159,13 @@ function CategoriesForm({ base, d }: { base: string; d: Categories }) {
   const [other, setOther] = useState({ emoji: showEmoji(d.other.emoji_id), name: d.other.name });
   const used = new Set(d.categories.flatMap((c) => c.pids));
   const others = d.products.filter((p) => !used.has(p.pid)).map((p) => p.name);
+  // Like every other switch: it flips at once on screen and is sent with Save changes.
+  const mode = useSwitches((changes) => sendTogether(changes.map(([, on]) => () => call("POST", `${base}/ctl/categories/mode`, { body: { on } }))));
+  const modeOn = mode.bind("mode", d.mode).on;
   return <>
-    <div className="cmode"><div className="t"><b>🗂 Category mode</b><span>{d.mode ? "ON - customers pick a category first, then see its products." : "OFF - customers see all products in one list."}</span></div>
-      <button className={d.mode ? "tog on" : "tog"} role="switch" aria-checked={d.mode} aria-label="Category mode" disabled={busy === "mode"} onClick={() => void act("mode", () => call("POST", `${base}/ctl/categories/mode`, { body: { on: !d.mode } }), d.mode ? "Category mode OFF" : "Category mode ON")} /></div>
+    <div className="cmode"><div className="t"><b>🗂 Category mode</b><span>{modeOn ? "ON - customers pick a category first, then see its products." : "OFF - customers see all products in one list."}</span></div>
+      <Toggle label="Category mode" {...mode.bind("mode", d.mode)} /></div>
+    <SaveSwitches switches={mode} />
     {d.mode ? <>
       <div className="cstats"><span>📂 Categories <b>{d.categories.length}/{d.max}</b></span><span>{em("📦")} Products <b>{d.products.length}</b></span><span>🗃 In "{d.other.name}" <b>{others.length}</b></span></div>
       <div className="sec">YOUR CATEGORIES</div>
@@ -261,7 +267,7 @@ export function UsersTab({ base }: { base: string }) {
       <button className="ib g" style={{ flex: "none", height: 44 }} onClick={apply}>Apply</button></div> : null}
     <div className="row" style={{ marginBottom: 10, flexWrap: "wrap" }}>{USER_KINDS.slice(0, full ? USER_KINDS.length : 3).map(([id, label]) => <button key={id} className={filter === id ? "chip on" : "chip"} style={{ flex: "1 1 30%" }} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</button>)}</div>
     {full ? <div className="row" style={{ marginBottom: 10, alignItems: "center" }}>
-      <select className="sel" aria-label="Order of the list" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>{USER_ORDERS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+      <select className="sel" aria-label="Order of the list" value={sort} onChange={(e) => { const next = USER_ORDERS.find(([id]) => id === e.target.value); if (next) setSort(next[0]); }}>{USER_ORDERS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
       {narrowed ? <button className="ib" style={{ flex: "none", height: 44 }} onClick={clear}>Clear</button> : null}</div> : null}
     {full && q.data ? <div className="st" style={{ marginBottom: 8 }}><span>{q.data.total ?? 0} {q.data.total === 1 ? "user" : "users"} found{(q.data.total ?? 0) > q.data.users.length ? `, showing the first ${q.data.users.length}` : ""}</span></div> : null}
     <div>{!q.data ? (q.error ? <LoadError error={q.error} /> : null) : q.data.users.length ? q.data.users.map((u) => <div className="sub" key={u.user_id}>

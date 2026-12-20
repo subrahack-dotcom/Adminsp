@@ -22,6 +22,11 @@ const data: DesignData = { max_label: 40, max_per_row: 2, colors: ["none", "red"
 const show = (d: DesignData = data) => { mocks.data = d; render(<QueryClientProvider client={new QueryClient()}><DesignTab base="/hosting/bots/b1" /></QueryClientProvider>); };
 const previewNames = () => [...screen.getByTestId("design-preview").querySelectorAll("[data-button]")].map((el) => el.textContent);
 
+function previewButton(id: string) {
+  const button = screen.getByTestId("design-preview").querySelector(`[data-button='${id}']`);
+  if (!button) throw new Error(`The preview has no ${id} button`);
+  return button;
+}
 describe("bot design rules", () => {
   it("two half-line buttons that follow each other share a line; everything else gets its own line", () => {
     const item = (id: string, half: boolean) => ({ ...b(id, id), half });
@@ -35,6 +40,15 @@ describe("bot design rules", () => {
     expect(rowsOf(standardDraft(menu).items)).toEqual(menuRows);
     expect(isStandard(menu, standardDraft(menu))).toBe(true);
     expect(moveItem(["a", "b", "c"], 2, 0)).toEqual(["c", "a", "b"]);
+  });
+  it("resets a screen to the admin's default design when the server sends one, keeping every standard button reachable", () => {
+    const mine: DesignScreen = { ...menu, reset_text: "Welcome!", reset_rows: [[b("shop", "Buy now", "blue")]] };
+    const d = standardDraft(mine);
+    expect(d.text).toBe("Welcome!");
+    expect(d.items.map((x) => x.label)).toEqual(["Buy now"]);
+    expect(d.hidden.map((x) => x.id)).toEqual(menuRows.flat().map((x) => x.id).filter((id) => id !== "shop"));
+    expect(isStandard(mine, d)).toBe(true);
+    expect(isStandard(mine, draftOf(mine.default_text, mine.default_rows, mine.default_rows))).toBe(false);
   });
   it("says what stops a screen from being saved", () => {
     const d = standardDraft(menu);
@@ -94,7 +108,7 @@ describe("Manage My Shop → Design", () => {
   });
   it("opens the next screen from the preview, where Back can be restyled but never hidden", () => {
     show();
-    fireEvent.click(screen.getByTestId("design-preview").querySelector("[data-button='profile']") as HTMLElement);
+    fireEvent.click(previewButton("profile"));
     expect(screen.getByRole("tab", { name: "My Profile" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("design-preview-text").textContent).toBe("Balance: ₹250.00");
     fireEvent.click(screen.getByRole("button", { name: "Edit Back" }));
@@ -106,7 +120,7 @@ describe("Manage My Shop → Design", () => {
     const reseller: DesignScreen = { id: "reseller", title: "Unlock Reseller", note: "Reseller page.", max_text: 1500, text: "Price {price}", rows: [[b("unlock", "Unlock Reseller ({price})")], [b("back", "Back", "red")]], custom: false,
       default_text: "Price {price}", default_rows: [[b("unlock", "Unlock Reseller ({price})")], [b("back", "Back", "red")]], fields: [{ key: "price", help: "your reseller upgrade price", sample: "₹250.00" }], locked: ["back"], opens: { back: "menu" }, sample_rows: [] };
     show({ ...data, screens: [{ ...menu, rows: [...menuRows, [b("reseller", "Unlock Reseller")]], default_rows: [...menuRows, [b("reseller", "Unlock Reseller")]], opens: { profile: "profile", reseller: "reseller" } }, profile, reseller] });
-    fireEvent.click(screen.getByTestId("design-preview").querySelector("[data-button='reseller']") as HTMLElement);
+    fireEvent.click(previewButton("reseller"));
     expect(screen.getByRole("tab", { name: "Unlock Reseller" }).getAttribute("aria-selected")).toBe("true");
     expect(previewNames()).toEqual(["Unlock Reseller (₹250.00)", "Back ›"]);
   });
@@ -141,8 +155,8 @@ describe("Manage My Shop → Design", () => {
     fireEvent.change(screen.getByLabelText("Name of plan"), { target: { value: "🔥 {plan} · {price}" } });
     fireEvent.click(screen.getByRole("button", { name: /Save design/ }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledTimes(1));
-    const sent = mocks.call.mock.calls[0]?.[2] as { body: { screens: Record<string, { rows: DesignButton[][] }> } };
-    expect(sent.body.screens["product"]?.rows).toEqual([[b("plan", "🔥 {plan} · {price}")], [b("back", "Back", "red")]]);
+    const rows: DesignButton[][] = [[b("plan", "🔥 {plan} · {price}")], [b("back", "Back", "red")]];
+    expect(mocks.call.mock.calls[0]?.[2]).toEqual(expect.objectContaining({ body: expect.objectContaining({ screens: expect.objectContaining({ product: expect.objectContaining({ rows }) }) }) }));
   });
   it("has one Half line / Full line choice for every product, saved as soon as it is tapped", async () => {
     mocks.call.mockResolvedValue({ ok: true });
@@ -170,7 +184,7 @@ describe("Manage My Shop → Design", () => {
     expect(screen.getByTestId("emoji-library").textContent).toMatch(/@raj_keys_bot/);
     fireEvent.change(screen.getByLabelText("Screen message"), { target: { value: "Hi " } });
     fireEvent.click(within(screen.getByRole("group", { name: "Add a premium emoji to the message" })).getByRole("button", { name: "Premium emoji 3" }));
-    expect((screen.getByLabelText("Screen message") as HTMLTextAreaElement).value).toBe("Hi {e3}");
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Screen message").value).toBe("Hi {e3}");
     // The preview shows the emoji itself, not its code.
     expect(screen.getByTestId("design-preview-text").querySelector("[data-emoji='3'] img")?.getAttribute("src")).toBe("data:image/webp;base64,AAAA");
     expect(screen.getByTestId("design-preview-text").textContent).toBe("Hi ");
