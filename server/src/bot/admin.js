@@ -7,7 +7,7 @@ import { escapeHtml, header, istDay, rupees } from './format.js';
 import { TICKET_ID, adminReply, closeTicket, isTicketId, replyPrompt, ticketView, ticketsScreen } from './tickets.js';
 import { BACK_MENU, blue, green, red, send, show } from './ui.js';
 
-export const ADMIN_ACTIONS = new Set(['adm', 'admu', 'adu', 'aba', 'abc', 'abk', 'admb', 'abs', 'abx', 'admt', 'tkv', 'tkr', 'tkc']);
+export const ADMIN_ACTIONS = new Set(['adm', 'admu', 'adu', 'auh', 'aba', 'abc', 'abk', 'admb', 'abs', 'abx', 'admt', 'tkv', 'tkr', 'tkc']);
 const MAX_WALLET_PAISE = 99999999999;
 const MAX_CHANGE_PAISE = 999999900;   // the same limit as the website: ₹99,99,999 at a time
 const isUserId = v => /^\d{1,15}$/.test(String(v));
@@ -63,11 +63,29 @@ async function userCard(ctx, user, fresh = false) {
   const s = (await ctx.pool.query(`SELECT (SELECT count(*) FROM bot_orders WHERE bot_id=$1 AND tg_user_id=$2) AS orders,
     (SELECT COALESCE(sum(price_paise),0) FROM bot_orders WHERE bot_id=$1 AND tg_user_id=$2) AS spent,
     (SELECT COALESCE(sum(amount_paise),0) FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 AND status='paid') AS deposited`, [ctx.bot.id, user.tg_user_id])).rows[0];
-  const text = [header('👤', 'USER DETAILS'), `— 🆔 ID: <code>${user.tg_user_id}</code>`, `— 📛 Name: ${escapeHtml(user.name)}`, `— 🔗 Username: ${user.username ? `@${escapeHtml(user.username)}` : '—'}`,
+  const text = [header('👤', 'USER DETAILS'), `— 🆔 ID: <code>${user.tg_user_id}</code>`, `— 📛 Name: ${escapeHtml(user.name)}`, `— 🔗 Username: ${user.username ? `@${escapeHtml(user.username)}` : '—'}`, ...(user.phone ? [`— 📞 Phone: <code>${escapeHtml(user.phone)}</code>`] : []),
     `— 💼 Balance: ${rupees(user.wallet_paise)}`, `— 🎁 Ref Balance: ${rupees(user.ref_balance_paise)}`, `— 📦 Orders: ${Number(s.orders)}`, `— 💎 Lifetime spent: ${rupees(s.spent)}`,
     `— 📥 Total deposited: ${rupees(s.deposited)}`, `— 📅 Joined: ${istDay(user.created_at)} IST`, '', `${user.is_reseller ? '💎 Reseller' : '👤 Standard'} · ${user.is_banned ? '🚫 Blocked' : '✅ Active'}`].join('\n');
-  const keyboard = [[green('Add Balance', `aba:${user.tg_user_id}`), red('Cut Balance', `abc:${user.tg_user_id}`)], [blue('Find Another User', 'admu')], [red('Back', 'adm')]];
+  const keyboard = [[green('Add Balance', `aba:${user.tg_user_id}`), red('Cut Balance', `abc:${user.tg_user_id}`)], [blue('Orders & Wallet History', `auh:${user.tg_user_id}`)], [blue('Find Another User', 'admu')], [red('Back', 'adm')]];
   return fresh ? send(ctx, text, keyboard) : show(ctx, text, keyboard);
+}
+
+// Everything one customer bought and every line of their wallet, newest first: status, how it was paid, the old bot's order number and the key.
+async function userHistory(ctx, user) {
+  const args = [ctx.bot.id, user.tg_user_id];
+  const bought = (await ctx.pool.query('SELECT item,price_paise,status,paid_by,old_ref,old_note,key_text,created_at FROM bot_purchases WHERE bot_id=$1 AND tg_user_id=$2 ORDER BY created_at DESC,id LIMIT 8', args)).rows;
+  const wallet = (await ctx.pool.query('SELECT delta_paise,note,created_at FROM bot_wallet_lines WHERE bot_id=$1 AND tg_user_id=$2 ORDER BY created_at DESC,id LIMIT 10', args)).rows;
+  const count = (await ctx.pool.query('SELECT (SELECT count(*) FROM bot_purchases WHERE bot_id=$1 AND tg_user_id=$2) AS bought,(SELECT count(*) FROM bot_wallet_lines WHERE bot_id=$1 AND tg_user_id=$2) AS wallet', args)).rows[0];
+  const state = { completed: '✅ Delivered', refunded: '↩️ Refunded', pending: '⏳ Pending' };
+  const lines = [header('🧾', 'ORDERS & WALLET'), `👤 ${escapeHtml(user.name)} (<code>${user.tg_user_id}</code>)`, '', `<b>Orders</b> (${Number(count.bought)}, newest first)`];
+  if (!bought.length) lines.push('No orders.');
+  for (const p of bought) lines.push(`— ${istDay(p.created_at)} · ${escapeHtml(p.item.toUpperCase())} · ${rupees(p.price_paise)}`,
+    `   ${state[p.status] ?? p.status} · ${p.paid_by === 'upi' ? 'UPI' : 'Wallet'}${p.old_ref ? ` · <code>${escapeHtml(p.old_ref)}</code>` : ''}`,
+    ...(p.key_text ? [`   <code>${escapeHtml(p.key_text.slice(0, 200))}</code>`] : []), ...(p.old_note ? [`   <i>${escapeHtml(p.old_note.slice(0, 120))}</i>`] : []));
+  lines.push('', `<b>Wallet lines</b> (${Number(count.wallet)}, newest first)`);
+  if (!wallet.length) lines.push('No wallet lines.');
+  for (const w of wallet) lines.push(`— ${istDay(w.created_at)} · ${Number(w.delta_paise) < 0 ? '−' : '+'}${rupees(Math.abs(Number(w.delta_paise)))} · ${escapeHtml(w.note.slice(0, 80) || 'Wallet change')}`);
+  return show(ctx, lines.join('\n'), [[blue('User Details', `adu:${user.tg_user_id}`)], [red('Back', 'adm')]]);
 }
 
 async function userTyped(ctx, text) {
@@ -167,6 +185,7 @@ export async function adminAction(ctx, action, arg) {
   switch (action) {
     case 'admu': return send(ctx, '✍️ Send the customer\'s Telegram ID (numbers) or @username:', [[red('Cancel', 'adm')]]);
     case 'adu': { const user = await findUser(ctx, arg); return user ? userCard(ctx, user) : adminPanel(ctx); }
+    case 'auh': { const user = await findUser(ctx, arg); return user ? userHistory(ctx, user) : adminPanel(ctx); }
     case 'aba': case 'abc': return amountPrompt(ctx, action, arg);
     case 'abk': return amountConfirmed(ctx, arg);
     case 'admb': return broadcastPrompt(ctx);

@@ -3,7 +3,8 @@
 export const OWN_LIMITS = { products: 50, plans: 20, upload: 500, stock: 5000, key_length: 500 };
 export type OwnLimits = typeof OWN_LIMITS;
 export type OwnPlan = { id: string; label: string; price: number; stock: number; sold: number };
-export type OwnProduct = { id: string; name: string; plans: OwnPlan[] };
+// hidden comes from a server that knows Hide for own products; an older server sends none.
+export type OwnProduct = { id: string; name: string; hidden?: boolean; plans: OwnPlan[] };
 export type OwnData = { limits?: OwnLimits; products: OwnProduct[] };
 export type OwnKey = { id: string; key: string };
 

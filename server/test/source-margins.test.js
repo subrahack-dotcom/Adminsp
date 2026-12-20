@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { durationGroup, groupDurations, marginFor, durationMarginsSchema } from '../src/source-margins.js';
+import { durationGroup, groupDurations, marginFor, durationMarginsSchema, neatDuration } from '../src/source-margins.js';
 import { syncCatalog, tierPrices } from '../src/upstream.js';
 import { priceFor } from '../src/validation.js';
 import { harness, REAL, closeAll, write, createProduct } from './helper.js';
@@ -76,6 +76,19 @@ test('the admin loads only the chosen parent products; the rest stay as they are
   await write(agent,'post','/api/admin/sources/upstream/sync',{names:['Beta']}).expect(200);
   assert.deepEqual(await names(),['Alpha','Beta']);
   assert.equal(await cost('Alpha'),200);assert.equal(await cost('Beta'),500);
+  // The pop-up shows that Alpha costs more at the parent now; Beta was just loaded, so it has no difference.
+  list=(await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products;
+  assert.deepEqual(list.map(p=>[p.name,p.up,p.down]),[['Alpha',2,0],['Beta',0,0],['Gamma',0,0]]);
+  assert.deepEqual(list[0].changes,[{label:'1 Day',from:200,to:500,what:'price'},{label:'7 Days',from:200,to:500,what:'price'}]);
+  // A price the admin typed by hand is compared too: typed above what a Load sets = the Load would lower it, typed below = raise it.
+  const beta=(await pool.query("SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.name='Beta'")).rows[0].id;
+  await pool.query('UPDATE product_plans SET price_cents=900 WHERE id=$1',[beta]);
+  list=(await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products;
+  assert.deepEqual([list[1].up,list[1].down,list[1].changes],[0,1,[{label:list[1].changes[0].label,from:900,to:500,what:'price'}]]);
+  await pool.query('UPDATE product_plans SET price_cents=300 WHERE id=$1',[beta]);
+  list=(await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products;
+  assert.deepEqual([list[1].up,list[1].down,list[1].changes[0].from,list[1].changes[0].to],[1,0,300,500]);
+  await pool.query('UPDATE product_plans SET price_cents=500 WHERE id=$1',[beta]);
   // An automatic refresh updates what is loaded and never adds Gamma.
   await syncCatalog(pool,{url:'https://provider.test',token:'test',pct:0,fixed:0},fetcher,{knownOnly:true});
   assert.deepEqual(await names(),['Alpha','Beta']);assert.equal(await cost('Alpha'),500);
@@ -137,4 +150,11 @@ test('a pro reseller buys at the pro price, a reseller at the reseller price, a 
   assert.equal(priceFor({ tier: 'pro' }, { ...plan, pro_price_cents: null }, null), 800);
   assert.equal(priceFor({ tier: 'pro' }, { price_cents: 1000, reseller_price_cents: null, pro_price_cents: null }, null), 1000);
   assert.equal(priceFor({ tier: 'pro' }, plan, 650), 650);
+});
+
+test('a supplier duration is shown in a tidy spelling and stays in the same margin group',()=>{
+  for(const [raw,neat] of [['1 DaYs','1 Day'],['7 DaYs','7 Days'],['30days','30 Days'],['1 HOURS','1 Hour'],['2 hrs','2 Hours'],['LiFeTime','Lifetime'],['1 MoNth','1 Month'],['VIP','VIP'],['7 Days','7 Days']]){
+    assert.equal(neatDuration(raw),neat);
+    assert.equal(durationGroup(neat).key,durationGroup(raw).key);
+  }
 });

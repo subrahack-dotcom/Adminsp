@@ -3,6 +3,7 @@
 import { randomInt } from 'node:crypto';
 import { logEvent } from '../routes/bot-shop.js';
 import { DIVIDER, escapeHtml, header, istDay } from './format.js';
+import { ownerIds } from './owners.js';
 import { BACK_MENU, blue, red, send, show } from './ui.js';
 
 export const TICKET_ID = /TKT-[A-Z0-9]{6}/;
@@ -37,10 +38,11 @@ const adminButtons = id => [[blue('Reply', `tkr:${id}`), red('Close Ticket', `tk
 export async function ticketMessage(ctx, ticketId, text) {
   const body = text.slice(0, MAX_TEXT);
   await ctx.pool.query('INSERT INTO bot_ticket_messages(bot_id,ticket_id,body) VALUES ($1,$2,$3)', [ctx.bot.id, ticketId, body]);
+  // Every owner of the bot gets it; it counts as delivered when at least one of them did.
   let delivered = false;
-  if (ctx.bot.admin_telegram_id) {
+  for (const owner of ownerIds(ctx.bot)) {
     try {
-      await ctx.tg('sendMessage', { chat_id: Number(ctx.bot.admin_telegram_id), parse_mode: 'HTML', reply_markup: { inline_keyboard: adminButtons(ticketId) },
+      await ctx.tg('sendMessage', { chat_id: Number(owner), parse_mode: 'HTML', reply_markup: { inline_keyboard: adminButtons(ticketId) },
         text: [`🎫 <b>${ticketId}</b>`, `👤 ${escapeHtml(ctx.user.name)} (<code>${ctx.user.tg_user_id}</code>)`, '', escapeHtml(body), '', '<i>Reply to this message to answer.</i>'].join('\n') });
       delivered = true;
     } catch { /* told to both sides below */ }

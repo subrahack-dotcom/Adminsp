@@ -93,6 +93,23 @@ describe("Manage My Shop → Products → My own products", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete product" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("DELETE", `${base}/ctl/own/p1`));
   });
+  it("hides an own product with one tap, shows it again with the same button, and offers no button on an older server", async () => {
+    mocks.call.mockResolvedValue({ ok: true });
+    mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, products: [{ ...product, hidden: false }] };
+    show(<OwnStock base={base} />);
+    fireEvent.click(screen.getByRole("button", { name: "Hide Netflix" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/products/p1/flags`, { body: { hidden: true } }));
+    cleanup();
+    mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, products: [{ ...product, hidden: true }] };
+    show(<OwnStock base={base} />);
+    expect(screen.getByText(/hidden from bot/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show Netflix" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/products/p1/flags`, { body: { hidden: false } }));
+    cleanup();
+    mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, products: [product] };
+    show(<OwnStock base={base} />);
+    expect(screen.queryByRole("button", { name: /Hide Netflix|Show Netflix/ })).toBeNull();
+  });
   it("uploads pasted keys one per line, refusing an empty box and more than 500 at once", async () => {
     mocks.call.mockResolvedValue({ added: 2, skipped: 1, stock: 4 });
     show(<AddKeysBox base={base} product={product} plan={plan} limits={OWN_LIMITS} />);

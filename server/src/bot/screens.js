@@ -13,6 +13,7 @@ import { DIVIDER, escapeHtml, header, istDay, istMonth, maskName, rupees, smallC
 import { ADMIN_ACTIONS, adminAction, adminText, adminWait } from './admin.js';
 import { latestOpenTicket, openTicket, ticketMessage } from './tickets.js';
 import { BACK_MENU, blue, green, isAdmin, message, red, send, show } from './ui.js';
+import { isOwner } from './owners.js';
 import { screenKeyboard, screenLook, screenText } from './design.js';
 import { emojiBook, emojisInMessage, keepEmojis, usesEmojis } from './emojis.js';
 
@@ -28,11 +29,14 @@ export { botCatalog, customerPricePaise };
 /**
  * Shows one screen in the bot owner's own design (server/src/bot/design.js): `values` fill the {words} of its text, `special` gives a
  * button another target, `before` / `after` are rows the bot adds itself, `more` is text the bot adds under the owner's text.
+ * `raw` fills a {word} with text the bot made itself, formatting included (a product's list of plans); `repeat` gives a repeated button its copies.
  * A design Telegram refuses can never stop the bot: the standard screen is shown instead and the owner is told in the bot's log.
  */
-async function paint(ctx, id, values = {}, { fresh = false, special = {}, before = [], after = [], more = '', via = null } = {}) {
+async function paint(ctx, id, values = {}, { fresh = false, special = {}, before = [], after = [], more = '', via = null, raw = {}, repeat = {} } = {}) {
   const out = via ?? (fresh ? send : show);
-  const build = (look, book = null) => [screenText(look, values, book) + more, [...before, ...screenKeyboard(look, special, book, values), ...after]];
+  // An empty raw value takes its own line with it, so no blank line is left behind.
+  const fill = text => Object.entries(raw).reduce((t, [key, html]) => t.replace(new RegExp(`\\{${key}\\}${html ? '' : '\\n?'}`, 'g'), () => html), text);
+  const build = (look, book = null) => [fill(screenText(look, values, book)) + more, [...before, ...screenKeyboard(look, special, book, values, repeat), ...after]];
   const look = screenLook(ctx.bot, id);
   if (!look.custom) return out(ctx, ...build(look));
   try { return await out(ctx, ...build(look, usesEmojis(look) ? await emojiBook(ctx.pool, ctx.bot.id) : null)); }
@@ -86,16 +90,10 @@ async function productScreen(ctx, productId) {
   if (!product) return shopScreen(ctx);
   if (product.maintenance) return shopScreen(ctx);
   // Owner's rule: stock is never shown here. Every plan can be picked; a plan with nothing left answers "Out of Stock" after the customer paid.
-  const lines = [`🔑 <b>${escapeHtml(product.name.toUpperCase())}</b>`, DIVIDER, '', '📊 <b>PLANS & PRICING:</b>', DIVIDER, ''];
-  const keyboard = [];
-  for (const plan of product.plans) {
-    const price = rupees(plan.paise);
-    lines.push(`✅ <b>${escapeHtml(plan.label)}</b>`, `— 💰 Price: ${price}`, '');
-    keyboard.push([green(`${plan.label} — ${price}`, `plan:${plan.id}`)]);
-  }
-  lines.push('🎯 <b>SELECT YOUR PLAN:</b>', DIVIDER);
-  keyboard.push([red('Back', 'shop')]);
-  return show(ctx, lines.join('\n'), keyboard);
+  // The bot owner's own design (the Product screen): {plans} in the text is this list, and the plan button is repeated once for each plan.
+  const plans = product.plans.map(plan => ({ values: { plan: plan.label, price: rupees(plan.paise) }, target: { callback_data: `plan:${plan.id}` } }));
+  const list = plans.map(p => `✅ <b>${escapeHtml(p.values.plan)}</b>\n— 💰 Price: ${p.values.price}\n`).join('\n');
+  return paint(ctx, 'product', { product: product.name, PRODUCT: product.name.toUpperCase() }, { raw: { plans: list }, repeat: { plan: plans } });
 }
 
 const orderStats = async ctx => (await ctx.pool.query(`SELECT (SELECT count(*) FROM bot_orders WHERE bot_id=$1 AND tg_user_id=$2) AS orders,
@@ -153,8 +151,11 @@ export function launchStepMessage(purchase, step) {
 async function historyScreen(ctx) {
   const s = await orderStats(ctx); const orders = await recentOrders(ctx);
   const deposits = (await ctx.pool.query('SELECT amount_paise,status,created_at FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 ORDER BY created_at DESC,id LIMIT 10', [ctx.bot.id, ctx.user.tg_user_id])).rows;
+  // Wallet lines brought from the owner's old bot that are neither an order nor a deposit above: credits by the admin and refunds.
+  const wallet = (await ctx.pool.query('SELECT delta_paise,note,created_at FROM bot_wallet_lines WHERE bot_id=$1 AND tg_user_id=$2 AND in_history ORDER BY created_at DESC,id LIMIT 10', [ctx.bot.id, ctx.user.tg_user_id])).rows;
   const rows = [...orders.map(o => ({ at: o.created_at, line: `— 🛒 ${istDay(o.created_at)} · ${escapeHtml(o.item.toUpperCase())} · −${rupees(o.price_paise)}` })),
-    ...deposits.map(d => ({ at: d.created_at, line: `— 📥 ${istDay(d.created_at)} · Deposit ${rupees(d.amount_paise)} · ${d.status === 'paid' ? 'approved' : d.status}` }))]
+    ...deposits.map(d => ({ at: d.created_at, line: `— 📥 ${istDay(d.created_at)} · Deposit ${rupees(d.amount_paise)} · ${d.status === 'paid' ? 'approved' : d.status}` })),
+    ...wallet.map(w => ({ at: w.created_at, line: `— 💼 ${istDay(w.created_at)} · ${escapeHtml(w.note.slice(0, 60) || 'Wallet change')} · ${Number(w.delta_paise) < 0 ? '−' : '+'}${rupees(Math.abs(Number(w.delta_paise)))}` }))]
     .sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 10);
   return paint(ctx, 'orders', { spent: rupees(s.spent), orders: Number(s.orders), deposited: rupees(s.deposited), deposits: Number(s.deposits) },
     { more: `\n\n${rows.length ? rows.map(r => r.line).join('\n') : 'No orders or deposits yet.'}` });
@@ -341,6 +342,8 @@ async function payScreen(ctx, amountPaise, fresh, item = null) {
 const findPlan = (ctx, planId) => planOf(ctx.pool, ctx.bot, ctx.user, planId);
 
 // The plan a customer picked, with the two ways to pay for it.
+// Owner's rule (2026-12-19): there is no Confirm step. Pay with Wallet buys at once, so this screen already shows the final price
+// (after the customer's coupon) and its button carries a one-time code: a second press of the same button buys nothing more.
 async function planScreen(ctx, planId) {
   const found = await findPlan(ctx, planId);
   if (!found) return shopScreen(ctx);
@@ -348,10 +351,13 @@ async function planScreen(ctx, planId) {
   if (product.maintenance) return show(ctx, `${header('🛠', 'UNDER MAINTENANCE')}\n\nThis product is under maintenance right now. Please check back soon.`, [back]);
   const guild = plan.guild ? guildFor(ctx, plan) : '';
   if (plan.guild && !guild) return askGuild(ctx, found);
+  const coupon = await bestCoupon(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
+  const total = rupees(coupon ? couponPricePaise(plan.paise, coupon.percent) : plan.paise);
+  const nonce = await newBuyNonce(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
   const price = rupees(plan.paise); const wallet = rupees(ctx.user.wallet_paise);
   const text = [`🎮 <b>${escapeHtml(product.name.toUpperCase())}</b>`, DIVIDER, `— 🔹 ${escapeHtml(plan.label)}`, '— 📊 Status: ✅ Online', `— 💵 Price: ${price}`, '',
-    ...(guild ? [`🛡 Guild ID: <code>${guild}</code>`, '📦 Quantity: <b>1 launch</b>'] : ['📦 Quantity: <b>1 key</b>']), `💰 Your total: <b>${price}</b>`, `👛 Wallet: ${wallet}`, '', 'Choose a payment method:'].join('\n');
-  return show(ctx, text, [[blue(`Pay with Wallet (${price}) · Balance ${wallet}`, `payw:${plan.id}`)], [green('Pay with UPI (INR)', `payu:${plan.id}`)],
+    ...(guild ? [`🛡 Guild ID: <code>${guild}</code>`, '📦 Quantity: <b>1 launch</b>'] : ['📦 Quantity: <b>1 key</b>']), ...(coupon ? [`🎟️ Coupon: <code>${escapeHtml(coupon.code)}</code> (−${coupon.percent}%)`] : []), `💰 Your total: <b>${total}</b>`, `👛 Wallet: ${wallet}`, '', 'Choose a payment method:'].join('\n');
+  return show(ctx, text, [[blue(`Pay with Wallet (${total}) · Balance ${wallet}`, `buy:${plan.id}:${nonce}`)], [green('Pay with UPI (INR)', `payu:${plan.id}`)],
     ...(guild ? [[blue('Change Guild ID', `gid:${plan.id}`)]] : []), back]);
 }
 
@@ -394,31 +400,17 @@ async function guildTyped(ctx, text) {
 const insufficient = (ctx, need, have, back) => show(ctx, [header('❌', 'INSUFFICIENT BALANCE'), '', `— 💵 Need: ${rupees(need)}`, `— 💰 Have: ${rupees(have)}`, '', 'Add balance to your wallet and try again.'].join('\n'),
   [[green('Add Balance', 'addbal')], [red('Back', back)]]);
 
-// Money leaves the wallet on the next press, so the customer sees the final price (after their coupon) and confirms.
-async function payWithWallet(ctx, planId) {
-  const found = await findPlan(ctx, planId);
-  if (!found || found.product.maintenance) return planScreen(ctx, planId);
-  const back = `plan:${found.plan.id}`;
-  const guild = found.plan.guild ? guildFor(ctx, found.plan) : '';
-  if (found.plan.guild && !guild) return askGuild(ctx, found);
-  const coupon = await bestCoupon(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
-  const price = coupon ? couponPricePaise(found.plan.paise, coupon.percent) : found.plan.paise;
-  if (Number(ctx.user.wallet_paise) < price) return insufficient(ctx, price, ctx.user.wallet_paise, back);
-  const nonce = await newBuyNonce(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
-  const lines = [header('🛒', 'CONFIRM PURCHASE'), '', `📦 ${escapeHtml(found.product.name.toUpperCase())} — ${escapeHtml(found.plan.label)}`, ...(guild ? [`🛡 Guild ID: <code>${guild}</code>`] : []), `💵 Price: ${rupees(price)}`,
-    ...(coupon ? [`🎟️ Coupon: <code>${escapeHtml(coupon.code)}</code> (−${coupon.percent}%)`] : []), `💰 Balance: ${rupees(ctx.user.wallet_paise)}`, '',
-    'Press <b>Confirm</b> to buy. The amount is taken from your wallet.'];
-  return show(ctx, lines.join('\n'), [[green('Confirm & Buy', `buy:${found.plan.id}:${nonce}`)], [red('Cancel', back)]]);
-}
-
 // Contact Admin: a link to the support username the bot owner saved, else the bot's own Support page.
 const contactRow = settings => {
   const admin = String(settings?.support_username ?? '').replace(/^@/, '');
   return [/^\w{4,64}$/.test(admin) ? { text: '📞 Contact Admin', url: `https://t.me/${admin}`, style: 'primary' } : blue('📞 Contact Admin', 'support')];
 };
 // Told only after the customer paid: the product is out of stock and where the money is now.
-const outOfStockText = (money, wallet) => ['📦 <b>Out of Stock!</b>', DIVIDER, 'This product is currently out of stock.', '', money, ...(wallet == null ? [] : [`💼 Balance: ${rupees(wallet)}`]), '',
-  'Please check back later or contact admin.'].join('\n');
+// Owner's rule (2026-12-19): this message has exactly one button under it, Contact Admin.
+// Owner's wording (2026-12-19): the money line, then "Please check back later or contact admin." right under it; a whole amount is written without paise (₹35).
+const plainRupees = paise => (Number(paise) % 100 === 0 ? `₹${Number(paise) / 100}` : rupees(paise));
+const RETURNED = paise => `Your ${plainRupees(paise)} has been returned to your wallet.`;
+const outOfStockText = money => ['📦 <b>Out of Stock!</b>', DIVIDER, 'This product is currently out of stock.', '', money, 'Please check back later or contact admin.'].join('\n');
 // What the customer is told about one purchase: the key, a wait, or their money back.
 export function purchaseMessage(outcome, settings) {
   const p = outcome.purchase; const contact = contactRow(settings);
@@ -437,20 +429,21 @@ export function purchaseMessage(outcome, settings) {
     `🧾 Order ID: <code>${escapeHtml(p.id)}</code>`, '📊 Status: <b>Pending — awaiting confirmation</b>', '',
     'Your key will be sent to you here as soon as it is ready.', 'Please do not buy the same plan again while you wait. Contact admin if you need help.'].join('\n'), keyboard: [contact, BACK_MENU] };
   // A key order that was paid and could not be delivered: the customer is told it is out of stock, with the money back in the wallet.
-  if (!p.guild_id) return { text: outOfStockText(`Your ${rupees(p.price_paise)} has been returned to your wallet.`, outcome.wallet), keyboard: [contact, [green('Shop Now', 'shop')], BACK_MENU] };
+  if (!p.guild_id) return { text: outOfStockText(RETURNED(p.price_paise)), keyboard: [contact] };
   return { text: [header('❌', 'PURCHASE FAILED'), '', `📦 ${escapeHtml(p.item.toUpperCase())}`, '', 'This plan could not be delivered right now.',
     `💼 ${rupees(p.price_paise)} is back in your wallet. Balance: ${rupees(outcome.wallet)}`].join('\n'), keyboard: [contact, [green('Shop Now', 'shop')], BACK_MENU] };
 }
 // After a UPI payment for a plan: the money is in the wallet, then the plan is bought from it.
 export function paidPlanMessage(deposit, outcome, settings) {
   if (outcome.state !== 'kept') return purchaseMessage(outcome, settings);
-  if (outcome.problem === 'stock') return { text: outOfStockText(`Your ${rupees(deposit.amount_paise)} has been added to your wallet.`, outcome.wallet), keyboard: [contactRow(settings), [green('Shop Now', 'shop')], BACK_MENU] };
+  if (outcome.problem === 'stock') return { text: outOfStockText(`Your ${plainRupees(deposit.amount_paise)} has been added to your wallet.`), keyboard: [contactRow(settings)] };
   const why = outcome.problem === 'short' ? 'The price changed, so the plan was not bought.' : 'This plan is not available right now, so it was not bought.';
   return { text: `${depositPaidText(deposit.amount_paise, outcome.wallet ?? 0)}\n\n⚠️ ${why} Your money is safe in your wallet.`, keyboard: [[green('Shop Now', 'shop')], BACK_MENU] };
 }
 
 // Result messages (out of stock, a waiting order, a key) are always new messages, so the customer gets a notification
 // and keeps a record. The bubble that was pressed only loses its buttons; a bubble that cannot be edited is left alone.
+// Owner's rule (2026-12-19): Out of Stock never changes the bubble that was pressed; it stays exactly as it was.
 async function closeBubble(ctx, text) {
   if (ctx.messageId === undefined) return;
   try { await ctx.tg('editMessageText', { ...message(ctx, text), message_id: ctx.messageId }); } catch { /* too old or not a text bubble */ }
@@ -460,15 +453,17 @@ const SEE_BELOW = '🛒 <b>Order checked.</b> The details are in the new message
 async function buyPlan(ctx, arg) {
   const [planId, nonce = ''] = arg.split(':');
   const reserved = await reservePurchase(ctx.pool, ctx.bot, ctx.user.tg_user_id, planId, nonce);
-  if (reserved.problem === 'stale') return show(ctx, [header('ℹ️', 'ALREADY CONFIRMED'), '', 'This confirmation was already used. Check <b>My Keys</b>, or pick the plan again to buy one more.'].join('\n'), [[green('My Keys', 'keys')], [green('Shop Now', 'shop')], BACK_MENU]);
+  // A button that was already used (a double press, or an old bubble) buys nothing: the plan is shown again with a fresh button.
+  if (reserved.problem === 'stale') return planScreen(ctx, planId);
   if (reserved.problem === 'guild') return planScreen(ctx, planId);
   if (reserved.problem === 'short') return insufficient(ctx, reserved.price, reserved.wallet, /^[0-9a-f-]{36}$/.test(planId) ? `plan:${planId}` : 'shop');
-  if (reserved.problem === 'stock') { await closeBubble(ctx, SEE_BELOW); return send(ctx, outOfStockText(`Your ${rupees(reserved.price)} is safe in your wallet.`, reserved.wallet), [contactRow(ctx.settings), [green('Shop Now', 'shop')], BACK_MENU]); }
+  if (reserved.problem === 'stock') return send(ctx, outOfStockText(RETURNED(reserved.price)), [contactRow(ctx.settings)]);
   if (reserved.problem) return show(ctx, `${header('❌', 'PURCHASE FAILED')}\n\nThis plan is no longer available.`, [[red('Back', 'shop')]]);
   const outcome = await fulfilPurchase(ctx.pool, ctx.fetcher, ctx.bot, reserved.purchase);
   const done = purchaseMessage(outcome, ctx.settings);
-  // The confirmation bubble becomes a short receipt; the key, the wait or the refund comes in a message of its own.
-  await closeBubble(ctx, outcome.state === 'completed' && !outcome.purchase.guild_id
+  // The plan bubble becomes a short receipt; the key, the wait or the refund comes in a message of its own.
+  const outOfStock = outcome.state === 'refunded' && !outcome.purchase.guild_id;
+  if (!outOfStock) await closeBubble(ctx, outcome.state === 'completed' && !outcome.purchase.guild_id
     ? [`✅ <b>Paid ${rupees(outcome.purchase.price_paise)} from your wallet.</b>`, `💼 New balance: ${rupees(outcome.wallet)}`].join('\n') : SEE_BELOW);
   return send(ctx, done.text, done.keyboard);
 }
@@ -519,7 +514,7 @@ async function loadUser(pool, bot, from, referrer = null) {
 // Blocked customers and a shop in maintenance get one message and nothing else. The bot's own admin is never locked out by maintenance.
 async function gate(ctx) {
   if (ctx.user.is_banned) { await send(ctx, '🚫 Your account is blocked. Please contact support.'); return true; }
-  if (ctx.settings.bot_maintenance === '1' && String(ctx.user.tg_user_id) !== String(ctx.bot.admin_telegram_id)) {
+  if (ctx.settings.bot_maintenance === '1' && !isAdmin(ctx)) {
     await send(ctx, [header('🛠️', 'UNDER MAINTENANCE'), '', 'The shop is closed for a short while. Please come back soon.'].join('\n')); return true;
   }
   return false;
@@ -532,7 +527,7 @@ function route(ctx, action, arg) {
     case 'cat': return shopScreen(ctx, arg);
     case 'prod': return productScreen(ctx, arg);
     case 'plan': return planScreen(ctx, arg);
-    case 'payw': return payWithWallet(ctx, arg);
+    case 'payw': return planScreen(ctx, arg);   // a Pay with Wallet button from before the Confirm step was removed
     case 'payu': return payWithUpi(ctx, arg);
     case 'buy': return buyPlan(ctx, arg);
     case 'gid': return changeGuild(ctx, arg);
@@ -575,7 +570,7 @@ export async function handleUpdate(pool, bot, update, tg, fetcher = fetch, optio
   if (cb) tg('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
   // In a group the bot only answers its own admin's /id, with the numbers the Purchase notifications screen asks for.
   if (!cb && (msg?.chat?.type === 'group' || msg?.chat?.type === 'supergroup')) {
-    if (bot.notify_allowed && /^\/id(@\w+)?$/.test(String(msg.text ?? '').trim()) && String(from?.id) === String(bot.admin_telegram_id)) {
+    if (bot.notify_allowed && /^\/id(@\w+)?$/.test(String(msg.text ?? '').trim()) && isOwner(bot, from?.id)) {
       const topic = msg.is_topic_message && msg.message_thread_id ? msg.message_thread_id : null;
       await tg('sendMessage', { chat_id: msg.chat.id, ...(topic ? { message_thread_id: topic } : {}), parse_mode: 'HTML',
         text: [`Group ID: <code>${msg.chat.id}</code>`, topic ? `Topic ID: <code>${topic}</code>` : 'Topic ID: none (leave it empty)'].join('\n') }).catch(() => {});

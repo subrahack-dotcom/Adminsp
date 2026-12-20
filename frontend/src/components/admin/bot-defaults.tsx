@@ -3,10 +3,11 @@ import { Modal, Toggle, useAction, useAdmin, useAdminQuery } from "./core";
 import { Confirm } from "./users";
 
 type DefaultCategory = { id: string; name: string; emoji: string; pids: string[] };
-type Defaults = { max: number; products: { id: string; name: string }[]; categories: DefaultCategory[] };
+// multi comes from a server where a product may sit in several default categories; an older server moves it instead.
+type Defaults = { max: number; multi?: boolean; products: { id: string; name: string }[]; categories: DefaultCategory[] };
 const PATH = "/hosted-bots/default-categories";
 
-/** Which products sit in one default category. A product is in one category only, so switching it on here moves it. */
+/** Which products sit in one default category. A product may be switched on in several categories. */
 function DefaultProducts({ categoryId }: { categoryId: string }) {
   const { call } = useAdmin();
   const { run, busy } = useAction();
@@ -16,12 +17,13 @@ function DefaultProducts({ categoryId }: { categoryId: string }) {
   if (!q.data || !cat) return <Modal title="Products">Loading…</Modal>;
   const term = search.trim().toLowerCase();
   const shown = q.data.products.filter((p) => !term || p.name.toLowerCase().includes(term));
-  const elsewhere = (pid: string) => q.data.categories.find((c) => c.id !== cat.id && c.pids.includes(pid))?.name;
+  const elsewhere = (pid: string) => q.data.categories.filter((c) => c.id !== cat.id && c.pids.includes(pid)).map((c) => c.name).join(", ");
   return <Modal title={<>📁 {cat.name}</>}>
+    {q.data.multi ? <div className="note" style={{ marginBottom: 6 }}>A product can be in more than one category: switch it on in each category you want it shown in.</div> : null}
     <input className="tx" placeholder="Search products" aria-label="Search products" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} />
     <div className="note" style={{ margin: "6px 0" }}>{cat.pids.length} in this category · showing {shown.length} of {q.data.products.length} products</div>
     <div style={{ maxHeight: "52vh", overflow: "auto" }}>{q.data.products.length ? shown.map((p) => { const on = cat.pids.includes(p.id); const other = elsewhere(p.id); return <div className="sw" key={p.id}>
-      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b style={{ fontSize: 13 }}>{p.name}</b>{other ? <span className="note" style={{ display: "block" }}>Now in {other}. Switching on moves it here.</span> : null}</span>
+      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b style={{ fontSize: 13 }}>{p.name}</b>{other ? <span className="note" style={{ display: "block" }}>{q.data.multi ? `Also in ${other}` : `Now in ${other}. Switching on moves it here.`}</span> : null}</span>
       <Toggle label={p.name} on={on} disabled={busy} onChange={(next) => void run(() => call("POST", `${PATH}/${cat.id}/products`, { body: { pid: p.id, on: next } }))} /></div>; })
       : <div className="note">The shop has no products yet.</div>}</div>
   </Modal>;
@@ -54,7 +56,7 @@ export function DefaultCategories() {
   }
   return <>
     <div className="sec">DEFAULT CATEGORIES FOR BOTS ({d.categories.length}/{d.max})</div>
-    <div className="note" style={{ marginBottom: 8 }}>Make categories here and put products in them. When a seller loads products into their bot, these categories are made in the bot by themselves and each loaded product goes into its category. The seller can still change them afterwards.</div>
+    <div className="note" style={{ marginBottom: 8 }}>Make categories here and put products in them. When a seller loads products into their bot, these categories are made in the bot by themselves and each loaded product goes into its category{d.multi ? ", or into each of them when you put it in several" : ""}. The seller can still change them afterwards.</div>
     {d.categories.map((c) => <DefaultCategoryBox key={c.id} category={c} />)}
     <div className="cbox"><div className="r1"><input className="tx em" data-f="emoji" placeholder="Emoji" aria-label="New default category emoji" value={add.emoji} maxLength={20} autoComplete="off" onChange={(e) => setAdd({ ...add, emoji: e.target.value })} />
       <input className="tx" data-f="name" placeholder="Category name" aria-label="New default category name" maxLength={30} value={add.name} onChange={(e) => setAdd({ ...add, name: e.target.value })} /></div>

@@ -66,6 +66,23 @@ plain('the Unlock Reseller button shows the real price and a reseller sees only 
   assert.deepEqual(screenKeyboard(look, { unlock: null, addbal: null }, null, values).map(row => row.map(b => b.text)), [['Back']]);
   assert.match(screenText(look, values), /Upgrade Price: ₹250\.00/);
 });
+plain('the Product screen repeats its plan button once for every plan, in the owner\'s own name, colour and width', () => {
+  const plans = [['1 Day', '₹35.00', 'p1'], ['7 Days', '₹150.00', 'p2'], ['30 Days', '₹450.00', 'p3']].map(([plan, price, id]) => ({ values: { plan, price }, target: { callback_data: `plan:${id}` } }));
+  const draw = look => screenKeyboard(look, {}, null, { product: 'Netflix' }, { plan: plans }).map(row => row.map(b => [b.text, b.style ?? '', b.callback_data]));
+  // Never redesigned: exactly the buttons the bot always had.
+  const standard = screenLook({}, 'product');
+  assert.deepEqual(draw(standard), [[['1 Day — ₹35.00', 'success', 'plan:p1']], [['7 Days — ₹150.00', 'success', 'plan:p2']], [['30 Days — ₹450.00', 'success', 'plan:p3']], [['Back', 'danger', 'shop']]]);
+  assert.match(screenText(standard, { PRODUCT: 'NETFLIX' }), /^🔑 <b>NETFLIX<\/b>\n.*\n\n📊 <b>PLANS &amp; PRICING:<\/b>\n.*\n\n\{plans\}\n🎯 <b>SELECT YOUR PLAN:<\/b>\n/);
+  // Renamed, recoloured and on a half line: two plans side by side, each still opening its own plan.
+  const saved = cleanDesign({ screens: { product: { text: 'Buy {product}\n{plans}', rows: [[{ id: 'plan', label: '🔥 {plan} · {price}', color: 'blue' }, { id: 'back', label: 'Shop', color: 'red' }]] } } });
+  assert.deepEqual(draw(screenLook({ design: saved }, 'product')), [[['🔥 1 Day · ₹35.00', 'primary', 'plan:p1'], ['🔥 7 Days · ₹150.00', 'primary', 'plan:p2']], [['🔥 30 Days · ₹450.00', 'primary', 'plan:p3'], ['Shop', 'danger', 'shop']]]);
+  // The plan button cannot be removed, and its name keeps {plan} so the plans can be told apart.
+  const product = change => () => cleanDesign({ screens: { product: change({ text: standard.text, rows: structuredClone(standard.rows) }) } });
+  assert.throws(product(p => ({ ...p, rows: [p.rows[1]] })), /cannot be removed from the Product screen/);
+  assert.throws(product(p => { p.rows[0][0].label = 'Buy now'; return p; }), /Keep \{plan\} in the name/);
+  // A product is opened from the Shop preview.
+  assert.equal(SCREENS.find(s => s.id === 'shop').sample.flat().every(b => b.opens === 'product'), true);
+});
 plain('damaged saved data falls back to the standard screen', () => {
   for (const design of [{ screens: { menu: { text: '', rows: [] } } }, { screens: { menu: 'x' } }, { screens: null }, null, 'x']) assert.equal(menuOf({ design }).custom, false);
   assert.equal(SCREENS.every(s => cleanDesign({ screens: { [s.id]: { text: screenLook({}, s.id).text, rows: screenLook({}, s.id).rows } } }).screens[s.id] === undefined), true);
@@ -111,7 +128,7 @@ const names = call => call.body.reply_markup.inline_keyboard.map(row => row.map(
 test("the Design page starts from the standard design, and a saved design is what the bot's customers see", async () => {
   const t = await shop();
   const view = (await t.as.get(`${t.base}/ctl/design`).expect(200)).body;
-  assert.deepEqual(view.screens.map(s => s.id), ['menu', 'shop', 'profile', 'addbal', 'ref', 'spin', 'howto', 'support', 'keys', 'orders', 'top', 'svcs', 'reseller']);
+  assert.deepEqual(view.screens.map(s => s.id), ['menu', 'shop', 'product', 'profile', 'addbal', 'ref', 'spin', 'howto', 'support', 'keys', 'orders', 'top', 'svcs', 'reseller']);
   const menu = view.screens[0];
   assert.equal(menu.custom, false); assert.equal(menu.text, menu.default_text); assert.deepEqual(menu.rows, menu.default_rows);
   // Untouched: the standard start menu.
@@ -123,7 +140,7 @@ test("the Design page starts from the standard design, and a saved design is wha
   const saved = (await t.as.post(`${t.base}/ctl/design`, { screens: {
     menu: { text: '<b>Welcome {name}</b> to {shop}', rows: [[{ id: 'shop', label: '🛒 Buy keys', color: 'blue' }], [{ id: 'profile', label: 'Me', color: 'none' }, { id: 'support', label: 'Help', color: 'red' }]] },
     profile: { text: 'You have {balance}', rows: [[{ id: 'back', label: '⬅️ Home', color: 'none' }], [{ id: 'keys', label: 'Keys', color: 'green' }]] },
-    spin: { text: view.screens[5].text, rows: view.screens[5].rows },
+    spin: { text: view.screens.find(s => s.id === 'spin').text, rows: view.screens.find(s => s.id === 'spin').rows },
   } }).expect(200)).body;
   // Only what differs from the standard design is the owner's own.
   assert.deepEqual(saved.screens.filter(s => s.custom).map(s => s.id), ['menu', 'profile']);
@@ -206,4 +223,36 @@ test("the screens behind the menu show in the owner's own design, with the bot's
   assert.deepEqual(names({ body: last() }), [['Home']]);
   await t.press('orders');
   assert.equal(last().text, 'Spent ₹0.00\n\nNo orders or deposits yet.');
+});
+
+test("the admin's default design is copied into every bot created afterwards; older bots and later changes to the default leave a bot alone", async () => {
+  const t = await shop();
+  const PATH = '/api/admin/hosted-bots/default-design/ctl/design';
+  // Nothing saved yet: the default is the standard design, without the per-bot product width.
+  const first = (await t.agent.get(PATH).expect(200)).body;
+  assert.equal(first.screens[0].custom, false); assert.equal('products_full_line' in first, false);
+  // Premium emojis belong to one bot each, so the default refuses them; a seller cannot reach the default at all.
+  const menu = first.screens[0];
+  assert.match((await write(t.agent, 'post', PATH, { screens: { menu: { text: 'Hi {e1}', rows: menu.default_rows } } }).expect(400)).body.error, /Premium emojis belong to one bot each/);
+  assert.match((await write(t.agent, 'post', PATH, { screens: { menu: { text: 'Hi', rows: [[{ id: 'shop', label: 'Go', color: 'green', icon: 3 }]] } } }).expect(400)).body.error, /Premium emojis belong to one bot each/);
+  assert.ok([401, 403].includes((await t.as.get(PATH)).status));
+
+  const saved = (await write(t.agent, 'post', PATH, { screens: { menu: { text: 'Welcome to {shop}, {name}!', rows: [[{ id: 'shop', label: '🛒 Buy now', color: 'blue' }], [{ id: 'support', label: 'Help', color: 'red' }]] } } }).expect(200)).body;
+  assert.equal(saved.screens[0].custom, true);
+  assert.equal((await t.agent.get(PATH).expect(200)).body.screens[0].text, 'Welcome to {shop}, {name}!');
+  // The bot that already existed keeps the standard design.
+  assert.equal((await t.as.get(`${t.base}/ctl/design`).expect(200)).body.screens[0].custom, false);
+
+  // A bot created now starts with the default, and its owner can still change it.
+  const plan = (await t.as.get('/api/me/hosting').expect(200)).body.plans[0];
+  const made = (await t.as.post('/api/me/hosting/bots', { planId: plan.id, name: 'New Keys', token: '987654321:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw', adminId: '8200000001', idempotencyKey: 'dsg-buy-02' }).expect(201)).body.bot;
+  const mine = `/api/me/hosting/bots/${made.id}/ctl/design`;
+  const view = (await t.as.get(mine).expect(200)).body.screens[0];
+  assert.equal(view.custom, true); assert.equal(view.text, 'Welcome to {shop}, {name}!');
+  assert.deepEqual(view.rows.map(row => row.map(b => b.label)), [['🛒 Buy now'], ['Help']]);
+  // Changing the default later does not reach the bot that was already created.
+  await write(t.agent, 'post', PATH, { screens: {} }).expect(200);
+  assert.equal((await t.as.get(mine).expect(200)).body.screens[0].text, 'Welcome to {shop}, {name}!');
+  await t.as.post(mine, { screens: {} }).expect(200);
+  assert.equal((await t.as.get(mine).expect(200)).body.screens[0].custom, false);
 });

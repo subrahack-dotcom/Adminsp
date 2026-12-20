@@ -10,6 +10,8 @@ import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, pa
 
 export const MAX_SUB_SELLERS = 50;
 const pricesSchema = z.object({ prices: z.array(z.object({ planId: idSchema, price: money.nullable() }).strict()).min(1).max(1000) }).strict();
+export const MAX_PRICE_PRESETS = 30;
+const presetSchema = z.object({ name: z.string().trim().min(1).max(40), prices: z.array(z.object({ planId: idSchema, price: money }).strict()).min(1).max(1000) }).strict();
 const move = (client, userId, delta, after, note) => client.query(
   'INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)', [randomUUID(), userId, delta, after, note]);
 
@@ -72,6 +74,57 @@ export function subSellersRouter(pool) {
       await audit(client, req, 'sub_default_prices', 'user', req.me.id, { count: prices.length });
     });
     res.json({ data: await listPrices(pool, req.me, 'sub_default_prices', req.me.id) });
+  });
+  // Saved price lists ("presets"): owned by the seller, so they outlive any sub-seller. Using one only fills the
+  // price boxes in the website; the prices still go through savePrices, which refuses anything below the seller's price.
+  const presetOf = async (db, req) => one(await db.query('SELECT id,name FROM sub_price_presets WHERE id=$1 AND user_id=$2', [idSchema.parse(req.params.id), req.me.id]));
+  router.get('/presets', async (req, res) => {
+    const rows = await pool.query(`SELECT p.id,p.name,(SELECT count(*) FROM sub_price_preset_prices x WHERE x.preset_id=p.id) AS plans
+      FROM sub_price_presets p WHERE p.user_id=$1 ORDER BY lower(p.name)`, [req.me.id]);
+    res.json({ data: rows.rows.map(row => ({ ...row, plans: Number(row.plans) })), max: MAX_PRICE_PRESETS });
+  });
+  // Saving under a name that already exists replaces that preset's prices.
+  router.post('/presets', async (req, res) => {
+    const input = presetSchema.parse(req.body);
+    const saved = await transaction(pool, async client => {
+      await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [req.me.id]);
+      const plans = new Map((await plansFor(client, req.me)).map(row => [row.plan.id, row]));
+      const prices = new Map();
+      for (const item of input.prices) {
+        const row = plans.get(item.planId);
+        if (!row) throw new ApiError(404, 'Record not found');
+        const cents = toCents(item.price);
+        if (cents < row.own) throw new ApiError(400, `${row.plan.product_name} ${row.plan.label}: the price cannot be lower than your own price`);
+        prices.set(item.planId, cents);
+      }
+      let id = (await client.query('SELECT id FROM sub_price_presets WHERE user_id=$1 AND lower(name)=lower($2)', [req.me.id, input.name])).rows[0]?.id;
+      if (id) {
+        await client.query('UPDATE sub_price_presets SET name=$2,updated_at=now() WHERE id=$1', [id, input.name]);
+        await client.query('DELETE FROM sub_price_preset_prices WHERE preset_id=$1', [id]);
+      } else {
+        const count = await client.query('SELECT count(*) AS total FROM sub_price_presets WHERE user_id=$1', [req.me.id]);
+        if (Number(count.rows[0].total) >= MAX_PRICE_PRESETS) throw new ApiError(409, `You can save up to ${MAX_PRICE_PRESETS} presets. Delete one first.`);
+        id = randomUUID();
+        await client.query('INSERT INTO sub_price_presets(id,user_id,name) VALUES ($1,$2,$3)', [id, req.me.id, input.name]);
+      }
+      for (const [planId, cents] of prices) await client.query('INSERT INTO sub_price_preset_prices(preset_id,plan_id,price_cents) VALUES ($1,$2,$3)', [id, planId, cents]);
+      await audit(client, req, 'sub_price_preset_save', 'user', req.me.id, { name: input.name, count: prices.size });
+      return { id, name: input.name, plans: prices.size };
+    });
+    res.status(201).json(saved);
+  });
+  router.get('/presets/:id', async (req, res) => {
+    const preset = await presetOf(pool, req);
+    const rows = await pool.query('SELECT plan_id,price_cents FROM sub_price_preset_prices WHERE preset_id=$1', [preset.id]);
+    res.json({ ...preset, prices: rows.rows.map(row => ({ plan_id: row.plan_id, price_cents: Number(row.price_cents) })) });
+  });
+  router.delete('/presets/:id', async (req, res) => {
+    await transaction(pool, async client => {
+      const preset = await presetOf(client, req);
+      await client.query('DELETE FROM sub_price_presets WHERE id=$1', [preset.id]);
+      await audit(client, req, 'sub_price_preset_delete', 'user', req.me.id, { name: preset.name });
+    });
+    res.status(204).end();
   });
   router.get('/:id/prices', async (req, res) => {
     const sub = await subOf(pool, req);

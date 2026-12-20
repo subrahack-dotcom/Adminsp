@@ -10,10 +10,12 @@ import { ALERT_KINDS, MAX_ALERT_IDS, alertMessage, alertRecipients, alertsOffRea
 import { SCREENS, cleanDesign, designView } from '../bot/design.js';
 import { emojiView } from '../bot/emojis.js';
 import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.js';
-import { applyDefaultCategories, defaultCategories, defaultCategoryOf } from '../bot/default-categories.js';
+import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '../bot/default-categories.js';
 import { ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
+import { MAX_OWNERS, cleanOwners, extraOwners } from '../bot/owners.js';
 import { BUTTON_COLORS, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
 import { hiddenPaymentKeys } from '../bot/deposits.js';
+import { userDetails } from '../bot/user-details.js';
 import { completePurchase, refundPurchase } from '../bot/purchases.js';
 import { tg, TelegramError } from '../bot/telegram.js';
 import { syncCatalog, upstreamConfig } from '../upstream.js';
@@ -30,6 +32,10 @@ const SWITCH_KEYS = ['bot_maintenance', 'payment_maintenance', 'reseller_enabled
 
 export const maskSecret = value => (value ? '••••••••' + String(value).slice(-4) : '');
 // Rupees typed on the screen <-> paise in the database.
+// The kinds of customers the Users list can show, and the orders it can be put in. Fixed text only: nothing a caller sends reaches the query.
+const USER_FILTERS = { all: '', reseller: ' AND is_reseller', banned: ' AND is_banned', balance: ' AND wallet_paise>0', empty: ' AND wallet_paise=0', phone: " AND phone<>''",
+  buyers: ' AND EXISTS (SELECT 1 FROM bot_orders o WHERE o.bot_id=u.bot_id AND o.tg_user_id=u.tg_user_id)' };
+const USER_SORTS = { newest: 'created_at DESC', oldest: 'created_at ASC', high: 'wallet_paise DESC', low: 'wallet_paise ASC' };
 export const toPaise = rupees => Math.round(Number(rupees) * 100);
 export const toRupees = paise => Number(paise ?? 0) / 100;
 // What the bot pays the seller for a key, shown in rupees at the admin's own rupee rate.
@@ -37,6 +43,10 @@ export const costRupees = (cents, inrPerUsd) => Math.round(Number(cents) * Numbe
 // A Telegram custom emoji ID is kept as digits; a normal emoji is marked so the bot can tell them apart.
 export const storedEmoji = value => { const v = String(value ?? '').trim().replace(/^unicode:/, ''); return !v ? '' : /^\d+$/.test(v) ? v : `unicode:${v}`; };
 
+// The admin's default bot reseller price for one plan, in paise: never below what the bot owner pays, 0 when the admin set none.
+export const defaultReseller = (costPaise, row) => (Number(row?.bot_reseller_price_paise ?? 0) > 0 ? Math.max(costPaise, Number(row.bot_reseller_price_paise)) : 0);
+// The admin's default bot prices (chosen at the supplier Load) for these plans. A bot on the real admin shop's API has none.
+const botDefaults = async (pool, bot, plans) => (directOn(bot) ? new Map() : new Map((await pool.query('SELECT id,bot_price_paise,bot_reseller_price_paise FROM product_plans WHERE id::text = ANY($1)', [plans.map(pl => String(pl.id))])).rows.map(r => [r.id, r])));
 const rupeeInput = z.number().min(0).max(9999999);
 const emojiInput = z.string().trim().max(80);
 const nameInput = z.string().trim().min(1).max(30);
@@ -96,10 +106,11 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const catalog = await shopCatalog(pool, bot);
     const prices = new Map((await pool.query('SELECT * FROM bot_plan_prices WHERE bot_id=$1', [bot.id])).rows.map(r => [r.plan_id, r]));
     const flags = new Map((await pool.query('SELECT * FROM bot_products WHERE bot_id=$1', [bot.id])).rows.map(r => [r.product_id, r]));
+    const defaults = await botDefaults(pool, bot, catalog.flatMap(p => p.plans));
     const sold = new Map((await pool.query('SELECT plan_id,count(*) AS n FROM bot_orders WHERE bot_id=$1 AND plan_id IS NOT NULL GROUP BY plan_id', [bot.id])).rows.map(r => [r.plan_id, Number(r.n)]));
-    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, name: p.name, own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out),
+    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, name: p.name, own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden),
       plans: p.plans.map(pl => { const set = prices.get(pl.id); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price,
-        reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0, cost: costRupees(pl.cost_cents, settings.inr_per_usd), sold: sold.get(pl.id) ?? 0, ...(pl.own ? { stock: pl.stock } : {}) }; }) }; });
+        reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0 && !f?.hidden, cost: costRupees(pl.cost_cents, settings.inr_per_usd), default_reseller: toRupees(defaultReseller(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), defaults.get(pl.id))), sold: sold.get(pl.id) ?? 0, ...(pl.own ? { stock: pl.stock } : {}) }; }) }; });
   };
   const planOf = async (bot, planId) => {
     const found = (await shopCatalog(pool, bot)).some(p => p.plans.some(pl => pl.id === planId));
@@ -111,6 +122,18 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   const botUser = async (bot, uid) => one(await pool.query('SELECT * FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, tgId.parse(uid)]));
 
   router.get('/info', (req, res) => { const b = req.bot; res.json({ id: b.id, shop_name: b.name, bot_username: b.bot_username, admin_tg_id: String(b.admin_telegram_id), running: b.running && new Date(b.expires_at) > new Date(), notify_allowed: Boolean(b.notify_allowed), alerts_allowed: Boolean(b.alerts_allowed) }); });
+
+  // ---- Extra owners: Telegram IDs that get the bot's Admin Panel like the bot admin. Only the bot's buyer changes the list, here. ----
+  const ownersView = bot => ({ admin_tg_id: String(bot.admin_telegram_id), ids: extraOwners(bot), max: MAX_OWNERS });
+  router.get('/ctl/owners', (req, res) => res.json(ownersView(req.bot)));
+  router.post('/ctl/owners', async (req, res) => {
+    const ids = cleanOwners(req.body, req.bot);
+    const before = extraOwners(req.bot);
+    await pool.query('UPDATE hosted_bots SET owner_ids=$2::jsonb WHERE id=$1', [req.bot.id, JSON.stringify(ids)]);
+    const added = ids.filter(id => !before.includes(id)); const removed = before.filter(id => !ids.includes(id));
+    if (added.length || removed.length) await logEvent(pool, req.bot.id, `Bot owners changed${added.length ? `: added ${added.join(', ')}` : ''}${removed.length ? `${added.length ? ';' : ':'} removed ${removed.join(', ')}` : ''}`);
+    res.json({ ok: true, ...ownersView({ ...req.bot, owner_ids: ids }) });
+  });
 
   // ---- bot card actions ----
   router.post('/restart', async (req, res) => {
@@ -193,13 +216,13 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     else await refreshMainShop(pool, fetcher);
     return { direct, catalog: await shopCatalog(pool, bot) };
   };
-  // The list the Load pop-up shows: every product of the API in use, whether it is already on sale in this bot, and the admin's default category for it.
+  // The list the Load pop-up shows: every product of the API in use, whether it is already on sale in this bot, and the admin's default categories for it.
   router.post('/ctl/products/load/preview', async (req, res) => {
     const { direct, catalog } = await readSource(req.bot);
     const priced = new Set((await pool.query('SELECT plan_id FROM bot_plan_prices WHERE bot_id=$1 AND price_paise>0', [req.bot.id])).rows.map(r => r.plan_id));
     const defaults = await defaultCategories(pool);
     res.json({ source: direct ? 'real' : 'shop', products: catalog.filter(p => !p.own).map(p => ({ pid: p.id, name: p.name, plans: p.plans.length,
-      loaded: p.plans.some(pl => priced.has(pl.id)), category: defaultCategoryOf(defaults, p)?.name ?? '' })) });
+      loaded: p.plans.some(pl => priced.has(pl.id)), category: defaultCategoriesOf(defaults, p).map(c => c.name).join(', ') })) });
   });
   // `pids` (from the pop-up) loads only the chosen products; without it every product is loaded.
   router.post('/ctl/products/load', async (req, res) => {
@@ -211,11 +234,18 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     if (pids && !catalog.length) throw new ApiError(404, 'These products are no longer in the shop. Open Load products again.');
     const plans = catalog.flatMap(p => p.plans);
     let added = 0;
+    // The main admin's default bot prices (chosen at the supplier Load): a plan that has one goes on sale at it instead of at cost,
+    // never below what the bot owner pays. A reseller price the bot owner already set stays.
+    const defaults = await botDefaults(pool, req.bot, plans);
     for (const pl of plans) {
-      const paise = toPaise(costRupees(pl.cost_cents, settings.inr_per_usd));
-      if (paise <= 0) continue;
-      const done = await pool.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,$3,0)
-        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise WHERE bot_plan_prices.price_paise IS DISTINCT FROM EXCLUDED.price_paise`, [req.bot.id, pl.id, paise]);
+      const cost = toPaise(costRupees(pl.cost_cents, settings.inr_per_usd));
+      if (cost <= 0) continue;
+      const d = defaults.get(pl.id);
+      const paise = Math.max(cost, Number(d?.bot_price_paise ?? 0)), reseller = defaultReseller(cost, d);
+      const done = await pool.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,$3,$4)
+        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,
+          reseller_price_paise=CASE WHEN bot_plan_prices.reseller_price_paise>0 THEN bot_plan_prices.reseller_price_paise ELSE EXCLUDED.reseller_price_paise END
+        WHERE bot_plan_prices.price_paise IS DISTINCT FROM EXCLUDED.price_paise OR (bot_plan_prices.reseller_price_paise=0 AND EXCLUDED.reseller_price_paise>0)`, [req.bot.id, pl.id, paise, reseller]);
       added += done.rowCount;
     }
     if (added) await logEvent(pool, req.bot.id, `Products loaded from the shop: ${added} plan price(s) set`);
@@ -223,6 +253,23 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const sorted = await applyDefaultCategories(pool, req.bot, catalog, MAX_CATEGORIES);
     if (sorted.created || sorted.placed) await logEvent(pool, req.bot.id, `Default categories: ${sorted.created} made, ${sorted.placed} product(s) placed`);
     res.json({ ok: true, products: catalog.length, plans: plans.length, added, source: direct ? 'real' : 'shop', categories_added: sorted.created, placed: sorted.placed });
+  });
+  // Use default: every plan already in this bot whose shop has a default bot reseller price gets that price as its reseller price,
+  // replacing one the bot owner typed. User prices and plans without a default stay as they are.
+  router.post('/ctl/products/reseller-default', async (req, res) => {
+    z.object({}).strict().parse(req.body ?? {});
+    const settings = await publicSettings(pool);
+    const plans = (await shopCatalog(pool, req.bot)).flatMap(p => p.plans);
+    const defaults = await botDefaults(pool, req.bot, plans);
+    let found = 0, changed = 0;
+    for (const pl of plans) {
+      const reseller = defaultReseller(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), defaults.get(pl.id));
+      if (reseller <= 0) continue;
+      found++;
+      changed += (await pool.query('UPDATE bot_plan_prices SET reseller_price_paise=$3 WHERE bot_id=$1 AND plan_id=$2 AND reseller_price_paise IS DISTINCT FROM $3', [req.bot.id, pl.id, reseller])).rowCount;
+    }
+    if (changed) await logEvent(pool, req.bot.id, `Default reseller price used: ${changed} plan price(s) set`);
+    res.json({ ok: true, plans: found, changed });
   });
   // Launch plans are ordinary plans in this shop, so there is no separate launch price list.
   router.get('/ctl/glory', (req, res) => res.json({ plans: [] }));
@@ -245,11 +292,12 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   });
   router.post('/ctl/products/:pid/flags', async (req, res) => {
     const pid = idSchema.parse(req.params.pid);
-    const input = z.object({ maintenance: z.boolean().optional(), stock_out: z.boolean().optional() }).strict().parse(req.body);
+    // hidden: the bot owner takes the product off the bot's list altogether; its prices stay saved for when it is shown again.
+    const input = z.object({ maintenance: z.boolean().optional(), stock_out: z.boolean().optional(), hidden: z.boolean().optional() }).strict().parse(req.body);
     await productOf(req.bot, pid);
-    await pool.query(`INSERT INTO bot_products(bot_id,product_id,maintenance,stock_out) VALUES ($1,$2,COALESCE($3,false),COALESCE($4,false))
-      ON CONFLICT(bot_id,product_id) DO UPDATE SET maintenance=COALESCE($3,bot_products.maintenance),stock_out=COALESCE($4,bot_products.stock_out)`,
-      [req.bot.id, pid, input.maintenance ?? null, input.stock_out ?? null]);
+    await pool.query(`INSERT INTO bot_products(bot_id,product_id,maintenance,stock_out,hidden) VALUES ($1,$2,COALESCE($3,false),COALESCE($4,false),COALESCE($5,false))
+      ON CONFLICT(bot_id,product_id) DO UPDATE SET maintenance=COALESCE($3,bot_products.maintenance),stock_out=COALESCE($4,bot_products.stock_out),hidden=COALESCE($5,bot_products.hidden)`,
+      [req.bot.id, pid, input.maintenance ?? null, input.stock_out ?? null, input.hidden ?? null]);
     res.json({ ok: true });
   });
 
@@ -331,14 +379,22 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   });
 
   // ---- Users (the bot's own customers) ----
+  // The list can be narrowed by kind (USER_FILTERS), by a wallet range in rupees and put in order (USER_SORTS). `filters: true` tells
+  // the website this server understands them; `total` is how many customers match, of which at most 100 are sent.
   router.get('/ctl/users', async (req, res) => {
-    const input = z.object({ q: z.string().trim().max(100).default(''), filter: z.enum(['all', 'reseller', 'banned']).default('all') }).parse({ q: req.query.q, filter: req.query.filter });
-    const where = input.filter === 'reseller' ? ' AND is_reseller' : input.filter === 'banned' ? ' AND is_banned' : '';
+    const rupees = z.preprocess(v => v === '' || v == null ? undefined : v, z.coerce.number().min(0).max(9999999).optional());
+    const input = z.object({ q: z.string().trim().max(100).default(''), filter: z.enum(Object.keys(USER_FILTERS)).default('all'), sort: z.enum(Object.keys(USER_SORTS)).default('newest'), min: rupees, max: rupees })
+      .parse({ q: req.query.q, filter: req.query.filter, sort: req.query.sort, min: req.query.min, max: req.query.max });
     const like = `%${input.q.replace(/^@/, '').replace(/[\\%_]/g, '\\$&')}%`;
-    const rows = await pool.query(`SELECT tg_user_id,name,username,wallet_paise,is_reseller,is_banned FROM bot_users
-      WHERE bot_id=$1${where} AND ($2='' OR tg_user_id::text LIKE $3 OR username ILIKE $3 OR name ILIKE $3) ORDER BY created_at DESC,tg_user_id LIMIT 100`, [req.bot.id, input.q, like]);
-    res.json({ users: rows.rows.map(u => ({ user_id: String(u.tg_user_id), name: u.name, username: u.username, wallet_inr: toRupees(u.wallet_paise), is_reseller: u.is_reseller, is_banned: u.is_banned })) });
+    const rows = await pool.query(`SELECT tg_user_id,name,username,wallet_paise,is_reseller,is_banned,phone,count(*) OVER() AS total FROM bot_users u
+      WHERE bot_id=$1${USER_FILTERS[input.filter]} AND ($2='' OR tg_user_id::text LIKE $3 OR username ILIKE $3 OR name ILIKE $3 OR phone LIKE $3)
+        AND ($4::bigint IS NULL OR wallet_paise>=$4) AND ($5::bigint IS NULL OR wallet_paise<=$5)
+      ORDER BY ${USER_SORTS[input.sort]},tg_user_id LIMIT 100`, [req.bot.id, input.q, like, input.min == null ? null : toPaise(input.min), input.max == null ? null : toPaise(input.max)]);
+    res.json({ filters: true, details: true, total: Number(rows.rows[0]?.total ?? 0),
+      users: rows.rows.map(u => ({ user_id: String(u.tg_user_id), name: u.name, username: u.username, wallet_inr: toRupees(u.wallet_paise), is_reseller: u.is_reseller, is_banned: u.is_banned, phone: u.phone })) });
   });
+  // One customer, with everything the bot keeps about them (userDetails). `details: true` in the list tells the website this exists.
+  router.get('/ctl/users/:uid/details', async (req, res) => { res.json(await userDetails(pool, req.bot.id, await botUser(req.bot, req.params.uid))); });
   router.post('/ctl/users/:uid/flags', async (req, res) => {
     const user = await botUser(req.bot, req.params.uid);
     const input = z.object({ is_banned: z.boolean().optional(), is_reseller: z.boolean().optional() }).strict().parse(req.body);

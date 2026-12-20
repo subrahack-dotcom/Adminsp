@@ -40,20 +40,20 @@ export function Busy({ on, text = "", children }: { on: boolean; text?: string; 
 
 /** Runs a change, reloads what is on screen, and reports the real outcome. `busy` names the button being worked on. */
 export function useShopAction() {
-  const { toast } = useAdmin();
+  const { toast, portal } = useAdmin();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   const act = useCallback(async (key: string, job: () => Promise<unknown>, done?: string) => {
     setBusy(key);
     try {
       await job();
-      await queryClient.invalidateQueries({ queryKey: ["portal"] });
+      await queryClient.invalidateQueries({ queryKey: [portal ? "portal" : "admin"] });
       if (done) toast(done, "ok");
       return true;
     } catch (error) {
       toast(error instanceof Error ? error.message : "Something went wrong", "bad");
       return false;
     } finally { setBusy(null); }
-  }, [queryClient, toast]);
+  }, [queryClient, toast, portal]);
   return { act, busy };
 }

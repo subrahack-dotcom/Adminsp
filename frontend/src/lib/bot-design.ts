@@ -15,7 +15,10 @@ export type DesignField = { key: string; help: string; sample: string };
 export type DesignScreen = {
   id: string; title: string; note: string; max_text: number; text: string; rows: DesignButton[][]; custom: boolean;
   default_text: string; default_rows: DesignButton[][]; fields: DesignField[]; locked: string[]; opens: Record<string, string>;
-  sample_rows: { label: string; color: DesignColor }[][];
+  /** Example buttons the bot adds by itself; one with `opens` leads to another screen of the list (a product in the Shop). */
+  sample_rows: { label: string; color: DesignColor; opens?: string }[][];
+  /** Per button id, all missing on a server that does not have the Product screen yet: a note for the editor, the {word} the name must keep, and the made-up copies of a button the bot repeats (one per plan). */
+  notes?: Record<string, string>; needs?: Record<string, string>; repeat?: Record<string, Record<string, string>[]>;
 };
 /** `products_full_line`: the owner's one width for every product button of the Shop (missing on a server that does not have the setting yet). */
 export type DesignData = { max_label: number; max_per_row: number; colors: string[]; screens: DesignScreen[]; products_full_line?: boolean };
@@ -50,6 +53,24 @@ export function rowsOf(items: DesignItem[]): DesignButton[][] {
   return rows;
 }
 
+/** A button of the preview: `values` fill the {words} of its name (a repeated button's own plan and price). */
+export type PreviewButton = DesignButton & { key: string; values: Record<string, string> };
+/**
+ * The lines of buttons as the bot draws them. A button the bot repeats (one per plan) is shown as its made-up copies, which fill
+ * lines of the width its own line has: one each on a full line, two side by side on a half line (`screenKeyboard` on the server).
+ */
+export function previewRows(s: DesignScreen, items: DesignItem[]): PreviewButton[][] {
+  return rowsOf(items).flatMap((row) => {
+    const made = row.flatMap((b): PreviewButton[] => {
+      const copies = s.repeat?.[b.id];
+      return copies ? copies.map((values, i) => ({ ...b, key: `${b.id}-${i}`, values })) : [{ ...b, key: b.id, values: {} }];
+    });
+    const lines: PreviewButton[][] = [];
+    for (let i = 0; i < made.length; i += row.length) lines.push(made.slice(i, i + row.length));
+    return lines;
+  });
+}
+
 /** A button moved from one place of the list to another. */
 export function moveItem<T>(items: T[], from: number, to: number): T[] {
   const moved = items[from];
@@ -68,6 +89,8 @@ export function screenProblem(s: DesignScreen, d: ScreenDraft, maxLabel = 40): s
   for (const b of d.items) {
     if (!b.label.trim()) return "Give every button a name";
     if (b.label.trim().length > maxLabel) return `A button name can have at most ${maxLabel} characters`;
+    const needs = s.needs?.[b.id];
+    if (needs && !b.label.includes(`{${needs}}`)) return `Keep {${needs}} in the name of the ${s.title} screen's ${needs} button, so your customers can tell them apart`;
   }
   return null;
 }

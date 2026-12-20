@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { draftOf, isStandard, moveItem, previewParts, rowsOf, screenProblem, standardDraft, withEmoji, type DesignButton, type DesignData, type DesignScreen } from "@/lib/bot-design";
+import { draftOf, isStandard, moveItem, previewParts, previewRows, rowsOf, screenProblem, standardDraft, withEmoji, type DesignButton, type DesignData, type DesignScreen } from "@/lib/bot-design";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), toast: vi.fn(), data: {} as unknown, emojis: null as unknown }));
 vi.mock("@/components/admin/core", () => ({
@@ -110,6 +110,40 @@ describe("Manage My Shop → Design", () => {
     expect(screen.getByRole("tab", { name: "Unlock Reseller" }).getAttribute("aria-selected")).toBe("true");
     expect(previewNames()).toEqual(["Unlock Reseller (₹250.00)", "Back ›"]);
   });
+  it("opens a product from the Shop preview, shows one button per plan, and lets the plan button's name be changed", async () => {
+    mocks.call.mockResolvedValue({ ok: true });
+    const shop: DesignScreen = { id: "shop", title: "Shop", note: "Product list.", max_text: 1500, text: "Pick a product:", rows: [[b("back", "Back", "red")]], custom: false, default_text: "Pick a product:", default_rows: [[b("back", "Back", "red")]],
+      fields: [], locked: ["back"], opens: { back: "menu" }, sample_rows: [[{ label: "PRODUCT ONE", color: "blue", opens: "product" }]] };
+    const productRows = [[b("plan", "{plan} — {price}")], [b("back", "Back", "red")]];
+    const product: DesignScreen = { id: "product", title: "Product", note: "Plans of a product.", max_text: 1500, text: "<b>{PRODUCT}</b>\n{plans}", rows: productRows, custom: false, default_text: "<b>{PRODUCT}</b>\n{plans}", default_rows: productRows,
+      fields: [{ key: "PRODUCT", help: "the product's name in capital letters", sample: "PRODUCT ONE" }, { key: "plans", help: "the list of plans", sample: "1 Day: ₹35.00" }], locked: ["plan", "back"], opens: { back: "shop" }, sample_rows: [],
+      notes: { plan: "One button for every plan." }, needs: { plan: "plan" }, repeat: { plan: [{ plan: "1 Day", price: "₹35.00" }, { plan: "7 Days", price: "₹150.00" }] } };
+    show({ ...data, screens: [menu, shop, product] });
+    fireEvent.click(screen.getByRole("tab", { name: "Shop" }));
+    fireEvent.click(within(screen.getByTestId("design-preview")).getByRole("button", { name: "PRODUCT ONE ›" }));
+    expect(screen.getByRole("tab", { name: "Product" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("design-preview-text").textContent).toBe("PRODUCT ONE\n1 Day: ₹35.00");
+    expect(previewNames()).toEqual(["1 Day — ₹35.00", "7 Days — ₹150.00", "Back ›"]);
+    // The plan button can be renamed but never hidden.
+    fireEvent.click(screen.getByRole("button", { name: "Edit {plan} — {price}" }));
+    expect(screen.getByTestId("design-note-plan").textContent).toBe("One button for every plan.");
+    expect(screen.queryByRole("button", { name: "Hide this button" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Name of plan"), { target: { value: "Buy {plan} for {price}" } });
+    expect(previewNames()).toEqual(["Buy 1 Day for ₹35.00", "Buy 7 Days for ₹150.00", "Back ›"]);
+    // On a half line the plans sit two by two.
+    expect(previewRows(product, [{ ...b("plan", "{plan}"), half: true }, { ...b("back", "Back", "red"), half: true }]).map((row) => row.map((x) => x.values["plan"] ?? x.id))).toEqual([["1 Day", "7 Days"], ["back"]]);
+    // Without {plan} every plan would carry the same name, so that is not saved.
+    fireEvent.change(screen.getByLabelText("Name of plan"), { target: { value: "Buy now" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save design/ }));
+    expect(mocks.toast).toHaveBeenCalledWith("Keep {plan} in the name of the Product screen's plan button, so your customers can tell them apart", "bad");
+    expect(mocks.call).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Buy now" }));
+    fireEvent.change(screen.getByLabelText("Name of plan"), { target: { value: "🔥 {plan} · {price}" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save design/ }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledTimes(1));
+    const sent = mocks.call.mock.calls[0]?.[2] as { body: { screens: Record<string, { rows: DesignButton[][] }> } };
+    expect(sent.body.screens["product"]?.rows).toEqual([[b("plan", "🔥 {plan} · {price}")], [b("back", "Back", "red")]]);
+  });
   it("has one Half line / Full line choice for every product, saved as soon as it is tapped", async () => {
     mocks.call.mockResolvedValue({ ok: true });
     show({ ...data, products_full_line: false });
@@ -153,5 +187,20 @@ describe("Manage My Shop → Design", () => {
     show();
     expect(screen.queryByRole("group", { name: "Add a premium emoji to the message" })).toBeNull();
     expect(screen.queryByTestId("emoji-library")).toBeNull();
+  });
+});
+
+describe("Admin → Bot Hosting → Default design for new bots", () => {
+  it("uses the same Design page without premium emojis and saves to the shop's default", async () => {
+    mocks.call.mockResolvedValue({ ok: true });
+    mocks.data = data; mocks.emojis = { max: 0, bot_username: "", admin_tg_id: "", emojis: [] };
+    render(<QueryClientProvider client={new QueryClient()}><DesignTab base="/hosted-bots/default-design" shared /></QueryClientProvider>);
+    expect(screen.getByText("🎨 Default design for new bots")).toBeTruthy();
+    expect(screen.queryByTestId("emoji-library")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Screen message"), { target: { value: "Welcome to {shop}" } });
+    expect(screen.getByTestId("design-unsaved").textContent).toMatch(/New bots still get the old default/);
+    fireEvent.click(screen.getByRole("button", { name: /Save design/ }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosted-bots/default-design/ctl/design", expect.objectContaining({ body: expect.objectContaining({ screens: expect.objectContaining({ menu: expect.objectContaining({ text: "Welcome to {shop}" }) }) }) })));
+    expect(mocks.toast).toHaveBeenCalledWith("Default design saved. Every bot created from now on starts with it.", "ok");
   });
 });

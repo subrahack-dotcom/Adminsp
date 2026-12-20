@@ -25,7 +25,7 @@ import { adminComplaintsRouter, guestComplaintsRouter } from './complaints.js';
 import { createBotRuntime } from './bot/runtime.js';
 
 export { SERVER_VERSION };
-export function createApp({ pool, config, fetcher = fetch, env = process.env }) {
+export function createApp({ pool, config, fetcher = fetch, env = process.env, readOld }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxyHops);
@@ -87,7 +87,7 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env }) 
   app.use('/api/admin/logs', allow('logs'), logsRouter(pool));
   app.use('/api/admin/settings', allow('settings'), settingsRouter(pool));
   app.use('/api/admin/hosting-plans', allow('settings'), hostingPlansRouter(pool));
-  app.use('/api/admin/hosted-bots', allow('settings'), adminHostedBotsRouter(pool));
+  app.use('/api/admin/hosted-bots', allow('settings'), adminHostedBotsRouter(pool, readOld ? { readOld } : {}));
   app.use('/api/admin/bot-credit-codes', allow('balances'), botCreditCodesRouter(pool));
   // Complaints are written to the main admin only; managers cannot read them.
   app.use('/api/admin/complaints', allow(), adminComplaintsRouter(pool));

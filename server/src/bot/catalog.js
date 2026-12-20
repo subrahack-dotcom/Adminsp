@@ -19,13 +19,20 @@ export async function botCatalog(pool, bot, user) {
   const prices = new Map((await pool.query('SELECT * FROM bot_plan_prices WHERE bot_id=$1', [bot.id])).rows.map(r => [r.plan_id, r]));
   const flags = new Map((await pool.query('SELECT * FROM bot_products WHERE bot_id=$1', [bot.id])).rows.map(r => [r.product_id, r]));
   const own = new Map((await pool.query('SELECT plan_id,price_paise FROM bot_user_prices WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, user.tg_user_id])).rows.map(r => [r.plan_id, r.price_paise]));
-  return catalog.map(p => {
+  // The main shop's products this bot really has: ones whose plan the bot owner loaded or priced. A bot that never loaded anything
+  // (no API key set, no Load) must not list the main shop's products at all, not even the ones under maintenance.
+  const loaded = new Set((await pool.query(`SELECT DISTINCT pl.product_id FROM bot_plan_prices bp JOIN product_plans pl ON pl.id=bp.plan_id
+    WHERE bp.bot_id=$1 AND bp.price_paise>0`, [bot.id])).rows.map(r => r.product_id));
+  const has = p => flags.has(p.id) || loaded.has(p.id) || p.plans.some(pl => Number(prices.get(pl.id)?.price_paise ?? 0) > 0);
+  // A product its bot owner hid is not on the list at all, so it can be neither seen nor bought, whatever its price or maintenance state.
+  return catalog.filter(p => !flags.get(p.id)?.hidden).map(p => {
     const f = flags.get(p.id);
     const plans = p.plans.map(pl => ({ id: pl.id, label: pl.label, guild: Boolean(pl.guild), ref: pl.ref ?? '', own: Boolean(pl.own), ...(pl.own ? { stock: pl.stock } : {}), paise: customerPricePaise(prices.get(pl.id), user, own.get(pl.id)) })).filter(pl => pl.paise > 0);
     // Off in the main shop counts as maintenance here, whatever the bot owner's own switch says.
     const maintenance = Boolean(p.disabled || f?.maintenance);
-    return { id: p.id, name: p.name, emoji: f?.emoji_id ?? '', maintenance, full: Boolean(bot.products_full_line), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };
-  }).filter(p => p.plans.length || p.maintenance);   // a product under maintenance is always shown (red button), even with no price set
+    return { id: p.id, name: p.name, emoji: f?.emoji_id ?? '', maintenance, known: has(p), full: Boolean(bot.products_full_line), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };
+  }).filter(p => p.plans.length || (p.maintenance && p.known))   // a product of this bot that is under maintenance stays on the list (red button)
+    .map(({ known, ...p }) => p);
 }
 
 // The rows of the product list, in the list's own order. The bot owner's one Design setting decides the width of every product:

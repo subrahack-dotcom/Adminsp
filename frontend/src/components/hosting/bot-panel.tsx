@@ -4,6 +4,7 @@ import { CategoriesTab, ProductsTab, UsersTab } from "./bot-catalog";
 import { AlertsTab } from "./bot-alerts";
 import { DesignTab } from "./bot-design";
 import { NotifyTab } from "./bot-notify";
+import { OwnersCard } from "./bot-owners";
 import { ButtonsEditor, ButtonsPreview } from "./message-buttons";
 import { buttonsProblem, tidyButtons, type NotifyButton } from "@/lib/purchase-notify";
 import { em } from "./emoji";
@@ -160,9 +161,10 @@ export function BroadcastTab({ base }: { base: string }) {
 function ControlTab({ base }: { base: string }) {
   const { call } = useAdmin();
   const { act, busy } = useShopAction();
-  return <div className="card"><h3>🛠 Bot control</h3>
+  return <><div className="card"><h3>🛠 Bot control</h3>
     <div className="note" style={{ marginBottom: 10 }}>New products and durations reach your bot automatically every 2 minutes. Restart if your bot ever stops answering.</div>
-    <div className="ctlg"><button className="ib" disabled={busy !== null} onClick={() => void act("restart", () => call("POST", `${base}/control`, { body: { action: "restart" } }), "Done")}><Busy on={busy === "restart"}>{em("♻ Restart")}</Busy></button></div></div>;
+    <div className="ctlg"><button className="ib" disabled={busy !== null} onClick={() => void act("restart", () => call("POST", `${base}/control`, { body: { action: "restart" } }), "Done")}><Busy on={busy === "restart"}>{em("♻ Restart")}</Busy></button></div></div>
+    <OwnersCard base={base} /></>;
 }
 
 /** Manage My Shop: everything the owner of one hosted bot controls from the website. */

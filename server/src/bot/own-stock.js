@@ -63,7 +63,9 @@ export function ownStockRoutes(router, pool, { logEvent }) {
       (SELECT count(*) FROM bot_own_keys k WHERE k.plan_id=pl.id AND k.purchase_id IS NULL) AS stock,
       (SELECT count(*) FROM bot_own_keys k WHERE k.plan_id=pl.id AND k.purchase_id IS NOT NULL) AS sold
       FROM bot_own_plans pl LEFT JOIN bot_plan_prices pr ON pr.bot_id=pl.bot_id AND pr.plan_id=pl.id WHERE pl.bot_id=$1 ORDER BY pl.created_at,pl.id`, [req.bot.id]);
-    res.json({ limits: OWN_LIMITS, products: products.rows.map(p => ({ id: p.id, name: p.name,
+    // hidden: the owner's own Hide switch (bot_products.hidden), the same one the product list below uses.
+    const hidden = new Set((await pool.query('SELECT product_id FROM bot_products WHERE bot_id=$1 AND hidden', [req.bot.id])).rows.map(r => r.product_id));
+    res.json({ limits: OWN_LIMITS, products: products.rows.map(p => ({ id: p.id, name: p.name, hidden: hidden.has(p.id),
       plans: plans.rows.filter(pl => pl.product_id === p.id).map(pl => ({ id: pl.id, label: pl.label, price: Number(pl.price_paise) / 100, stock: Number(pl.stock), sold: Number(pl.sold) })) })) });
   });
   // A new product starts with its first plan and that plan's selling price; keys are added afterwards.

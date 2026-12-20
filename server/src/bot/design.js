@@ -7,6 +7,7 @@ import { ApiError } from '../errors.js';
 import { DIVIDER, escapeHtml } from './format.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
 import { emojiHtml, emojiIcon } from './emojis.js';
+import { readSettings, writeSetting } from '../settings.js';
 
 /** 'none' is a button as Telegram draws it by itself. */
 export const DESIGN_COLORS = ['none', ...BUTTON_COLORS];
@@ -20,6 +21,16 @@ const btn = (id, label, color, data, opens = '') => ({ id, label, color, data, o
 const BACK = { ...btn('back', 'Back', 'red', 'menu', 'menu'), locked: true };
 // My Keys is opened from My Profile, so its Back goes there.
 const BACK_PROFILE = { ...btn('back', 'Back', 'red', 'profile', 'profile'), locked: true };
+// A product is opened from the Shop, so its Back goes there.
+const BACK_SHOP = { ...btn('back', 'Back', 'red', 'shop', 'shop'), locked: true };
+// Made-up plans for the website preview of the Product screen.
+const SAMPLE_PLANS = [{ plan: '1 Day', price: '₹35.00' }, { plan: '7 Days', price: '₹150.00' }, { plan: '30 Days', price: '₹450.00' }];
+/**
+ * The one button of the Product screen that the bot repeats: one copy for every plan of the product, each opening its own plan.
+ * `repeat` are the made-up copies of the preview, `needs` the {word} its name must keep so customers can tell the plans apart.
+ */
+const PLAN_BUTTON = { ...btn('plan', '{plan} — {price}', 'green', ''), locked: true, needs: 'plan', repeat: SAMPLE_PLANS,
+  note: "Your bot shows one button like this for every plan of the product. {plan} becomes the plan's name and {price} its price, so keep {plan} in the name." };
 
 /** The words a text may carry in {braces}: what it means for the owner, and a made-up value for the preview. */
 const FIELDS = {
@@ -30,6 +41,8 @@ const FIELDS = {
   percent: ['your referral commission', () => '1'], referrals: ['how many people the customer invited', () => '3'], earned: ['what the customer earned from referrals', () => '₹24.00'],
   deposits: ['how many times the customer added money', () => '2'], month: ['the running month', () => 'December 2026'],
   price: ['your reseller upgrade price', () => '₹250.00'], bot: ["your bot's username", bot => bot?.bot_username || 'yourbot'],
+  product: ["the product's name", () => 'Product One'], PRODUCT: ["the product's name in capital letters", () => 'PRODUCT ONE'],
+  plans: ['the list of plans with their prices', () => SAMPLE_PLANS.map(p => `✅ ${p.plan}\n— 💰 Price: ${p.price}\n`).join('\n')],
   link: ["the customer's own invite link", bot => `https://t.me/${bot?.bot_username || 'yourbot'}?start=ref_555000111`],
 };
 const shopName = bot => String(bot?.settings?.store_display_name || bot?.name || 'My Shop');
@@ -45,7 +58,10 @@ export const SCREENS = [
     rows: [['shop'], ['profile', 'addbal'], ['orders', 'ref'], ['spin', 'howto'], ['top'], ['svcs'], ['reseller', 'support']] },
   { id: 'shop', title: 'Shop', note: 'The top of the product list. Your products and categories appear as buttons by themselves.', fields: ['SHOP', 'shop'],
     text: `🏧 <b>{SHOP}</b>\n${DIVIDER}\n<i>Pick a product:</i>`, buttons: [BACK], rows: [['back']],
-    sample: [[{ label: 'PRODUCT ONE', color: 'blue' }, { label: 'PRODUCT TWO', color: 'blue' }]] },
+    sample: [[{ label: 'PRODUCT ONE', color: 'blue', opens: 'product' }, { label: 'PRODUCT TWO', color: 'blue', opens: 'product' }]] },
+  { id: 'product', title: 'Product', note: 'What a customer sees after tapping a product in the Shop: its plans and prices. The same design is used for every product.', fields: ['PRODUCT', 'product', 'plans'],
+    text: ['🔑 <b>{PRODUCT}</b>', DIVIDER, '', '📊 <b>PLANS & PRICING:</b>', DIVIDER, '', '{plans}', '🎯 <b>SELECT YOUR PLAN:</b>', DIVIDER].join('\n'),
+    buttons: [PLAN_BUTTON, BACK_SHOP], rows: [['plan'], ['back']] },
   { id: 'profile', title: 'My Profile', note: "The customer's own account page.",
     fields: ['id', 'name', 'balance', 'orders', 'spent', 'deposited', 'ref_balance', 'joined', 'account'],
     text: [head('👤', 'MY PROFILE'), '— 🆔 ID: <code>{id}</code>', '— 📛 Name: {name}', '— 💼 Balance: {balance}', '— 📦 Orders: {orders}', '— 💎 Lifetime spent: {spent}',
@@ -108,6 +124,7 @@ function checkScreen(s, input) {
       const label = b.label.trim();
       if (!label) throw new ApiError(400, 'Give every button a name');
       if (label.length > MAX_LABEL) throw new ApiError(400, `A button name can have at most ${MAX_LABEL} characters`);
+      if (known.needs && !label.includes(`{${known.needs}}`)) throw new ApiError(400, `Keep {${known.needs}} in the name of the ${s.title} screen's ${known.needs} button, so your customers can tell them apart`);
       // `icon` is the short number of one of the owner's own premium emojis, shown before the name.
       return { id: b.id, label, color: b.color, ...(b.icon ? { icon: b.icon } : {}) };
     });
@@ -130,6 +147,38 @@ export function cleanDesign(input) {
     if (JSON.stringify(made) !== JSON.stringify(standard(s))) out[id] = made;
   }
   return { screens: out };
+}
+
+// ---- The shop's default design: the main admin's own version of the screens, copied into every bot when it is created. ----
+// Owner's rule (2026-12-19): only a new bot gets it. Bots that already exist keep their design, and a bot owner can change theirs afterwards.
+const DEFAULT_KEY = 'bot_default_design';
+/** As cleanDesign, but without premium emojis: those belong to one bot each (bot_emojis), so a design shared by all bots cannot name one. */
+export function cleanDefaultDesign(input) {
+  const made = cleanDesign(input);
+  for (const [id, s] of Object.entries(made.screens)) {
+    if (/\{e\d{1,6}\}/.test(s.text) || s.rows.flat().some(b => b.icon)) throw new ApiError(400, `Premium emojis belong to one bot each, so the default design cannot use them. Take them off the ${byId.get(id).title} screen.`);
+  }
+  return made;
+}
+/** The saved default design, checked again; anything damaged counts as "no default", so it can never stop a bot from being created. */
+export async function defaultDesign(db) {
+  try { return cleanDefaultDesign((await readSettings(db, [DEFAULT_KEY]))[DEFAULT_KEY]); } catch { return { screens: {} }; }
+}
+// The Design page for the default: the same screens, shown for a made-up bot, without the per-bot product width.
+function defaultView(design) {
+  const { products_full_line: _width, ...view } = designView({ name: 'My Shop', settings: {}, design });
+  return view;
+}
+/** Admin → Bot Hosting → Default design. The addresses end like a bot's own (/ctl/design), so the website uses one Design page for both. */
+export function defaultDesignRoutes(router, pool, audit) {
+  router.get('/default-design/ctl/design', async (req, res) => res.json(defaultView(await defaultDesign(pool))));
+  router.post('/default-design/ctl/design', async (req, res) => {
+    const next = cleanDefaultDesign(req.body);
+    await writeSetting(pool, DEFAULT_KEY, next);
+    await audit(pool, req, 'bot_default_design_save', 'setting', DEFAULT_KEY, { screens: Object.keys(next.screens) });
+    res.json({ ok: true, ...defaultView(next) });
+  });
+  router.get('/default-design/ctl/emojis', (req, res) => res.json({ max: 0, bot_username: '', admin_tg_id: '', emojis: [] }));
 }
 
 /**
@@ -173,13 +222,24 @@ const fillLabel = (label, values) => String(label).replace(/\{(\w+)\}/g, (all, k
 /**
  * The screen's buttons for Telegram, in the owner's order, names and colours. What a button does comes from this file's list,
  * never from saved data. `special` gives a button another target ({ callback_data } or { url }); null leaves that button out.
+ * `repeat` gives a repeated button its copies: { <button id>: [{ values, target }] }.
  */
-export function screenKeyboard(look, special = {}, book = null, values = {}) {
+export function screenKeyboard(look, special = {}, book = null, values = {}, repeat = {}) {
   const s = byId.get(look.id);
-  return look.rows.map(row => row.map(b => {
-    const target = Object.hasOwn(special, b.id) ? special[b.id] : { callback_data: s.buttons.find(x => x.id === b.id).data };
-    return target ? { ...buttonLook(fillLabel(b.label, values), b.color === 'none' ? '' : b.color), ...emojiIcon(b.icon, book), ...target } : null;
-  }).filter(Boolean)).filter(row => row.length);
+  const draw = (b, target, own) => ({ ...buttonLook(fillLabel(b.label, own), b.color === 'none' ? '' : b.color), ...emojiIcon(b.icon, book), ...target });
+  return look.rows.flatMap(row => {
+    const made = row.flatMap(b => {
+      const known = s.buttons.find(x => x.id === b.id);
+      // A repeated button (a product's plans): one copy for each entry of `repeat`, with its own values and target. None given, no button.
+      if (known.repeat) return (repeat[b.id] ?? []).map(copy => draw(b, copy.target, { ...values, ...copy.values }));
+      const target = Object.hasOwn(special, b.id) ? special[b.id] : { callback_data: known.data };
+      return target ? [draw(b, target, values)] : [];
+    });
+    // Copies fill lines of the width the owner gave the line: one each on a full line, two side by side on a half line.
+    const lines = [];
+    for (let i = 0; i < made.length; i += row.length) lines.push(made.slice(i, i + row.length));
+    return lines;
+  });
 }
 
 /** Everything the Design page needs: each screen as saved, its standard version, and the limits. */
@@ -190,6 +250,8 @@ export function designView(bot) {
       const look = screenLook(bot, s.id);
       return { id: s.id, title: s.title, note: s.note, max_text: maxText(s), text: look.text, rows: look.rows, custom: look.custom, default_text: s.text, default_rows: standardRows(s),
         fields: s.fields.map(key => ({ key, help: FIELDS[key][0], sample: FIELDS[key][1](bot) })), locked: s.buttons.filter(b => b.locked).map(b => b.id),
-        opens: Object.fromEntries(s.buttons.filter(b => b.opens).map(b => [b.id, b.opens])), sample_rows: s.id === 'shop' && full ? s.sample.flat().map(b => [b]) : s.sample ?? [] };
+        opens: Object.fromEntries(s.buttons.filter(b => b.opens).map(b => [b.id, b.opens])),
+        notes: Object.fromEntries(s.buttons.filter(b => b.note).map(b => [b.id, b.note])), needs: Object.fromEntries(s.buttons.filter(b => b.needs).map(b => [b.id, b.needs])),
+        repeat: Object.fromEntries(s.buttons.filter(b => b.repeat).map(b => [b.id, b.repeat])), sample_rows: s.id === 'shop' && full ? s.sample.flat().map(b => [b]) : s.sample ?? [] };
     }) };
 }

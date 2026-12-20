@@ -1,17 +1,18 @@
-import { useState } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { useAdmin, useAdminQuery } from "@/components/admin/core";
 import { OwnStock } from "./bot-own-stock";
 import { em } from "./emoji";
 import { Busy, EmptyBox, LoadError, Loading, priceText, rupee, useShopAction } from "./shared";
 import { EmojiPickButton } from "./bot-emojis";
 import { LoadBox } from "./bot-load";
+import { UserDetailsPage } from "./bot-user-details";
 
-type ShopPlan = { id: string; duration: string; price: number; reseller_price: number; visible: boolean; cost: number; sold: number; stock?: number };
-type ShopProduct = { pid: string; name: string; own?: boolean; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; plans: ShopPlan[] };
+type ShopPlan = { id: string; duration: string; price: number; reseller_price: number; visible: boolean; cost: number; sold: number; stock?: number; default_reseller?: number };
+type ShopProduct = { pid: string; name: string; own?: boolean; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; hidden?: boolean; plans: ShopPlan[] };
 type Products = { products: ShopProduct[] };
 type Category = { id: string; name: string; emoji_id: string; pids: string[]; count: number };
 type Categories = { mode: boolean; max: number; other: { name: string; emoji_id: string }; products: { pid: string; name: string; visible: boolean }[]; categories: Category[] };
-type BotUser = { user_id: string; name: string; username: string; wallet_inr: number; is_reseller: boolean; is_banned: boolean };
+type BotUser = { user_id: string; name: string; username: string; wallet_inr: number; is_reseller: boolean; is_banned: boolean; phone?: string };
 const showEmoji = (value: string) => value.replace(/^unicode:/, "");
 const norm = (value: string) => value.toLowerCase();
 const numInput = { type: "number", min: 0, step: "any", inputMode: "decimal" } as const;
@@ -59,21 +60,22 @@ function ProductCard({ base, product, forceOpen, open, onToggle, draft, setDraft
     }, `${changed.length} price${changed.length > 1 ? "s" : ""} saved`);
     if (ok) setDraft(rest);
   }
-  const flag = (key: "maintenance" | "stock_out", on: boolean, onText: string, offText: string) =>
+  const flag = (key: "maintenance" | "stock_out" | "hidden", on: boolean, onText: string, offText: string) =>
     <button className={on ? "ib r" : "ib "} style={{ height: 34 }} disabled={busy !== null} onClick={() => void act(key, () => call("POST", `${base}/ctl/products/${p.pid}/flags`, { body: { [key]: !on } }), "Saved")}>{em(on ? onText : offText)}</button>;
   return <details className="card pcard" style={{ padding: 0 }} open={forceOpen || open} onToggle={(e) => onToggle(e.currentTarget.open)}>
     <summary style={{ listStyle: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "14px 16px" }}>
-      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b>{p.own ? <> <span className="tag p">MY OWN</span></> : null}<span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.maintenance ? " · 🛠 maintenance" : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}</span></span>
+      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b>{p.own ? <> <span className="tag p">MY OWN</span></> : null}<span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.hidden ? em(" · 🙈 hidden from bot") : ""}{p.maintenance ? " · 🛠 maintenance" : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}</span></span>
       <span className="note">▾</span></summary>
     <div style={{ padding: "0 16px 14px" }}>
       <div className="row" style={{ marginBottom: 8, gap: 6 }}><input className="tx" placeholder="An emoji, or tap ⭐" aria-label={`Emoji for ${p.name}`} value={emoji} style={{ height: 38 }} autoComplete="off" onChange={(e) => setEmoji(e.target.value)} />
         <EmojiPickButton base={base} onPick={(e) => setEmoji(e.id)} />
         <button className="ib" style={{ height: 38, flex: "none", padding: "0 12px" }} disabled={busy !== null} onClick={() => void act("emoji", () => call("POST", `${base}/ctl/products/${p.pid}/emoji`, { body: { emoji_id: emoji.trim() } }), "Emoji saved")}><Busy on={busy === "emoji"}>Save emoji</Busy></button></div>
       {p.disabled ? <div className="note" style={{ marginBottom: 8 }}>🛠 This product is switched off in the main shop, so your bot shows it as under maintenance until it is back.</div> : null}
-      <div className="row" style={{ marginBottom: 8, gap: 6 }}>{p.disabled ? null : flag("maintenance", p.maintenance, "🛠 Maintenance ON", "🛠 Maintenance off")}{flag("stock_out", p.stock_out, "📭 Out of stock", "📦 In stock")}</div>
+      <div className="row" style={{ marginBottom: 8, gap: 6 }}>{p.disabled ? null : flag("maintenance", p.maintenance, "🛠 Maintenance ON", "🛠 Maintenance off")}{flag("stock_out", p.stock_out, "📭 Out of stock", "📦 In stock")}{typeof p.hidden === "boolean" ? flag("hidden", p.hidden, "🙈 Hidden", "👁 Hide") : null}</div>
+      {p.hidden ? <div className="note" style={{ marginBottom: 8 }}>🙈 This product is hidden: customers do not see it in your bot. Its prices are kept. Tap Hidden to show it again.</div> : null}
       <div className="ph"><span>PLAN</span><span>USER ₹</span><span>RESELLER ₹</span></div>
       {p.plans.map((x) => { const d = draft[x.id] ?? saved(x); return <div className="sw" key={x.id}>
-        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{x.duration}</b> <span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "LIVE" : "HIDDEN"}</span><div className="note">{p.own ? `${x.stock ?? 0} in stock` : `cost ${rupee(x.cost)}`} · sold {x.sold}</div></div>
+        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{x.duration}</b> <span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "LIVE" : "HIDDEN"}</span><div className="note">{p.own ? `${x.stock ?? 0} in stock` : `cost ${rupee(x.cost)}`} · sold {x.sold}{(x.default_reseller ?? 0) > 0 ? ` · default reseller ${rupee(x.default_reseller ?? 0)}` : ""}</div></div>
         <input className="tx" {...numInput} style={{ width: 76, height: 38 }} placeholder="user" aria-label={`${p.name} ${x.duration} user price`} value={d[0]} onChange={(e) => setDraft({ ...draft, [x.id]: [e.target.value, d[1]] })} />
         <input className="tx" {...numInput} style={{ width: 76, height: 38 }} placeholder="reseller" aria-label={`${p.name} ${x.duration} reseller price`} value={d[1]} onChange={(e) => setDraft({ ...draft, [x.id]: [d[0], e.target.value] })} /></div>; })}
       <button className="btn" style={{ marginTop: 12 }} disabled={busy !== null} onClick={() => void savePrices()}><Busy on={busy === "prices"}>{em("💾")} Save prices{dirty ? <> <b>•</b></> : null}</Busy></button>
@@ -86,15 +88,27 @@ export function ProductsTab({ base }: { base: string }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
   // Typed but not yet saved prices; kept while searching.
   const [draft, setDraft] = useState<Record<string, [string, string]>>({});
-  const { openModal } = useAdmin();
+  const { openModal, call } = useAdmin();
+  const { act, busy } = useShopAction();
   if (!q.data) return q.error ? <LoadError error={q.error} /> : <Loading />;
   const all = q.data.products, term = norm(search).trim();
+  // Plans the shop gave a default bot reseller price; an older server sends none and the button stays away.
+  const withDefault = all.flatMap((p) => p.plans).filter((x) => (x.default_reseller ?? 0) > 0);
+  async function useDefault() {
+    if (!window.confirm(`Set the reseller price of ${withDefault.length} plan${withDefault.length === 1 ? "" : "s"} to the shop's default? Reseller prices you typed for them are replaced. User prices stay.`)) return;
+    const ok = await act("reseller-default", () => call("POST", `${base}/ctl/products/reseller-default`, { body: {} }), "Default reseller prices set");
+    // A reseller price typed but not saved must not put the old number back on the next Save.
+    if (ok) setDraft(Object.fromEntries(Object.entries(draft).map(([id, d]) => { const x = withDefault.find((pl) => pl.id === id); return [id, x ? [d[0], priceText(x.default_reseller)] : d]; })));
+  }
   const rows = term ? all.filter((p) => norm(p.name).includes(term) || p.plans.some((x) => norm(x.duration).includes(term))) : all;
   return <>
     <WaitingOrders base={base} />
-    <div className="note" style={{ marginBottom: 10 }}>Selling prices in your bot (in ₹). A plan stays <b>hidden</b> from customers until a price above 0 is set. “cost” is what the bot pays you.</div>
+    <div className="note" style={{ marginBottom: 10 }}>Selling prices in your bot (in ₹). A plan stays <b>hidden</b> from customers until a price above 0 is set. To take a whole product off your bot, open it and tap <b>Hide</b>. “cost” is what the bot pays you.</div>
     <button className="btn" style={{ margin: "0 0 6px" }} onClick={() => openModal(<LoadBox base={base} />)}>{em("📦")} LOAD PRODUCTS FROM SHOP</button>
     <div className="note" style={{ marginBottom: 12 }}>Opens the list of every product from the API whose key you set in Payment. Choose the ones to load, or all of them: each loaded plan is set to that API's price (a price you changed by hand goes back to it), and the product goes into the shop's default category by itself.</div>
+    {withDefault.length ? <div data-testid="reseller-default" style={{ marginBottom: 12 }}>
+      <button className="btn ghost" style={{ margin: "0 0 6px" }} disabled={busy !== null} onClick={() => void useDefault()}><Busy on={busy === "reseller-default"}>{em("🏷")} USE DEFAULT RESELLER PRICE</Busy></button>
+      <div className="note">Sets the reseller price of every plan to the default the shop gives it ({withDefault.length} plan{withDefault.length === 1 ? "" : "s"}), in one tap. You can still type your own reseller price for any plan afterwards.</div></div> : null}
     <OwnStock base={base} />
     <div className="sec">ALL PRODUCTS IN YOUR BOT</div>
     <div className="inp" style={{ marginBottom: 12 }}><input placeholder="🔍 Search product or plan…" aria-label="Search product or plan" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
@@ -214,22 +228,45 @@ function PricesBox({ base, user }: { base: string; user: BotUser }) {
     }}><Busy on={busy === "ok"} text="SAVING">Save all</Busy></button></div>
   </>;
 }
+// The kinds and orders the server's Users list understands (USER_FILTERS / USER_SORTS in server/src/routes/bot-shop.js); change both together.
+const USER_KINDS = [["all", "All"], ["reseller", "Resellers"], ["banned", "Banned"], ["balance", "With balance"], ["empty", "No balance"], ["phone", "With phone"], ["buyers", "Buyers"]] as const;
+const USER_ORDERS = [["newest", "Newest first"], ["oldest", "Oldest first"], ["high", "Highest balance"], ["low", "Lowest balance"]] as const;
+type UserKind = (typeof USER_KINDS)[number][0];
 export function UsersTab({ base }: { base: string }) {
   const { call, openModal } = useAdmin();
   const { act, busy } = useShopAction();
-  const [typed, setTyped] = useState("");
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<"all" | "reseller" | "banned">("all");
-  const q = useAdminQuery<{ users: BotUser[] }>(`${base}/ctl/users`, { q: search, filter });
+  const [typed, setTyped] = useState({ q: "", min: "", max: "" });
+  const [search, setSearch] = useState({ q: "", min: "", max: "" });
+  const [filter, setFilter] = useState<UserKind>("all");
+  const [sort, setSort] = useState<(typeof USER_ORDERS)[number][0]>("newest");
+  // The customer whose page is open; the list keeps its search and filters underneath.
+  const [viewing, setViewing] = useState<string | null>(null);
+  const q = useAdminQuery<{ users: BotUser[]; filters?: boolean; details?: boolean; total?: number }>(`${base}/ctl/users`, { q: search.q, filter, sort, min: search.min, max: search.max });
+  // An older server knows only the first three kinds and no balance range or order: the extra controls stay hidden until it says it does.
+  const [full, setFull] = useState(false);
+  useEffect(() => { if (q.data?.filters) setFull(true); }, [q.data?.filters]);
+  const apply = () => setSearch({ q: typed.q.trim(), min: typed.min.trim(), max: typed.max.trim() });
+  const onEnter = (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter") apply(); };
+  const clear = () => { const none = { q: "", min: "", max: "" }; setTyped(none); setSearch(none); setFilter("all"); setSort("newest"); };
+  const narrowed = search.q !== "" || search.min !== "" || search.max !== "" || filter !== "all" || sort !== "newest";
   const flags = (u: BotUser, body: Record<string, boolean>) => void act(`${u.user_id}`, () => call("POST", `${base}/ctl/users/${u.user_id}/flags`, { body }), "Saved");
+  if (viewing) return <UserDetailsPage base={base} userId={viewing} onBack={() => setViewing(null)} />;
   return <>
-    <div className="row" style={{ marginBottom: 8 }}><input className="tx" placeholder="Search id / username / name" aria-label="Search id / username / name" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") setSearch(typed.trim()); }} />
-      <button className="ib" style={{ flex: "none", height: 44 }} aria-label="Search" onClick={() => setSearch(typed.trim())}>🔍</button></div>
-    <div className="row" style={{ marginBottom: 10 }}>{([["all", "All"], ["reseller", "Resellers"], ["banned", "Banned"]] as const).map(([id, label]) => <button key={id} className={filter === id ? "chip on" : "chip"} onClick={() => setFilter(id)}>{label}</button>)}</div>
+    <div className="row" style={{ marginBottom: 8 }}><input className="tx" placeholder="Search id / username / name / phone" aria-label="Search id / username / name / phone" value={typed.q} onChange={(e) => setTyped({ ...typed, q: e.target.value })} onKeyDown={onEnter} />
+      <button className="ib" style={{ flex: "none", height: 44 }} aria-label="Search" onClick={apply}>🔍</button></div>
+    {full ? <div className="row" style={{ marginBottom: 8 }}>
+      <input className="tx" inputMode="decimal" placeholder="Min balance ₹" aria-label="Minimum balance in rupees" value={typed.min} onChange={(e) => setTyped({ ...typed, min: e.target.value.replace(/[^0-9.]/g, "") })} onKeyDown={onEnter} />
+      <input className="tx" inputMode="decimal" placeholder="Max balance ₹" aria-label="Maximum balance in rupees" value={typed.max} onChange={(e) => setTyped({ ...typed, max: e.target.value.replace(/[^0-9.]/g, "") })} onKeyDown={onEnter} />
+      <button className="ib g" style={{ flex: "none", height: 44 }} onClick={apply}>Apply</button></div> : null}
+    <div className="row" style={{ marginBottom: 10, flexWrap: "wrap" }}>{USER_KINDS.slice(0, full ? USER_KINDS.length : 3).map(([id, label]) => <button key={id} className={filter === id ? "chip on" : "chip"} style={{ flex: "1 1 30%" }} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</button>)}</div>
+    {full ? <div className="row" style={{ marginBottom: 10, alignItems: "center" }}>
+      <select className="sel" aria-label="Order of the list" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>{USER_ORDERS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+      {narrowed ? <button className="ib" style={{ flex: "none", height: 44 }} onClick={clear}>Clear</button> : null}</div> : null}
+    {full && q.data ? <div className="st" style={{ marginBottom: 8 }}><span>{q.data.total ?? 0} {q.data.total === 1 ? "user" : "users"} found{(q.data.total ?? 0) > q.data.users.length ? `, showing the first ${q.data.users.length}` : ""}</span></div> : null}
     <div>{!q.data ? (q.error ? <LoadError error={q.error} /> : null) : q.data.users.length ? q.data.users.map((u) => <div className="sub" key={u.user_id}>
       <div className="h">{em("👤")} {u.name || u.username || u.user_id} {u.is_reseller ? <span className="tag p">RESELLER</span> : null}{u.is_banned ? <span className="tag r">BANNED</span> : null}</div>
-      <div className="st"><span>🆔 {u.user_id}</span><span>👛 {rupee(u.wallet_inr)}</span>{u.username ? <span>@{u.username}</span> : null}</div>
-      <div className="acts"><button className="ib g" onClick={() => openModal(<BalanceBox base={base} user={u} />)}>{em("💲")} Balance</button><button className="ib" onClick={() => openModal(<PricesBox base={base} user={u} />)}>{em("🏷")} Prices</button>
+      <div className="st"><span>🆔 {u.user_id}</span><span>👛 {rupee(u.wallet_inr)}</span>{u.username ? <span>@{u.username}</span> : null}{u.phone ? <span>📞 {u.phone}</span> : null}</div>
+      <div className="acts">{q.data?.details ? <button className="ib" style={{ flex: "1 1 100%" }} onClick={() => setViewing(u.user_id)}>{em("📋")} View all details</button> : null}<button className="ib g" onClick={() => openModal(<BalanceBox base={base} user={u} />)}>{em("💲")} Balance</button><button className="ib" onClick={() => openModal(<PricesBox base={base} user={u} />)}>{em("🏷")} Prices</button>
         <button className="ib" disabled={busy !== null} onClick={() => flags(u, { is_reseller: !u.is_reseller })}>{u.is_reseller ? "Remove reseller" : "Make reseller"}</button>
         <button className={u.is_banned ? "ib g" : "ib r"} disabled={busy !== null} onClick={() => flags(u, { is_banned: !u.is_banned })}>{u.is_banned ? "Unban" : "Ban"}</button></div></div>)
       : <EmptyBox title="No users" />}</div>

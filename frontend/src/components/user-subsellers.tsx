@@ -3,6 +3,7 @@ import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
 import { useEffect, useState, type ReactNode } from "react";
 import { ListState, Pager, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, type Paged } from "@/components/admin/core";
 import { takeBackLimit } from "@/lib/sub-payment";
+import { PRESET_NAME_MAX, fillPrices, presetName, presetPrices, type Preset, type SavedPrice } from "@/lib/price-presets";
 import { SubPaymentCard } from "./user-sub-funds";
 
 export type SubSeller = {
@@ -39,12 +40,53 @@ export function changedPrices(rows: PriceRow[], typed: Record<string, string>): 
 }
 
 /** One list of plans with a price box each; used for the default prices and for one sub-seller's special prices. */
-function PricesModal({ title, intro, path }: { title: string; intro: string; path: string }) {
+function PricesModal({ title, intro, path, others = [] }: { title: string; intro: string; path: string; others?: Pick<SubSeller, "id" | "username">[] }) {
   const { call, closeModal, toast } = useAdmin();
   const { run, busy } = useAction();
   const prices = useAdminQuery<{ data: PriceRow[] }>(path);
+  const presets = useAdminQuery<{ data: Preset[] }>("/sub-sellers/presets");
   const rows = prices.data?.data;
   const [typed, setTyped] = useState<Record<string, string> | null>(null);
+  const [picked, setPicked] = useState("");
+  const [name, setName] = useState("");
+  const [loading, setLoading] = useState(false);
+  const saved = presets.data?.data ?? [];
+  /** Puts saved prices into the boxes; nothing changes for anyone until SAVE ALL. */
+  async function fill(load: () => Promise<SavedPrice[]>, from: string) {
+    if (!rows) return;
+    setLoading(true);
+    try {
+      const next = fillPrices(rows, await load());
+      if (!next.filled) return toast(`${from} has no prices for these plans`, "bad");
+      setTyped(next.typed);
+      toast(next.low ? `${from} filled in. ${next.low} price${next.low === 1 ? " is" : "s are"} below your price now: raise ${next.low === 1 ? "it" : "them"}, then press SAVE ALL` : `${from} filled in. Press SAVE ALL to use it`, next.low ? "bad" : "ok");
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Something went wrong", "bad");
+    } finally { setLoading(false); }
+  }
+  function applyPreset(id: string) {
+    setPicked(id);
+    const preset = saved.find((item) => item.id === id);
+    if (preset) void fill(async () => (await call<{ prices: SavedPrice[] }>("GET", `/sub-sellers/presets/${id}`)).prices, `Preset “${preset.name}”`);
+  }
+  function copyFrom(id: string) {
+    const sub = others.find((item) => item.id === id);
+    if (sub) void fill(async () => (await call<{ data: PriceRow[] }>("GET", `/sub-sellers/${id}/prices`)).data, sub.username);
+  }
+  async function savePreset() {
+    if (!rows || !typed) return;
+    const named = presetName(name);
+    if (!named.ok) return toast(named.error, "bad");
+    const list = presetPrices(rows, typed);
+    if (typeof list === "string") return toast(list, "bad");
+    const done = await run(() => call<Preset>("POST", "/sub-sellers/presets", { body: { name: named.name, prices: list } }), `Preset “${named.name}” saved`);
+    if (done) { setName(""); setPicked(done.id); }
+  }
+  async function removePreset() {
+    const preset = saved.find((item) => item.id === picked);
+    if (!preset) return;
+    if (await run(async () => { await call("DELETE", `/sub-sellers/presets/${preset.id}`); return true; }, `Preset “${preset.name}” deleted`)) setPicked("");
+  }
   useEffect(() => {
     if (rows && !typed) setTyped(Object.fromEntries(rows.map((row) => [row.plan_id, row.price_cents === null ? "" : shortPrice(row.price_cents)])));
   }, [rows, typed]);
@@ -60,6 +102,28 @@ function PricesModal({ title, intro, path }: { title: string; intro: string; pat
       <h3>{title}</h3>
       <p className="ss-intro">{intro}</p>
       <ListState query={prices} empty={!rows?.length} icon="price" emptyTitle="No plans to price yet" />
+      {rows?.length && typed ? (
+        <div className="ss-preset" data-testid="price-presets">
+          <div className="ss-preset-row">
+            <select className="tx" aria-label="Saved preset" value={picked} disabled={loading} onChange={(event) => applyPreset(event.target.value)}>
+              <option value="">{saved.length ? "Use a saved preset…" : "No saved presets yet"}</option>
+              {saved.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.plans} {item.plans === 1 ? "price" : "prices"})</option>)}
+            </select>
+            {picked ? <button type="button" className="ss-line" disabled={busy} onClick={() => void removePreset()}>DELETE</button> : null}
+          </div>
+          {others.length ? (
+            <select className="tx" aria-label="Copy prices from a sub-seller" value="" disabled={loading} onChange={(event) => copyFrom(event.target.value)}>
+              <option value="">Copy prices from a sub-seller…</option>
+              {others.map((item) => <option key={item.id} value={item.id}>{item.username}</option>)}
+            </select>
+          ) : null}
+          <div className="ss-preset-row">
+            <input className="tx" aria-label="Preset name" placeholder="Preset name, like VIP Rates" maxLength={PRESET_NAME_MAX} value={name} onChange={(event) => setName(event.target.value)} />
+            <button type="button" className="ss-line" disabled={busy} onClick={() => void savePreset()}>SAVE PRESET</button>
+          </div>
+          <p className="ss-intro">A preset stays saved even when you delete a sub-seller. The same name again replaces it.</p>
+        </div>
+      ) : null}
       {rows?.length && typed ? (
         <div className="ss-prices">
           {rows.map((row) => (
@@ -264,7 +328,7 @@ export function SubSellersPage() {
   const patch = (sub: SubSeller, body: Record<string, unknown>, done: string) => void run(() => call("PATCH", `/sub-sellers/${sub.id}`, { body }), done);
   const on: SubActions = {
     balance: (sub) => openModal(<BalanceModal sub={sub} mine={mine} />),
-    prices: (sub) => openModal(<PricesModal title={`Special prices for ${sub.username}`} intro="Only this sub-seller pays these prices. Not lower than your own price. Empty = default price." path={`/sub-sellers/${sub.id}/prices`} />),
+    prices: (sub) => openModal(<PricesModal title={`Special prices for ${sub.username}`} intro="Only this sub-seller pays these prices. Not lower than your own price. Empty = default price." path={`/sub-sellers/${sub.id}/prices`} others={(subs.data?.data ?? []).filter((other) => other.id !== sub.id && (other.special_prices ?? 0) > 0)} />),
     yourPrice: (sub) => patch(sub, { useParentPrice: !sub.use_parent_price }, sub.use_parent_price ? "Your price switched off" : "They now pay your price"),
     ban: (sub) => (sub.status === "banned" ? patch(sub, { status: "active" }, "Sub-seller unbanned") : openModal(<BanModal sub={sub} />)),
     access: (sub) => openModal(<AccessModal sub={sub} />),
@@ -276,7 +340,7 @@ export function SubSellersPage() {
       <SubSellersView
         allowed={Boolean(overview.data?.can_sub_sellers && !overview.data.parent_id)} list={subs.data} mine={mine} busy={busy}
         start={overview.data?.settings.subSellerStartBalance ?? 0} form={form} payment={<SubPaymentCard />} onForm={setForm} onCreate={() => void create()} on={on}
-        onDefaults={() => openModal(<PricesModal title="Default price for sub-sellers" intro="Every sub-seller pays this price, unless you give them a special price or switch “Your price” on for them. Not lower than your own price. Empty = normal price." path="/sub-sellers/default-prices" />)}
+        onDefaults={() => openModal(<PricesModal title="Default price for sub-sellers" intro="Every sub-seller pays this price, unless you give them a special price or switch “Your price” on for them. Not lower than your own price. Empty = normal price." path="/sub-sellers/default-prices" others={(subs.data?.data ?? []).filter((other) => (other.special_prices ?? 0) > 0)} />)}
       />
       <ListState query={subs} empty={!subs.data?.data.length} icon="users" emptyTitle="No sub-sellers yet" />
       <Pager page={page} total={subs.data?.total ?? 0} limit={20} onPage={setPage} />

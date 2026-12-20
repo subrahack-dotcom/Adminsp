@@ -1,20 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { ApiError } from './errors.js';
 import { readSettings, writeSetting } from './settings.js';
-import { marginFor } from './source-margins.js';
-import { tierPrices, UNAVAILABLE } from './upstream.js';
+import { marginFor, neatDuration } from './source-margins.js';
+import { pickedPrices, rawPrices, sourcePrices } from './source-prices.js';
+import { noteChange, previewRow, tierPrices, UNAVAILABLE } from './upstream.js';
 
 // Bantibhaiya Shop: a second supplier beside the Parent Admin Shop. One local product per supplier product (PID), one plan per duration.
 // Its API key and master key are stored server-side only and never returned to any client.
 export const BANTI = 'bantibhaiya';
 export const BANTI_DEFAULT_URL = 'https://bantibhaiya.to/api/reseller_v1.php';
-const KEYS = ['banti_url', 'banti_api_key', 'banti_master_key', 'banti_credit_inr', 'banti_markup_pct', 'banti_markup_fixed', 'banti_markup_tiers', 'banti_duration_margins', 'banti_plan_margins', 'inr_per_usd'];
+const KEYS = ['banti_url', 'banti_api_key', 'banti_master_key', 'banti_credit_inr', 'banti_markup_pct', 'banti_markup_fixed', 'banti_markup_tiers', 'banti_duration_margins', 'banti_plan_margins', 'banti_price_pick', 'inr_per_usd'];
+// Every price the supplier sends for a duration, with its unit.
+export const BANTI_PRICES = [{ id: 'price_pro_credit', unit: 'credit' }, { id: 'price_pro_inr', unit: 'inr' }, { id: 'price_reseller', unit: 'inr' }, { id: 'price_user', unit: 'inr' }];
 // The supplier asks for a browser-like caller.
 const AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 export async function bantiConfig(db) {
   const s = await readSettings(db, KEYS);
-  return { url: s.banti_url || BANTI_DEFAULT_URL, apiKey: s.banti_api_key || '', masterKey: s.banti_master_key || '', creditInr: Number(s.banti_credit_inr ?? 0), inrPerUsd: Number(s.inr_per_usd ?? 0),
+  return { pick: s.banti_price_pick ?? {}, url: s.banti_url || BANTI_DEFAULT_URL, apiKey: s.banti_api_key || '', masterKey: s.banti_master_key || '', creditInr: Number(s.banti_credit_inr ?? 0), inrPerUsd: Number(s.inr_per_usd ?? 0),
     pct: Number(s.banti_markup_pct ?? 0), fixed: Number(s.banti_markup_fixed ?? 0), tiers: s.banti_markup_tiers ?? {}, durationMargins: s.banti_duration_margins ?? {}, planMargins: s.banti_plan_margins ?? {} };
 }
 export async function saveBanti(db, input) {
@@ -55,18 +58,29 @@ const itemRef = item => String(item?.product_id ?? '').trim().slice(0, 100);
 const itemOff = item => String(item?.status ?? 'active').toLowerCase() !== 'active' || Number(item?.maintenance) > 0 || item?.maintenance === true;
 // One plan per duration that has a name and a credit price.
 const itemPlans = item => (Array.isArray(item?.durations) ? item.durations : [])
-  .map(d => ({ label: String(d?.duration ?? '').trim().slice(0, 60), credits: Number(d?.price_pro_credit) }))
+  .map(d => ({ label: String(d?.duration ?? '').trim().slice(0, 60), credits: Number(d?.price_pro_credit), raw: d }))
   .filter(d => d.label && Number.isFinite(d.credits) && d.credits >= 0 && d.credits <= 1000000);
 const priceList = async (cfg, fetcher) => { const data = await bantiCall(cfg, { action: 'price_list' }, fetcher); return (Array.isArray(data?.products) ? data.products : []).filter(item => itemRef(item) && itemName(item) && itemPlans(item).length); };
 
 // What the supplier offers, one line per product name, for the admin to choose what to load. `loaded` marks a product already in this shop.
-export async function bantiPreview(db, cfg, fetcher) {
+export async function bantiPreview(db, cfg, fetcher, detail = {}) {
   const items = await priceList(cfg, fetcher);
   const have = new Set((await db.query('SELECT source_ref FROM products WHERE source=$1', [BANTI])).rows.map(r => r.source_ref));
+  const saved = new Map((await db.query('SELECT p.source_ref,pl.id,pl.source_plan_id,pl.cost_cents,pl.price_cents FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1', [BANTI])).rows.map(r => [`${r.source_ref}\n${r.source_plan_id}`, r]));
+  // Without both rupee rates a cost cannot be worked out, so nothing is compared.
+  const rates = cfg.creditInr > 0 && cfg.inrPerUsd > 0;
   const byName = new Map();
   for (const item of items) {
-    const name = itemName(item), row = byName.get(name) ?? { name, plans: 0, loaded: false, off: true };
-    row.plans += itemPlans(item).length; row.loaded = row.loaded || have.has(itemRef(item)); row.off = row.off && itemOff(item); byName.set(name, row);
+    const name = itemName(item), row = byName.get(name) ?? previewRow(name, false);
+    row.plans += itemPlans(item).length; row.loaded = row.loaded || have.has(itemRef(item)); row.off = row.off && itemOff(item);
+    for (const d of itemPlans(item)) (detail[name] ??= []).push({ label: neatDuration(d.label), values: rawPrices(BANTI_PRICES, d.raw) });
+    if (rates) for (const d of itemPlans(item)) {
+      const plan = saved.get(`${itemRef(item)}\n${d.label}`), cost = bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd);
+      // The same sums a Load does, so the pop-up shows exactly the price a Load would put on the plan.
+      const price = plan ? tierPrices(cost, marginFor(cfg, d.label, plan.id), pickedPrices(cfg.pick, sourcePrices(BANTI_PRICES, d.raw, cfg), cost)).price : NaN;
+      noteChange(row, neatDuration(d.label), plan, cost, price);
+    }
+    byName.set(name, row);
   }
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -94,9 +108,14 @@ export async function bantiSync(client, cfg, fetcher, { only = null, knownOnly =
       for (const d of itemPlans(item)) {
         const cost = bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd);
         const plan = (await client.query('SELECT id FROM product_plans WHERE product_id=$1 AND source_plan_id=$2', [product.id, d.label])).rows[0];
-        const { price, reseller, pro } = tierPrices(cost, marginFor(cfg, d.label, plan?.id));
-        if (plan) { await client.query('UPDATE product_plans SET cost_cents=$2,price_cents=$3,reseller_price_cents=COALESCE($4::bigint,reseller_price_cents),pro_price_cents=COALESCE($5::bigint,pro_price_cents) WHERE id=$1', [plan.id, cost, price, reseller, pro]); updated++; }
-        else { await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,reseller_price_cents,pro_price_cents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [randomUUID(), product.id, d.label, price, cost, d.label, reseller, pro]); created++; }
+        const sent = sourcePrices(BANTI_PRICES, d.raw, cfg), picked = pickedPrices(cfg.pick, sent, cost);
+        const { price, reseller, pro } = tierPrices(cost, marginFor(cfg, d.label, plan?.id), picked);
+        const extra = [JSON.stringify(sent), picked.bot, picked.botReseller];
+        // The shown name is the tidy spelling ("7 DaYs" -> "7 Days"); source_plan_id keeps the supplier's own text, which a purchase sends back.
+        // A plan still showing the supplier's raw text gets the tidy name too; a name the admin typed is never replaced.
+        const label = neatDuration(d.label).slice(0, 60);
+        if (plan) { await client.query('UPDATE product_plans SET cost_cents=$2,price_cents=$3,reseller_price_cents=COALESCE($4::bigint,reseller_price_cents),pro_price_cents=COALESCE($5::bigint,pro_price_cents),label=CASE WHEN label=source_plan_id THEN $6 ELSE label END,source_prices=$7::jsonb,bot_price_paise=$8,bot_reseller_price_paise=$9 WHERE id=$1', [plan.id, cost, price, reseller, pro, label, ...extra]); updated++; }
+        else { await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,reseller_price_cents,pro_price_cents,source_prices,bot_price_paise,bot_reseller_price_paise) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)', [randomUUID(), product.id, label, price, cost, d.label, reseller, pro, ...extra]); created++; }
       }
     }
   } catch (error) {

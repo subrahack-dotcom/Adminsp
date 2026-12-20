@@ -129,14 +129,15 @@ test('a sale from own stock gives the oldest uploaded key at once, takes nothing
   assert.match(said, /<code>NF-NEW<\/code>/);
   assert.equal(await t.wallet(), 10200);
   await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
-  // No key left: the customer can still confirm, and only then is told Out of Stock, with Contact Admin; nothing is taken.
+  // No key left: the customer can still press Pay with Wallet, and only then is told Out of Stock, with Contact Admin; nothing is taken.
   await t.press(`payw:${planId}`).expect(200);
-  assert.match(t.lastEdit().text, /CONFIRM PURCHASE/);
+  assert.match(t.lastEdit().text, /Choose a payment method/);
   await t.press(t.lastEdit().reply_markup.inline_keyboard[0][0].callback_data).expect(200);
-  assert.match(t.lastMsg().text, /Out of Stock!/); assert.match(t.lastMsg().text, /₹199\.00 is safe in your wallet/); assert.match(t.lastMsg().text, /contact admin/);
+  assert.match(t.lastMsg().text, /Out of Stock!/); assert.match(t.lastMsg().text, /Your ₹199 has been returned to your wallet\.\nPlease check back later or contact admin\./);
   assert.deepEqual(t.lastMsg().reply_markup.inline_keyboard[0][0], { text: '📞 Contact Admin', callback_data: 'support', style: 'primary' });
-  // The result is a message of its own; the bubble that was pressed only loses its Confirm button.
-  assert.match(t.lastEdit().text, /Order checked/); assert.equal(t.lastEdit().reply_markup, undefined);
+  // Out of Stock is a message of its own; the bubble that was pressed is not overwritten.
+  assert.match(t.lastEdit().text, /Choose a payment method/); assert.ok(t.lastEdit().reply_markup);
+  assert.equal(t.lastMsg().reply_markup.inline_keyboard.length, 1);   // Contact Admin is the only button
   // With a support username saved, Contact Admin opens that chat.
   await t.pool.query("UPDATE hosted_bots SET settings=settings||'{\"support_username\":\"@raj_help\"}'::jsonb WHERE id=$1", [t.bot.id]);
   await t.press(`payw:${planId}`).expect(200);
@@ -175,10 +176,22 @@ test('an own product shows in the bot\'s shop as soon as it is made, with or wit
   assert.ok(buttons(t).some(b => b.callback_data === 'cat:other'), 'the other category is offered');
   await t.press('cat:other').expect(200);
   assert.ok(buttons(t).some(b => b.callback_data === `prod:${made.id}`), 'listed under the other category');
+  // Hide: the own product leaves the bot and cannot be bought; its price and keys stay, and the same switch shows it again.
+  const own = async () => (await t.as.get(`${t.base}/ctl/own`).expect(200)).body.products[0];
+  assert.equal((await own()).hidden, false);
+  await t.as.post(`${t.base}/ctl/products/${made.id}/flags`, { hidden: true }).expect(200);
+  assert.deepEqual([(await own()).hidden, (await own()).plans[0].price, (await own()).plans[0].stock], [true, 199, 1]);
+  await t.press('cat:other').expect(200);
+  assert.ok(!buttons(t).some(b => b.callback_data === `prod:${made.id}`), 'a hidden own product is not listed');
+  await t.press(`plan:${made.plan_id}`).expect(200);
+  assert.doesNotMatch(t.lastEdit().text, /Choose a payment method/);
+  await t.as.post(`${t.base}/ctl/products/${made.id}/flags`, { hidden: false }).expect(200);
+  await t.press('cat:other').expect(200);
+  assert.ok(buttons(t).some(b => b.callback_data === `prod:${made.id}`), 'shown again');
 });
 
 plain('a UPI payment for a plan that is out of stock: the customer is told Out of Stock with Contact Admin, and the money is in the wallet', () => {
   const done = paidPlanMessage({ amount_paise: 19900 }, { state: 'kept', problem: 'stock', wallet: 19900 }, { support_username: '@raj_help' });
-  assert.match(done.text, /Out of Stock!/); assert.match(done.text, /Your ₹199\.00 has been added to your wallet/); assert.match(done.text, /contact admin/);
+  assert.match(done.text, /Out of Stock!/); assert.match(done.text, /Your ₹199 has been added to your wallet/); assert.match(done.text, /contact admin/);
   assert.equal(done.keyboard[0][0].url, 'https://t.me/raj_help');
 });

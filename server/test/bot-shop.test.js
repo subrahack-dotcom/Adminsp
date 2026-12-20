@@ -2,6 +2,7 @@ import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
 import { costRupees, maskSecret, storedEmoji } from '../src/routes/bot-shop.js';
+import { botCatalog, findPlan } from '../src/bot/catalog.js';
 import { createProduct, createUser, closeAll, harness, REAL, write } from './helper.js';
 
 after(closeAll);
@@ -75,6 +76,30 @@ test('a plan stays hidden until a price above 0 is set, and cost follows the sel
   // The width is no longer a product's own setting.
   await as.post(`${base}/ctl/products/${product.id}/flags`, { full_line: true }).expect(400);
 });
+test('a hidden product keeps its prices but is not live, and Hide can be undone', async () => {
+  const { as, base, product, pool, bot } = await shopWithBot();
+  const planId = product.plans[0].id;
+  const row = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [bot.id])).rows[0];
+  const customer = { tg_user_id: 7000000001, is_reseller: false };
+  await as.post(`${base}/ctl/plans/${planId}`, { price: 79.5, reseller_price: 60 }).expect(200);
+  assert.equal((await botCatalog(pool, row, customer)).length, 1);
+  await as.post(`${base}/ctl/products/${product.id}/flags`, { hidden: true }).expect(200);
+  // The bot's customers neither see it nor can buy it, even under maintenance.
+  await as.post(`${base}/ctl/products/${product.id}/flags`, { maintenance: true }).expect(200);
+  assert.deepEqual(await botCatalog(pool, row, customer), []);
+  assert.equal(await findPlan(pool, row, customer, planId), null);
+  await as.post(`${base}/ctl/products/${product.id}/flags`, { maintenance: false }).expect(200);
+  let p = (await as.get(`${base}/ctl/products`).expect(200)).body.products[0];
+  assert.deepEqual([p.hidden, p.plans[0].visible, p.plans[0].price, p.plans[0].reseller_price], [true, false, 79.5, 60]);
+  assert.equal((await as.get(`${base}/ctl/dashboard`).expect(200)).body.plans_live, 0);
+  // Another switch does not undo Hide.
+  await as.post(`${base}/ctl/products/${product.id}/flags`, { stock_out: true }).expect(200);
+  assert.equal((await as.get(`${base}/ctl/products`).expect(200)).body.products[0].hidden, true);
+  await as.post(`${base}/ctl/products/${product.id}/flags`, { hidden: false }).expect(200);
+  p = (await as.get(`${base}/ctl/products`).expect(200)).body.products[0];
+  assert.deepEqual([p.hidden, p.plans[0].visible, p.plans[0].price], [false, true, 79.5]);
+  assert.equal((await botCatalog(pool, row, customer)).length, 1);
+});
 const bot_id = () => '11111111-1111-4111-8111-111111111111';
 
 test('gateway keys are saved but never sent back, and a masked value does not overwrite them', async () => {
@@ -107,6 +132,37 @@ test('categories hold products, are capped, and a customer wallet never goes bel
 
   await pool.query("INSERT INTO bot_users(bot_id,tg_user_id,name,username,wallet_paise) VALUES ($1,700001,'Ravi','ravi_k',5000)", [bot.id]);
   assert.equal((await as.get(`${base}/ctl/users?q=ravi&filter=all`).expect(200)).body.users[0].wallet_inr, 50);
+  // Filters: by balance, by a rupee range, by phone, by buyers, and in order of balance.
+  await pool.query("INSERT INTO bot_users(bot_id,tg_user_id,name,wallet_paise,phone) VALUES ($1,700003,'Mina',0,'9000000001'),($1,700004,'Zed',20000,'')", [bot.id]);
+  await pool.query("INSERT INTO bot_orders(id,bot_id,tg_user_id,item,price_paise) VALUES (gen_random_uuid(),$1,700004,'Key',100)", [bot.id]);
+  const ids = async query => (await as.get(`${base}/ctl/users?${query}`).expect(200)).body.users.map(u => u.user_id);
+  assert.deepEqual(await ids('filter=balance&sort=high'), ['700004', '700001']);
+  assert.deepEqual(await ids('filter=empty'), ['700003']);
+  assert.deepEqual(await ids('filter=phone'), ['700003']);
+  assert.deepEqual(await ids('filter=buyers'), ['700004']);
+  assert.deepEqual(await ids('min=50&max=100'), ['700001']);
+  assert.deepEqual(await ids('sort=low'), ['700003', '700001', '700004']);
+  const listed = (await as.get(`${base}/ctl/users?min=10`).expect(200)).body;
+  assert.deepEqual([listed.filters, listed.total], [true, 2]);
+  await as.get(`${base}/ctl/users?filter=nope`).expect(400);
+  // View all details: one customer's orders, payments, wallet lines and referral, never another bot's customer and nothing about the supplier.
+  await pool.query("UPDATE bot_users SET referred_by=700001,phone='9000000004' WHERE bot_id=$1 AND tg_user_id=700004", [bot.id]);
+  await pool.query(`INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,status,paid_by,key_text,served_by,old_ref,old_details)
+    VALUES (gen_random_uuid(),$1,700004,gen_random_uuid(),'Key 1 Day',9000,'completed','wallet','KEY-123','secret-supplier','OLD-1','{"gateway_ref":"fg_ABC"}'),
+           (gen_random_uuid(),$1,700004,gen_random_uuid(),'Key 7 Day',5000,'refunded','upi','','','','{}')`, [bot.id]);
+  await pool.query("INSERT INTO bot_deposits(id,bot_id,tg_user_id,amount_paise,gateway_order_id,status,expires_at,paid_at) VALUES (gen_random_uuid(),$1,700004,20000,'pp_1','paid',now(),now())", [bot.id]);
+  await pool.query("INSERT INTO bot_wallet_lines(id,bot_id,tg_user_id,delta_paise,note,created_at) VALUES (gen_random_uuid(),$1,700004,300,'Bonus',now())", [bot.id]);
+  const seen = (await as.get(`${base}/ctl/users/700004/details`).expect(200)).body;
+  assert.deepEqual([seen.user.phone, seen.user.wallet_inr, seen.user.referred_by.name, seen.totals.orders, seen.totals.delivered, seen.totals.refunded, seen.totals.spent_inr, seen.totals.paid_inr],
+    ['9000000004', 200, 'Ravi', 2, 1, 1, 90, 200]);
+  const got = seen.orders.find(o => o.status === 'completed');
+  assert.deepEqual([got.item, got.key, got.ref, got.payment_ref, seen.payments[0].ref, seen.wallet[0].note, seen.wallet[0].amount_inr], ['Key 1 Day', 'KEY-123', 'OLD-1', 'fg_ABC', 'pp_1', 'Bonus', 3]);
+  assert.ok(!JSON.stringify(seen).includes('secret-supplier'));
+  assert.equal((await as.get(`${base}/ctl/users/700001/details`).expect(200)).body.user.referrals, 1);
+  await as.get(`${base}/ctl/users/799999/details`).expect(404);
+  assert.equal(listed.details, true);
+  await pool.query('DELETE FROM bot_purchases WHERE bot_id=$1 AND tg_user_id=700004', [bot.id]);
+  await pool.query('DELETE FROM bot_users WHERE bot_id=$1 AND tg_user_id IN (700003,700004)', [bot.id]);
   assert.equal((await as.post(`${base}/ctl/users/700001/balance`, { amount_inr: 25.5 }).expect(200)).body.wallet_inr, 75.5);
   await as.post(`${base}/ctl/users/700001/balance`, { amount_inr: -100 }).expect(409);
   assert.equal((await as.post(`${base}/ctl/users/700001/balance`, { amount_inr: -75.5 }).expect(200)).body.wallet_inr, 0);
@@ -180,17 +236,18 @@ test('the admin\'s default categories are made in a bot by Load, with only the c
   const second = await createProduct(agent, { price: '4.00', name: 'Second Key' });
   const third = await createProduct(agent, { price: '6.00', name: 'Third Key' });
   const D = '/api/admin/hosted-bots/default-categories';
-  // The admin's list: two categories; a product sits in one of them only.
+  // The admin's list: two categories; a product may sit in both.
   const games = (await write(agent, 'post', D, { name: 'Games', emoji: '🎮' }).expect(201)).body;
   const tools = (await write(agent, 'post', D, { name: 'Tools', emoji: '' }).expect(201)).body;
   await write(agent, 'post', D, { name: 'games', emoji: '' }).expect(409);
   await write(agent, 'post', `${D}/${games.id}/products`, { pid: product.id, on: true }).expect(200);
   await write(agent, 'post', `${D}/${games.id}/products`, { pid: second.id, on: true }).expect(200);
-  await write(agent, 'post', `${D}/${tools.id}/products`, { pid: second.id, on: true }).expect(200);   // moves it out of Games
+  await write(agent, 'post', `${D}/${tools.id}/products`, { pid: second.id, on: true }).expect(200);   // stays in Games too
   await write(agent, 'post', `${D}/${tools.id}/products`, { pid: third.id, on: true }).expect(200);
   const list = (await agent.get(D).expect(200)).body;
-  assert.deepEqual(list.categories.map(c => [c.name, c.emoji, c.pids.length]), [['Games', '🎮', 1], ['Tools', '', 2]]);
+  assert.deepEqual(list.categories.map(c => [c.name, c.emoji, c.pids.length]), [['Games', '🎮', 2], ['Tools', '', 2]]);
   assert.equal(list.products.length, 3);
+  assert.equal(list.multi, true);
   await as.get(D).expect(r => assert.ok(r.status === 401 || r.status === 403));   // a seller cannot read or change the admin's list
 
   // The pop-up list: every product, where it would go, and that nothing is loaded yet. It needs the API key like Load does.
@@ -198,33 +255,43 @@ test('the admin\'s default categories are made in a bot by Load, with only the c
   await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
   await other.post(`${base}/ctl/products/load/preview`).expect(404);
   const preview = (await as.post(`${base}/ctl/products/load/preview`).expect(200)).body.products;
-  assert.deepEqual(preview.map(p => [p.name, p.category, p.loaded]).sort(), [['Second Key', 'Tools', false], ['Test Product', 'Games', false], ['Third Key', 'Tools', false]]);
+  assert.deepEqual(preview.map(p => [p.name, p.category, p.loaded]).sort(), [['Second Key', 'Games, Tools', false], ['Test Product', 'Games', false], ['Third Key', 'Tools', false]]);
 
-  // Loading one chosen product: only its plan goes on sale, only its category is made, and category mode comes on.
+  // Loading one chosen product: only its plan goes on sale, both of its categories are made with it inside, and category mode comes on.
   await as.post(`${base}/ctl/products/load`, { pids: [] }).expect(400);
   const one = (await as.post(`${base}/ctl/products/load`, { pids: [second.id] }).expect(200)).body;
-  assert.deepEqual([one.products, one.added, one.categories_added, one.placed], [1, 1, 1, 1]);
+  assert.deepEqual([one.products, one.added, one.categories_added, one.placed], [1, 1, 2, 2]);
   let products = (await as.get(`${base}/ctl/products`).expect(200)).body.products;
   const price = id => products.find(p => p.pid === id).plans[0].price;
   assert.deepEqual([price(product.id), price(second.id), price(third.id)], [0, 100, 0]);
   let cats = (await as.get(`${base}/ctl/categories`).expect(200)).body;
   assert.equal(cats.mode, true);
-  assert.deepEqual(cats.categories.map(c => [c.name, c.pids]), [['Tools', [second.id]]]);
+  assert.deepEqual(cats.categories.map(c => [c.name, c.pids]), [['Games', [second.id]], ['Tools', [second.id]]]);
   assert.equal((await as.post(`${base}/ctl/products/load/preview`).expect(200)).body.products.find(p => p.pid === second.id).loaded, true);
 
   // The bot owner's own arrangement stays: a product they moved to their own category is not pulled back by the next Load.
   const mine = (await as.post(`${base}/ctl/categories`, { name: 'My picks', emoji_id: '' }).expect(201)).body;
   await as.post(`${base}/ctl/categories/${mine.id}/products`, { pid: third.id, on: true }).expect(200);
   const all = (await as.post(`${base}/ctl/products/load`).expect(200)).body;
-  assert.deepEqual([all.products, all.added, all.categories_added, all.placed], [3, 2, 1, 1]);
+  assert.deepEqual([all.products, all.added, all.categories_added, all.placed], [3, 2, 0, 1]);
   products = (await as.get(`${base}/ctl/products`).expect(200)).body.products;
   assert.deepEqual([price(product.id), price(second.id), price(third.id)], [50, 100, 150]);
   cats = (await as.get(`${base}/ctl/categories`).expect(200)).body;
-  const inside = name => cats.categories.find(c => c.name === name).pids;
-  assert.deepEqual([inside('Games'), inside('Tools'), inside('My picks')], [[product.id], [second.id], [third.id]]);
+  let inside = name => cats.categories.find(c => c.name === name).pids.slice().sort();
+  assert.deepEqual([inside('Games'), inside('Tools'), inside('My picks')], [[product.id, second.id].sort(), [second.id], [third.id]]);
   // Loading again changes nothing.
   const again = (await as.post(`${base}/ctl/products/load`).expect(200)).body;
   assert.deepEqual([again.added, again.categories_added, again.placed], [0, 0, 0]);
+  // A product the admin adds to one more category later is filed there by the next Load, and stays in the first one.
+  await write(agent, 'post', `${D}/${tools.id}/products`, { pid: product.id, on: true }).expect(200);
+  const more = (await as.post(`${base}/ctl/products/load`).expect(200)).body;
+  assert.deepEqual([more.categories_added, more.placed], [0, 1]);
+  cats = (await as.get(`${base}/ctl/categories`).expect(200)).body;
+  inside = name => cats.categories.find(c => c.name === name).pids.slice().sort();
+  assert.deepEqual([inside('Games'), inside('Tools'), inside('My picks')], [[product.id, second.id].sort(), [product.id, second.id].sort(), [third.id]]);
+  // Switching a product off in one default category leaves it in the other.
+  await write(agent, 'post', `${D}/${tools.id}/products`, { pid: second.id, on: false }).expect(200);
+  assert.deepEqual((await agent.get(D).expect(200)).body.categories.map(c => [c.name, c.pids.includes(second.id)]), [['Games', true], ['Tools', false]]);
   // Deleting a default category leaves bots as they are.
   await write(agent, 'delete', `${D}/${games.id}`).expect(204);
   assert.equal((await pool.query('SELECT count(*) AS n FROM bot_categories')).rows[0].n, '3');

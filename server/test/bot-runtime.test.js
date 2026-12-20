@@ -138,6 +138,27 @@ test('buying a bot puts it online under its own name, and only Telegram with tha
   assert.equal(t.fetcher.of('sendMessage').length, before);
 });
 
+test('a product opens in the standard look until its owner designs it; then every plan button carries the owner\'s own name', async () => {
+  const t = await hostedBot();
+  const plan = t.product.plans[0];
+  await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/products/load`).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  const last = () => t.fetcher.of('editMessageText').at(-1).body;
+  const buttons = () => last().reply_markup.inline_keyboard.map(row => row.map(b => [b.text, b.callback_data]));
+  await t.update(t.press(`prod:${t.product.id}`)).expect(200);
+  const label = /✅ <b>(.+)<\/b>/.exec(last().text)[1];
+  assert.equal(last().text, `🔑 <b>WINDOWS KEY</b>\n━━━━━━━━━━━━━━━\n\n📊 <b>PLANS &amp; PRICING:</b>\n━━━━━━━━━━━━━━━\n\n✅ <b>${label}</b>\n— 💰 Price: ₹50.00\n\n🎯 <b>SELECT YOUR PLAN:</b>\n━━━━━━━━━━━━━━━`);
+  assert.deepEqual(buttons(), [[[`${label} — ₹50.00`, `plan:${plan.id}`]], [['Back', 'shop']]]);
+  // The owner's own Product screen: text, plan button and Back.
+  const design = `/api/me/hosting/bots/${t.bot.id}/ctl/design`;
+  await t.as.post(design, { screens: { product: { text: '<b>{product}</b>\n{plans}\nPick one:', rows: [[{ id: 'plan', label: '🔥 Buy {plan} ({price})', color: 'blue' }], [{ id: 'back', label: 'All products', color: 'none' }]] } } }).expect(200);
+  await t.update(t.press(`prod:${t.product.id}`)).expect(200);
+  assert.equal(last().text, `<b>Windows Key</b>\n✅ <b>${label}</b>\n— 💰 Price: ₹50.00\n\nPick one:`);
+  assert.deepEqual(buttons(), [[[`🔥 Buy ${label} (₹50.00)`, `plan:${plan.id}`]], [['All products', 'shop']]]);
+  // A plan button without {plan} is refused, so two plans can never look the same.
+  const refused = await t.as.post(design, { screens: { product: { text: 'x', rows: [[{ id: 'plan', label: 'Buy', color: 'blue' }], [{ id: 'back', label: 'Back', color: 'red' }]] } } }).expect(400);
+  assert.match(JSON.stringify(refused.body), /Keep \{plan\} in the name/);
+});
 test('the shop shows only plans the seller priced, at this customer\'s price; banned customers are blocked', async () => {
   const t = await hostedBot();
   await t.update(t.text('/start')).expect(200);
@@ -181,11 +202,23 @@ test('with the Bot maintenance switch on, customers only get the maintenance mes
   assert.match(toChat(t.from.id).text, /Hello, Asha!/);
 });
 
-test('a product disabled in the main shop shows as a maintenance button even when the seller never priced it', async () => {
+test('a bot that never loaded or priced a product does not list it, even when the main shop has it under maintenance', async () => {
   const t = await hostedBot();
   await t.pool.query('UPDATE products SET disabled=true WHERE id=$1', [t.product.id]);
   await t.pool.query('UPDATE product_plans SET disabled=true WHERE product_id=$1', [t.product.id]);
   await t.pool.query('DELETE FROM bot_plan_prices WHERE bot_id=$1', [t.bot.id]);
+  await t.pool.query('DELETE FROM bot_products WHERE bot_id=$1', [t.bot.id]);
+  await t.update(t.text('/start')).expect(200);
+  await t.update(t.press('shop')).expect(200);
+  const markup = JSON.stringify(t.fetcher.of('editMessageText').at(-1).body.reply_markup);
+  assert.equal(markup.includes(`pm:${t.product.id}`), false);
+});
+
+test('a product this bot sells that is disabled in the main shop shows as a maintenance button', async () => {
+  const t = await hostedBot();
+  await t.pool.query('INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,5000,0)', [t.bot.id, t.product.plans[0].id]);
+  await t.pool.query('UPDATE products SET disabled=true WHERE id=$1', [t.product.id]);
+  await t.pool.query('UPDATE product_plans SET disabled=true WHERE product_id=$1', [t.product.id]);
   await t.update(t.text('/start')).expect(200);
   await t.update(t.press('shop')).expect(200);
   const markup = JSON.stringify(t.fetcher.of('editMessageText').at(-1).body.reply_markup);
@@ -198,6 +231,7 @@ test("the owner's one Design setting puts every product on a half line or every 
   for (const name of ['Second Key', 'Third Key', 'Fourth Key']) {
     const extra = await createProduct(t.agent, { price: '2.00', name });
     await t.pool.query('UPDATE products SET disabled=true WHERE id=$1', [extra.id]);   // shown as maintenance buttons
+    await t.pool.query('INSERT INTO bot_products(bot_id,product_id) VALUES ($1,$2)', [t.bot.id, extra.id]);   // the bot has them
   }
   const widths = async () => {
     await t.update(t.press('shop')).expect(200);
@@ -227,7 +261,7 @@ test('a product switched off in the main shop shows as under maintenance in the 
   await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1', [t.bot.id]);
   const last = () => t.fetcher.of('editMessageText').at(-1).body;
   await t.update(t.press(`prod:${t.product.id}`)).expect(200);
-  assert.match(last().text, /PLANS & PRICING/); assert.doesNotMatch(last().text, /Stock:/); assert.match(last().text, /Price: ₹50\.00/);   // loaded at the seller's shop price: $2.00 x ₹25
+  assert.match(last().text, /PLANS &amp; PRICING/); assert.doesNotMatch(last().text, /Stock:/); assert.match(last().text, /Price: ₹50\.00/);   // loaded at the seller's shop price: $2.00 x ₹25
   await t.pool.query('UPDATE products SET disabled=true WHERE id=$1', [t.product.id]);
   await t.pool.query('UPDATE product_plans SET disabled=true WHERE product_id=$1', [t.product.id]);
   await t.update(t.press('shop')).expect(200);
@@ -440,10 +474,12 @@ test('a picked plan offers Pay with Wallet and Pay with UPI; UPI shows a QR for 
   await t.update(t.press(`plan:${planId}`)).expect(200);
   const screen = last('editMessageText');
   assert.match(screen.text, /WINDOWS KEY/); assert.match(screen.text, /Your total: <b>₹40\.00<\/b>/); assert.match(screen.text, /Choose a payment method:/);
+  const payWallet = screen.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(payWallet, new RegExp(`^buy:${planId}:[0-9a-f]{12}$`));
   assert.deepEqual(screen.reply_markup.inline_keyboard.map(r => r.map(b => [b.text, b.callback_data])),
-    [[['Pay with Wallet (₹40.00) · Balance ₹0.00', `payw:${planId}`]], [['Pay with UPI (INR)', `payu:${planId}`]], [['Back', `prod:${t.product.id}`]]]);
+    [[['Pay with Wallet (₹40.00) · Balance ₹0.00', payWallet]], [['Pay with UPI (INR)', `payu:${planId}`]], [['Back', `prod:${t.product.id}`]]]);
   // Wallet with too little money: refused, nothing is taken.
-  await t.update(t.press(`payw:${planId}`)).expect(200);
+  await t.update(t.press(payWallet)).expect(200);
   assert.match(last('editMessageText').text, /INSUFFICIENT BALANCE/); assert.match(last('editMessageText').text, /Need: ₹40\.00/);
   // UPI: an order for exactly the plan's price on the owner's gateway, shown as a QR picture.
   await t.update(t.press(`payu:${planId}`)).expect(200);
@@ -757,22 +793,23 @@ test('Pay with Wallet takes the price once, delivers a key from own stock throug
   await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/plans/${planId}`, { price: 120, reseller_price: 100 }).expect(200);
   await t.update(t.text('/start')).expect(200);
   await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
-  // Confirm first: nothing is taken yet.
-  await t.update(t.press(`payw:${planId}`)).expect(200);
-  assert.match(lastEdit().text, /CONFIRM PURCHASE/); assert.match(lastEdit().text, /Price: ₹120\.00/);
+  // There is no Confirm step: the plan screen's own Pay with Wallet button buys, and carries a one-time code.
+  await t.update(t.press(`plan:${planId}`)).expect(200);
+  assert.doesNotMatch(lastEdit().text, /CONFIRM/); assert.match(lastEdit().text, /Choose a payment method/); assert.match(lastEdit().text, /Your total: <b>₹120\.00/);
+  assert.match(lastEdit().reply_markup.inline_keyboard[0][0].text, /^Pay with Wallet/);
   const confirm = confirmButton(lastEdit());
   assert.match(confirm, new RegExp(`^buy:${planId}:[0-9a-f]{12}$`));
   assert.equal(await walletOf(t, t.from.id), 50000);
-  // Confirm & Buy: ₹120 leaves the customer's wallet, the owner's wallet ($9 after paying for hosting) pays the owner's price ($2), the key arrives.
+  // One press: ₹120 leaves the customer's wallet, the owner's wallet ($9 after paying for hosting) pays the owner's price ($2), the key arrives.
   await t.update(t.press(confirm)).expect(200);
   // The key comes in the next message, in the owner's own wording, with the key in mono style so a tap copies it.
   assert.match(lastEdit().text, /Paid ₹120\.00 from your wallet/); assert.match(lastEdit().text, /New balance: ₹380\.00/); assert.equal(lastEdit().reply_markup, undefined);
   assert.match(t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id).at(-1).body.text,
     /^✅ Payment Successful!\n\n🎮 Game: [^\n]+\n\n⏳ Duration: [^\n]+\n\n📦Quantity :1\n\n🔑 Key: <code>KEY-1<\/code>\n\n🙏 Thank you for your purchase!$/);
   assert.equal(await walletOf(t, t.from.id), 38000); assert.equal(await sellerCents(t), 700);
-  // Pressing the same Confirm again buys nothing more.
+  // Pressing the same button again buys nothing more: the plan is just shown again.
   await t.update(t.press(confirm)).expect(200);
-  assert.match(lastEdit().text, /ALREADY CONFIRMED/);
+  assert.match(lastEdit().text, /Choose a payment method/);
   await t.update(t.press(`buy:${planId}:`)).expect(200);
   assert.equal(await walletOf(t, t.from.id), 38000); assert.equal(await sellerCents(t), 700);
   // The key is under My Keys and the sale is in the owner's figures.
@@ -784,9 +821,11 @@ test('Pay with Wallet takes the price once, delivers a key from own stock throug
   await t.pool.query("INSERT INTO bot_coupons(bot_id,code,tg_user_id,percent) VALUES ($1,'SPIN-AAAAAA',$2,10)", [t.bot.id, t.from.id]);
   await t.pool.query("UPDATE users SET balance_cents=0 WHERE username='bot_owner'");   // the owner's own wallet is empty
   await t.update(t.press(`payw:${planId}`)).expect(200);
-  assert.match(lastEdit().text, /Price: ₹108\.00/); assert.match(lastEdit().text, /SPIN-AAAAAA/);
+  assert.match(lastEdit().text, /Your total: <b>₹108\.00/); assert.match(lastEdit().text, /SPIN-AAAAAA/);
   await t.update(t.press(confirmButton(lastEdit()))).expect(200);
-  assert.match(said(t).text, /Out of Stock!/); assert.match(said(t).text, /Your ₹108\.00 has been returned to your wallet/);
+  assert.match(said(t).text, /Out of Stock!/); assert.match(said(t).text, /Your ₹108 has been returned to your wallet\.\nPlease check back later or contact admin\./);
+  assert.match(lastEdit().text, /Choose a payment method/);   // Out of Stock is a new message; the pressed bubble is not overwritten
+  assert.deepEqual(said(t).reply_markup.inline_keyboard.map(r => r.map(b => b.text)), [['📞 Contact Admin']]);   // one button only
   assert.equal(await walletOf(t, t.from.id), 38000);
   assert.equal((await t.pool.query("SELECT used_at FROM bot_coupons WHERE code='SPIN-AAAAAA'")).rows[0].used_at, null);
   assert.match((await t.pool.query('SELECT line FROM bot_events WHERE bot_id=$1 ORDER BY id DESC LIMIT 1', [t.bot.id])).rows[0].line, /Your own shop wallet is too low/);
@@ -887,9 +926,9 @@ test('a Glory plan asks for a Guild ID, orders the launch through the owner\'s a
   // A Guild ID the real shop accepts opens the two ways to pay.
   await t.update(t.text('123456')).expect(200);
   assert.match(sent().text, /Guild ID: <code>123456<\/code>/);
-  assert.equal(sent().reply_markup.inline_keyboard[0][0].callback_data, `payw:${planId}`);
+  assert.match(sent().reply_markup.inline_keyboard[0][0].callback_data, new RegExp(`^buy:${planId}:[0-9a-f]{12}$`));
   await t.update(t.press(`payw:${planId}`)).expect(200);
-  assert.match(lastEdit().text, /CONFIRM PURCHASE/); assert.match(lastEdit().text, /Guild ID: <code>123456<\/code>/);
+  assert.match(lastEdit().text, /Choose a payment method/); assert.match(lastEdit().text, /Guild ID: <code>123456<\/code>/);
   await t.update(t.press(confirmButton(lastEdit()))).expect(200);
   // The launch went to the real shop with the Guild ID; customer and owner have both paid once, and the customer waits.
   assert.deepEqual({ ...asked.at(-1).body, idempotency_key: undefined }, { product_id: 62, quantity: 1, guild_id: '123456', idempotency_key: undefined });
@@ -1452,4 +1491,71 @@ test('a button under a broadcast or a purchase message is sent in the colour its
   assert.equal(samples.length, 2);
   assert.equal(samples[1].body.message_thread_id, 77);   // the topic
   for (const s of samples) assert.deepEqual(s.body.reply_markup.inline_keyboard, coloured);
+});
+
+test('an extra owner added on the website gets the Admin Panel, support tickets and maintenance access; a removed one loses them', async () => {
+  const t = await hostedBot();
+  const CO = { id: 6100224455, first_name: 'Partner' };
+  const co = person(CO); const admin = person(ADMIN);
+  const sentTo = id => t.fetcher.of('sendMessage').filter(c => c.body.chat_id === id);
+  const lastRow = id => sentTo(id).at(-1).body.reply_markup.inline_keyboard.at(-1).map(b => b.callback_data);
+  const owners = `/api/me/hosting/bots/${t.bot.id}/ctl/owners`;
+  // Before being added this account is a customer like any other.
+  await t.update(co.text('/start')).expect(200);
+  assert.notDeepEqual(lastRow(CO.id), ['adm']);
+  // The list refuses the bot admin itself, something that is not an ID, and more than the limit.
+  await t.as.post(owners, { ids: ['8200000001'] }).expect(400);
+  await t.as.post(owners, { ids: ['@partner'] }).expect(400);
+  await t.as.post(owners, { ids: ['71000001', '71000002', '71000003', '71000004', '71000005', '71000006'] }).expect(400);
+  const saved = (await t.as.post(owners, { ids: [String(CO.id), String(CO.id)] }).expect(200)).body;
+  assert.deepEqual([saved.admin_tg_id, saved.ids, saved.max], ['8200000001', [String(CO.id)], 5]);
+  assert.deepEqual((await t.as.get(owners).expect(200)).body.ids, [String(CO.id)]);
+  // Now the extra owner has the Admin Panel, and the bot admin still has it.
+  await t.update(co.text('/start')).expect(200);
+  assert.deepEqual(lastRow(CO.id), ['adm']);
+  await t.update(admin.text('/start')).expect(200);
+  assert.deepEqual(lastRow(ADMIN.id), ['adm']);
+  await t.update(co.press('adm')).expect(200);
+  assert.doesNotMatch(t.fetcher.of('editMessageText').at(-1).body.text, /Hello, Partner!/);
+  // A customer's ticket reaches both owners.
+  await t.update(t.text('/start')).expect(200);
+  await t.update(t.press('tkt')).expect(200);
+  await t.update(t.text('Need help')).expect(200);
+  assert.match(sentTo(CO.id).at(-1).body.text, /Need help/); assert.match(sentTo(ADMIN.id).at(-1).body.text, /Need help/);
+  // Maintenance does not lock an owner out.
+  await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/settings`, { values: { bot_maintenance: '1' } }).expect(200);
+  await t.update(co.text('/start')).expect(200);
+  assert.match(sentTo(CO.id).at(-1).body.text, /Hello, Partner!/);
+  // Removed: a customer again, and the shop in maintenance is closed to them.
+  await t.as.post(owners, { ids: [] }).expect(200);
+  await t.update(co.text('/start')).expect(200);
+  assert.match(sentTo(CO.id).at(-1).body.text, /UNDER MAINTENANCE/);
+});
+
+test('details brought from an old bot show up: the admin sees phone, orders and wallet lines; the customer sees admin credits and refunds in History', async () => {
+  const t = await hostedBot();
+  const admin = person(ADMIN);
+  const lastEdit = () => t.fetcher.of('editMessageText').at(-1).body;
+  await t.update(t.text('/start')).expect(200);
+  await t.update(admin.text('/start')).expect(200);
+  const me = [t.bot.id, t.from.id];
+  await t.pool.query("UPDATE bot_users SET phone='9876543210' WHERE bot_id=$1 AND tg_user_id=$2", me);
+  await t.pool.query(`INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,status,key_text,paid_by,old_ref,old_note,created_at) VALUES
+    (gen_random_uuid(),$1,$2,gen_random_uuid(),'Hiji Root - 1 Days',5000,'completed','DTVN-KEY-1','wallet','PA-7DA4','', now() - interval '2 hours'),
+    (gen_random_uuid(),$1,$2,gen_random_uuid(),'Hiji Root - 1 Days',5000,'refunded','','upi','PA-0B31','Refunded by admin 1', now() - interval '1 hour')`, me);
+  await t.pool.query(`INSERT INTO bot_wallet_lines(id,bot_id,tg_user_id,delta_paise,note,ref,in_history,created_at) VALUES
+    (gen_random_uuid(),$1,$2,30000,'Admin credit','',true,now() - interval '3 hours'),
+    (gen_random_uuid(),$1,$2,-5000,'Purchase PA-7DA4','ORDER_DEBIT:PA-7DA4',false,now() - interval '2 hours')`, me);
+  await t.update(admin.press(`adu:${t.from.id}`)).expect(200);
+  assert.match(lastEdit().text, /Phone: <code>9876543210<\/code>/);
+  assert.ok(lastEdit().reply_markup.inline_keyboard.flat().some(b => b.callback_data === `auh:${t.from.id}`));
+  await t.update(admin.press(`auh:${t.from.id}`)).expect(200);
+  const seen = lastEdit().text;
+  for (const part of [/Orders<\/b> \(2/, /PA-7DA4/, /DTVN-KEY-1/, /Refunded · UPI · <code>PA-0B31/, /Refunded by admin 1/, /Wallet lines<\/b> \(2/, /\+₹300\.00 · Admin credit/, /−₹50\.00 · Purchase PA-7DA4/]) assert.match(seen, part);
+  // A customer pressing the admin's button gets nothing of it.
+  await t.update(t.press(`auh:${t.from.id}`)).expect(200);
+  assert.doesNotMatch(lastEdit().text, /ORDERS & WALLET/);
+  // The customer's own History shows the admin credit, not the line that only repeats a purchase.
+  await t.update(t.press('orders')).expect(200);
+  assert.match(lastEdit().text, /Admin credit · \+₹300\.00/); assert.doesNotMatch(lastEdit().text, /Purchase PA-7DA4/);
 });

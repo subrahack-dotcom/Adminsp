@@ -1,5 +1,6 @@
 // Default categories for hosted bots (owner's rule, 2026-12-17): the shop admin keeps one list of categories with products in them.
 // When a bot owner loads products, each category that holds a loaded product is made in their bot by itself and the product is put in it.
+// A product may sit in several default categories (2026-12-19) and is then put in each of them.
 // A product the bot owner already placed in one of their own categories is left where it is; the bot owner can still change everything afterwards.
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -18,26 +19,29 @@ export async function defaultCategories(db) {
   return cats.rows.map(c => ({ ...c, products: links.rows.filter(l => l.category_id === c.id).map(l => ({ id: l.id, name: l.name })) }));
 }
 /**
- * Which default category a product of a bot belongs to, or null. The shop's own products match by ID; a bot on the real admin shop's API
- * has its own copies of the same products, so those match by name.
+ * Every default category a product of a bot belongs to, in the admin's order. The shop's own products match by ID; a bot on the real admin
+ * shop's API has its own copies of the same products, so those match by name.
  */
-export function defaultCategoryOf(defaults, product) {
-  return defaults.find(c => c.products.some(p => p.id === product.id)) ?? defaults.find(c => c.products.some(p => key(p.name) === key(product.name))) ?? null;
+export function defaultCategoriesOf(defaults, product) {
+  const byId = defaults.filter(c => c.products.some(p => p.id === product.id));
+  return byId.length ? byId : defaults.filter(c => c.products.some(p => key(p.name) === key(product.name)));
 }
 
 /** After a Load: makes the missing categories in the bot and files the loaded products. Returns how many categories were made and products filed. */
 export async function applyDefaultCategories(pool, bot, products, maxCategories) {
   const defaults = await defaultCategories(pool);
-  const wanted = products.filter(p => !p.own).map(p => ({ product: p, category: defaultCategoryOf(defaults, p) })).filter(w => w.category);
+  const wanted = products.filter(p => !p.own).map(p => ({ product: p, categories: defaultCategoriesOf(defaults, p) })).filter(w => w.categories.length);
   if (!wanted.length) return { created: 0, placed: 0 };
   return transaction(pool, async client => {
     await client.query('SELECT id FROM hosted_bots WHERE id=$1 FOR UPDATE', [bot.id]);
     const mine = (await client.query('SELECT id,name FROM bot_categories WHERE bot_id=$1', [bot.id])).rows;
-    const filed = new Set((await client.query('SELECT cp.product_id FROM bot_category_products cp JOIN bot_categories c ON c.id=cp.category_id WHERE c.bot_id=$1', [bot.id])).rows.map(r => r.product_id));
+    const links = (await client.query('SELECT cp.product_id,c.name FROM bot_category_products cp JOIN bot_categories c ON c.id=cp.category_id WHERE c.bot_id=$1', [bot.id])).rows;
+    // The bot owner's own arrangement wins: a product they put in a category that is not one of its default ones is left exactly as it is.
+    const moved = new Set(wanted.filter(w => links.some(l => l.product_id === w.product.id && !w.categories.some(c => key(c.name) === key(l.name)))).map(w => w.product.id));
     let created = 0, placed = 0;
     // In the admin's order, so the bot lists the categories the way the admin arranged them.
     for (const category of defaults) {
-      const items = wanted.filter(w => w.category.id === category.id && !filed.has(w.product.id));
+      const items = wanted.filter(w => w.categories.some(c => c.id === category.id) && !moved.has(w.product.id));
       if (!items.length) continue;
       let target = mine.find(c => key(c.name) === key(category.name));
       if (!target) {
@@ -68,7 +72,8 @@ export function defaultCategoryRoutes(router, pool) {
   router.get('/default-categories', async (req, res) => {
     const products = await pool.query("SELECT id,name FROM products WHERE active=true AND source IN ('upstream','stock','bantibhaiya') ORDER BY name,id");
     const cats = await defaultCategories(pool);
-    res.json({ max: MAX_DEFAULT_CATEGORIES, products: products.rows,
+    // multi tells the website that a product may be switched on in several categories.
+    res.json({ max: MAX_DEFAULT_CATEGORIES, multi: true, products: products.rows,
       categories: cats.map(c => ({ id: c.id, name: c.name, emoji: c.emoji_id.replace(/^unicode:/, ''), pids: c.products.map(p => p.id) })) });
   });
   router.post('/default-categories', async (req, res) => {
@@ -97,13 +102,13 @@ export function defaultCategoryRoutes(router, pool) {
     });
     res.status(204).end();
   });
-  // A product sits in one default category: switching it on here takes it out of any other.
+  // A product may sit in several default categories: switching it on here leaves the others as they are.
   router.post('/default-categories/:cid/products', async (req, res) => {
     const cat = await own(req.params.cid);
     const input = z.object({ pid: idSchema, on: z.boolean() }).strict().parse(req.body);
     if (input.on) {
       one(await pool.query('SELECT id FROM products WHERE id=$1 AND active=true', [input.pid]));
-      await pool.query('INSERT INTO bot_default_category_products(category_id,product_id) VALUES ($1,$2) ON CONFLICT(product_id) DO UPDATE SET category_id=EXCLUDED.category_id', [cat.id, input.pid]);
+      await pool.query('INSERT INTO bot_default_category_products(category_id,product_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [cat.id, input.pid]);
     } else await pool.query('DELETE FROM bot_default_category_products WHERE category_id=$1 AND product_id=$2', [cat.id, input.pid]);
     res.json({ ok: true });
   });

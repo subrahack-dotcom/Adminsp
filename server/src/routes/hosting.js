@@ -7,8 +7,10 @@ import { publicSettings } from '../settings.js';
 import { audit, balanceAfter, idSchema, one, paged, pagination } from '../validation.js';
 import { botShopRouter, logEvent } from './bot-shop.js';
 import { defaultCategoryRoutes } from '../bot/default-categories.js';
+import { defaultDesign, defaultDesignRoutes } from '../bot/design.js';
 import { dropHiddenGateway } from '../bot/deposits.js';
 import { redeemCreditCode } from '../bot-credit.js';
+import { importHistory, importUsers, oldDatabaseUrl, readOldBot } from '../bot/import-users.js';
 
 export const botTokenSchema = z.string().trim().regex(/^\d{5,15}:[A-Za-z0-9_-]{30,64}$/, 'Paste the bot token exactly as @BotFather sent it');
 const keySchema = z.string().regex(/^[A-Za-z0-9_-]{8,100}$/);
@@ -102,8 +104,10 @@ export function hostingRouter(pool, { fetcher = fetch } = {}) {
       const live = await client.query('SELECT count(*) AS total FROM hosted_bots WHERE user_id=$1 AND expires_at>now()', [user.id]);
       if (Number(live.rows[0].total) >= settings.hosting_max_bots) throw new ApiError(409, `You can host at most ${settings.hosting_max_bots} bots`);
       if ((await client.query('SELECT 1 FROM hosted_bots WHERE bot_token=$1', [input.token])).rows.length) throw new ApiError(409, 'This bot is already hosted');
-      const bot = one(await client.query(`INSERT INTO hosted_bots(id,user_id,name,bot_token,bot_username,expires_at,admin_telegram_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING ${BOT}`,
-        [randomUUID(), user.id, input.name, input.token, username, extendedExpiry(null, plan.days), input.adminId]));
+      // A new bot starts with the admin's default design (a copy: the owner can change it, and later changes to the default leave this bot alone).
+      const design = await defaultDesign(client);
+      const bot = one(await client.query(`INSERT INTO hosted_bots(id,user_id,name,bot_token,bot_username,expires_at,admin_telegram_id,design) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) RETURNING ${BOT}`,
+        [randomUUID(), user.id, input.name, input.token, username, extendedExpiry(null, plan.days), input.adminId, JSON.stringify(design)]));
       const balance = await charge(client, user, plan, settings, bot, 'new', input.idempotencyKey);
       await logEvent(client, bot.id, `Bot added on the ${plan.label} plan; waiting for the bot to start`);
       await audit(client, req, 'hosted_bot_create', 'hosted_bot', bot.id, { name: bot.name, plan: plan.label });
@@ -150,9 +154,10 @@ export function hostingRouter(pool, { fetcher = fetch } = {}) {
 }
 
 // Admin view of every hosted bot; the token is never listed.
-export function adminHostedBotsRouter(pool) {
+export function adminHostedBotsRouter(pool, { readOld = readOldBot } = {}) {
   const router = Router();
   defaultCategoryRoutes(router, pool);
+  defaultDesignRoutes(router, pool, audit);
   router.get('/', async (req, res) => {
     const p = pagination(req.query);
     const count = await pool.query('SELECT count(*) AS total FROM hosted_bots');
@@ -196,6 +201,23 @@ export function adminHostedBotsRouter(pool) {
       await audit(client, req, on ? 'hosted_bot_alerts_on' : 'hosted_bot_alerts_off', 'hosted_bot', id, {});
     });
     res.json({ ok: true });
+  });
+  // Brings the customers of the owner's older, separately built bot into this hosted bot. The old database is only read and its
+  // address is never saved or logged; a customer this bot already has is left untouched, so a second run adds nothing twice.
+  router.post('/:id/import-users', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const { databaseUrl } = z.object({ databaseUrl: oldDatabaseUrl }).strict().parse(req.body);
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can change this');
+    one(await pool.query('SELECT id FROM hosted_bots WHERE id=$1', [id]));
+    const old = await readOld(databaseUrl);
+    const result = await transaction(pool, async client => {
+      one(await client.query('SELECT id FROM hosted_bots WHERE id=$1 FOR UPDATE', [id]));
+      const done = { ...await importUsers(client, id, old.users), ...await importHistory(client, id, old) };
+      await logEvent(client, id, `The admin brought in ${done.added} users, ${done.orders_added} orders, ${done.payments_added} payments and ${done.wallet_lines_added} wallet lines from your old bot`);
+      await audit(client, req, 'hosted_bot_import_users', 'hosted_bot', id, { found: done.found, added: done.added, already: done.already, skipped: done.skipped, balance_paise: done.balance_paise, orders_added: done.orders_added, refunds_added: done.refunds_added, payments_added: done.payments_added, wallet_lines_added: done.wallet_lines_added });
+      return done;
+    });
+    res.json(result);
   });
   // The admin's own switch for the payment gateway of one bot: on = famgateway.in (PanelPay hidden), off = PanelPay.
   // The gateway that becomes hidden stops working at once: its saved details are erased and its unpaid payments closed.

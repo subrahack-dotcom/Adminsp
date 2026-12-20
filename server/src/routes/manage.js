@@ -1,4 +1,4 @@
-import { catalogPreview, saveUpstream, syncCatalog, upstreamCall, upstreamConfig } from '../upstream.js';
+import { catalogPreview, saveUpstream, syncCatalog, UPSTREAM_PRICES, upstreamCall, upstreamConfig } from '../upstream.js';
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -11,7 +11,16 @@ import { audit, idSchema, money, one, passwordSchema, toCents, usernameSchema } 
 import { durationMarginsSchema, groupDurations, marginFor, marginSchema, tiersSchema } from '../source-margins.js';
 import { readSettings } from '../settings.js';
 import { repricePlan } from '../upstream.js';
-import { BANTI, bantiCall, bantiConfig, bantiConnected, bantiPreview, bantiSync, saveBanti } from '../banti.js';
+import { pickSchema } from '../source-prices.js';
+
+// A Load may carry the admin's choice of which supplier price goes to which role. It is saved first, the Load uses it, and
+// every other plan of that supplier is priced again with it, so the whole supplier follows one choice.
+const savePick = (client, name, pick) => (pick ? writeSetting(client, `${name}_price_pick`, pick) : null);
+async function repriceAll(client, source, cfg) {
+  const plans = await client.query('SELECT pl.id,pl.label,pl.cost_cents,pl.source_prices FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.cost_cents IS NOT NULL FOR UPDATE OF pl', [source]);
+  for (const plan of plans.rows) await repricePlan(client, plan, marginFor(cfg, plan.label, plan.id), cfg.pick);
+}
+import { BANTI, BANTI_PRICES, bantiCall, bantiConfig, bantiConnected, bantiPreview, bantiSync, saveBanti } from '../banti.js';
 import { paged, pagination } from '../validation.js';
 
 export function settingsRouter(pool) {
@@ -129,7 +138,7 @@ const PROVIDERS = [
 function marginRoutes(router, pool, { name, source, config }) {
   const lock = client => client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${name}-settings`]);
   const marginsKey = `${name}_plan_margins`;
-  const PLANS = 'SELECT pl.id,pl.label,pl.cost_cents FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.cost_cents IS NOT NULL';
+  const PLANS = 'SELECT pl.id,pl.label,pl.cost_cents,pl.source_prices FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.cost_cents IS NOT NULL';
   router.get(`/${name}/plans`, async (req, res) => {
     const p = pagination(req.query), cfg = await config(pool);
     const filter = 'FROM product_plans pl JOIN products pr ON pr.id=pl.product_id WHERE pr.source=$4 AND (strpos(lower(pr.name),$1)>0 OR strpos(lower(pl.label),$1)>0)';
@@ -158,7 +167,7 @@ function marginRoutes(router, pool, { name, source, config }) {
       await lock(client);
       const cfg = await config(client);
       const plans = await client.query(`${PLANS} FOR UPDATE OF pl`, [source]);
-      for (const plan of plans.rows) await repricePlan(client, plan, marginFor(cfg, plan.label, plan.id));
+      for (const plan of plans.rows) await repricePlan(client, plan, marginFor(cfg, plan.label, plan.id), cfg.pick);
       await audit(client, req, `${name}_apply_margins`, 'setting', name, { updated: plans.rows.length });
       return plans.rows.length;
     });
@@ -176,7 +185,7 @@ function marginRoutes(router, pool, { name, source, config }) {
       cfg.planMargins = Object.fromEntries(Object.entries(cfg.planMargins).filter(([id]) => !drop.includes(id)));
       await writeSetting(client, marginsKey, cfg.planMargins);
       const plans = await client.query(`${PLANS} AND pl.id = ANY($2::uuid[]) FOR UPDATE OF pl`, [source, drop.filter(id => idSchema.safeParse(id).success)]);
-      for (const plan of plans.rows) await repricePlan(client, plan, marginFor(cfg, plan.label, plan.id));
+      for (const plan of plans.rows) await repricePlan(client, plan, marginFor(cfg, plan.label, plan.id), cfg.pick);
       await audit(client, req, `${name}_plan_margins_clear`, 'setting', name, { cleared: drop.length, all: !input.ids });
       return drop.length;
     });
@@ -202,16 +211,18 @@ export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
   router.get('/upstream/balance', async (req, res) => res.json(await upstreamCall(await upstreamConfig(pool), 'GET', '/balance', null, fetcher)));
   marginRoutes(router, pool, { name: 'upstream', source: 'upstream', config: upstreamConfig });
   // The parent shop's products for the Load pop-up: nothing is saved here.
-  router.get('/upstream/catalog', async (req, res) => res.json({ products: await catalogPreview(pool, await upstreamConfig(pool), fetcher) }));
+  router.get('/upstream/catalog', async (req, res) => { const cfg = await upstreamConfig(pool), prices = {}; res.json({ products: await catalogPreview(pool, cfg, fetcher, prices), fields: UPSTREAM_PRICES, pick: cfg.pick, prices }); });
   // Loads the chosen products (names) and leaves every other product as it is; with no names it loads everything.
   router.post('/upstream/sync', async (req, res) => {
-    const input = z.object({ names: z.array(z.string().trim().min(1).max(200)).min(1, 'Choose at least one product').max(5000).optional() }).strict().parse(req.body ?? {});
+    const input = z.object({ names: z.array(z.string().trim().min(1).max(200)).min(1, 'Choose at least one product').max(5000).optional(), pick: pickSchema(UPSTREAM_PRICES).optional() }).strict().parse(req.body ?? {});
     const out = await transaction(pool, async client => {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))");
+      await savePick(client, 'upstream', input.pick);
       const cfg = await upstreamConfig(client);
       const r = await syncCatalog(client, cfg, fetcher, { only: input.names ?? null });
       if (input.names && !r.total) throw new ApiError(404, 'The chosen products are no longer in the parent shop. Open Load again.');
-      await audit(client, req, 'upstream_sync', 'setting', 'upstream', { ...r, chosen: input.names ? input.names.length : 'all' });
+      if (input.pick) await repriceAll(client, 'upstream', cfg);
+      await audit(client, req, 'upstream_sync', 'setting', 'upstream', { ...r, chosen: input.names ? input.names.length : 'all', ...(input.pick ? { pick: input.pick } : {}) });
       return r;
     });
     res.json(out);
@@ -242,15 +253,18 @@ export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
     const data = await bantiCall(await bantiConfig(pool), { action: 'price_list' }, fetcher);
     res.json({ ok: true, products: Array.isArray(data?.products) ? data.products.length : 0 });
   });
-  router.get('/banti/catalog', async (req, res) => res.json({ products: await bantiPreview(pool, await bantiConfig(pool), fetcher) }));
+  router.get('/banti/catalog', async (req, res) => { const cfg = await bantiConfig(pool), prices = {}; res.json({ products: await bantiPreview(pool, cfg, fetcher, prices), fields: BANTI_PRICES, pick: cfg.pick, prices }); });
   // Loads the chosen products (names) and leaves every other product as it is; with no names it loads everything.
   router.post('/banti/sync', async (req, res) => {
-    const input = z.object({ names: z.array(z.string().trim().min(1).max(200)).min(1, 'Choose at least one product').max(5000).optional() }).strict().parse(req.body ?? {});
+    const input = z.object({ names: z.array(z.string().trim().min(1).max(200)).min(1, 'Choose at least one product').max(5000).optional(), pick: pickSchema(BANTI_PRICES).optional() }).strict().parse(req.body ?? {});
     const out = await transaction(pool, async client => {
       await bantiLock(client);
-      const r = await bantiSync(client, await bantiConfig(client), fetcher, { only: input.names ?? null });
+      await savePick(client, 'banti', input.pick);
+      const cfg = await bantiConfig(client);
+      const r = await bantiSync(client, cfg, fetcher, { only: input.names ?? null });
       if (input.names && !r.total) throw new ApiError(404, 'The chosen products are no longer in Bantibhaiya Shop. Open Load again.');
-      await audit(client, req, 'banti_sync', 'setting', 'banti', { ...r, chosen: input.names ? input.names.length : 'all' });
+      if (input.pick) await repriceAll(client, BANTI, cfg);
+      await audit(client, req, 'banti_sync', 'setting', 'banti', { ...r, chosen: input.names ? input.names.length : 'all', ...(input.pick ? { pick: input.pick } : {}) });
       return r;
     });
     res.json(out);

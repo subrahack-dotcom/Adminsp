@@ -71,7 +71,7 @@ test('Load brings only the chosen products at credits x rate with the three marg
   assert.match((await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Alpha'] }).expect(409)).body.error, /₹ for \$1/);
   await write(agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
   const before = (await agent.get('/api/admin/sources/banti/catalog').expect(200)).body.products;
-  assert.deepEqual(before, [{ name: 'Alpha', plans: 2, loaded: false, off: false }, { name: 'Beta', plans: 1, loaded: false, off: false }]);
+  assert.deepEqual(before, [{ name: 'Alpha', plans: 2, loaded: false, off: false, up: 0, down: 0, changes: [] }, { name: 'Beta', plans: 1, loaded: false, off: false, up: 0, down: 0, changes: [] }]);
   assert.deepEqual((await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Alpha'] }).expect(200)).body, { created: 2, updated: 0, skipped: 0, total: 1 });
   await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Gone'] }).expect(404);
   const products = (await pool.query('SELECT name,source,source_ref FROM products WHERE source=$1', [BANTI])).rows;
@@ -95,11 +95,36 @@ test('Load brings only the chosen products at credits x rate with the three marg
   assert.equal((await agent.get('/api/admin/sources/upstream/plans').expect(200)).body.total, 0);
   // A new rupee rate reaches the cost with the next Load; the individual margin stays.
   await write(agent, 'put', '/api/admin/sources/banti', { creditInr: 30 }).expect(200);
+  // Before that Load, the pop-up names the plans whose price a Load would raise (shop price now → price after Load); a product not loaded has nothing to compare.
+  const risen = (await agent.get('/api/admin/sources/banti/catalog').expect(200)).body.products;
+  assert.deepEqual(risen[0], { name: 'Alpha', plans: 2, loaded: true, off: false, up: 2, down: 0, changes: [{ label: '1 Day', from: 170, to: 290, what: 'price' }, { label: '7 Days', from: 660, to: 1320, what: 'price' }] });
+  assert.equal(risen[1].up, 0);
   assert.deepEqual((await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Alpha'] }).expect(200)).body, { created: 0, updated: 2, skipped: 0, total: 1 });
   assert.deepEqual(await cents(pool, day.id), [240, 290, 265, 240]);
   assert.deepEqual(await cents(pool, week.id), [1200, 1320, 1260, 1210]);
   assert.deepEqual((await write(agent, 'post', '/api/admin/sources/banti/plan-margins/clear', {}).expect(200)).body, { cleared: 1 });
   assert.deepEqual(await cents(pool, day.id), [240, 264, 252, 250]);
+});
+
+test('a duration in odd capitals is shown tidy, while a purchase still sends the supplier its own text', { skip: !REAL }, async () => {
+  const odd = [{ product_id: 'P9', name: 'Odd', status: 'active', durations: [{ duration: '1 DaYs', price_pro_credit: 2 }, { duration: '30 DaYs', price_pro_credit: 9 }, { duration: 'LiFeTime', price_pro_credit: 20 }] }];
+  const { fetcher, calls } = supplier({ products: odd });
+  const { agent, pool } = await harness({ fetcher });
+  await connect(agent, { markupPct: 0, markupFixed: 0 });
+  await write(agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
+  await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Odd'] }).expect(200);
+  const rows = async () => (await pool.query("SELECT pl.id,pl.label,pl.source_plan_id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 ORDER BY pl.cost_cents", [BANTI])).rows;
+  assert.deepEqual((await rows()).map(r => [r.label, r.source_plan_id]), [['1 Day', '1 DaYs'], ['30 Days', '30 DaYs'], ['Lifetime', 'LiFeTime']]);
+  // A plan loaded before this rule still shows the raw text: the next Load tidies it. A name the admin typed stays.
+  const [day, month] = await rows();
+  await pool.query('UPDATE product_plans SET label=source_plan_id WHERE id=$1', [day.id]);
+  await pool.query("UPDATE product_plans SET label='One month' WHERE id=$1", [month.id]);
+  assert.deepEqual((await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Odd'] }).expect(200)).body, { created: 0, updated: 3, skipped: 0, total: 1 });
+  assert.deepEqual((await rows()).map(r => r.label), ['1 Day', 'One month', 'Lifetime']);
+  const user = await createUser(agent, 'odd_buyer', { startingBalance: '10' });
+  const result = await placeOrder(pool, { user: { id: user.id }, portal: true }, { planId: day.id, idempotency_key: 'odd-order-1' }, fetcher);
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(calls.at(-1).body, { api_key: 'api-key-1234567890', action: 'buy', product_id: 'P9', duration: '1 DaYs', quantity: '1' });
 });
 
 test('buying a loaded product debits the wallet once and delivers the supplier key', { skip: !REAL }, async () => {

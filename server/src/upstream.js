@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { ApiError } from './errors.js';
 import { readSettings, writeSetting } from './settings.js';
 import { marginFor } from './source-margins.js';
+import { pickedPrices, rawPrices, sourcePrices } from './source-prices.js';
 
 // Parent Admin Shop connection. The token is stored server-side only and never returned to any client.
 export const UPSTREAM_KEYS = ['upstream_url', 'upstream_token', 'upstream_markup_pct', 'upstream_markup_fixed', 'upstream_markup_tiers', 'upstream_duration_margins', 'upstream_plan_margins'];
 export async function upstreamConfig(db) {
-  const s = await readSettings(db, UPSTREAM_KEYS);
-  return { url: s.upstream_url || '', token: s.upstream_token || '', pct: Number(s.upstream_markup_pct ?? 0), fixed: Number(s.upstream_markup_fixed ?? 0), tiers: s.upstream_markup_tiers ?? {}, durationMargins: s.upstream_duration_margins ?? {}, planMargins: s.upstream_plan_margins ?? {} };
+  const s = await readSettings(db, [...UPSTREAM_KEYS, 'upstream_price_pick', 'inr_per_usd']);
+  return { pick: s.upstream_price_pick ?? {}, inrPerUsd: Number(s.inr_per_usd ?? 0), url: s.upstream_url || '', token: s.upstream_token || '', pct: Number(s.upstream_markup_pct ?? 0), fixed: Number(s.upstream_markup_fixed ?? 0), tiers: s.upstream_markup_tiers ?? {}, durationMargins: s.upstream_duration_margins ?? {}, planMargins: s.upstream_plan_margins ?? {} };
 }
 export async function saveUpstream(db, input) {
   if (input.url !== undefined) await writeSetting(db, 'upstream_url', input.url.replace(/\/+$/, ''));
@@ -20,16 +21,20 @@ export async function saveUpstream(db, input) {
 // Selling price from parent cost: cost + pct% + fixed amount, in whole cents.
 export const retailCents = (costCents, pct, fixed) => Math.max(0, Math.round(costCents * (1 + pct / 100) + fixed * 100));
 // The three selling prices of a plan from one margin: user, reseller, pro reseller. null = that tier has no margin saved, keep its price.
-export const tierPrices = (costCents, margin) => {
+// picked: a supplier price the admin chose for a role (source-prices.js) replaces that role's margin price.
+export const tierPrices = (costCents, margin, picked = {}) => {
   const tier = m => (m ? retailCents(costCents, Number(m.pct), Number(m.fixed)) : null);
-  return { price: retailCents(costCents, margin.pct, margin.fixed), reseller: tier(margin.reseller), pro: tier(margin.pro) };
+  return { price: picked.price ?? retailCents(costCents, margin.pct, margin.fixed), reseller: picked.reseller ?? tier(margin.reseller), pro: picked.pro ?? tier(margin.pro) };
 };
-const PRICE_SET = 'price_cents=$2,reseller_price_cents=COALESCE($3::bigint,reseller_price_cents),pro_price_cents=COALESCE($4::bigint,pro_price_cents)';
-// Puts a margin's three prices on a plan from its last synced cost.
-export async function repricePlan(db, plan, margin) {
-  const p = tierPrices(Number(plan.cost_cents), margin);
-  await db.query(`UPDATE product_plans SET ${PRICE_SET} WHERE id=$1`, [plan.id, p.price, p.reseller, p.pro]);
+const PRICE_SET = 'price_cents=$2,reseller_price_cents=COALESCE($3::bigint,reseller_price_cents),pro_price_cents=COALESCE($4::bigint,pro_price_cents),bot_price_paise=$5,bot_reseller_price_paise=$6';
+// Puts a plan's prices on it again from its last synced cost: the supplier price picked for a role, else the margin.
+export async function repricePlan(db, plan, margin, pick = {}) {
+  const picked = pickedPrices(pick, plan.source_prices, plan.cost_cents);
+  const p = tierPrices(Number(plan.cost_cents), margin, picked);
+  await db.query(`UPDATE product_plans SET ${PRICE_SET} WHERE id=$1`, [plan.id, p.price, p.reseller, p.pro, picked.bot, picked.botReseller]);
 }
+// Every price the Parent Admin Shop sends for a plan, with its unit.
+export const UPSTREAM_PRICES = [{ id: 'price_usd', unit: 'usd' }, { id: 'price', unit: 'inr' }, { id: 'default_user_price', unit: 'inr' }, { id: 'default_reseller_price', unit: 'inr' }];
 
 // Sellers, API users and bot customers must never learn where products come from: they get UNAVAILABLE, the main admin gets the real reason.
 export const UNAVAILABLE = 'This service is temporarily unavailable. Please try again later.';
@@ -53,15 +58,36 @@ const catalogItems = async (cfg, fetcher) => { const data = await upstreamCall(c
 const itemName = item => String(item?.product_name ?? '').trim().slice(0, 200);
 const itemValid = item => { const cost = usdCents(item); return Boolean(String(item?.product_id ?? '') && itemName(item) && Number.isFinite(cost) && cost >= 0); };
 
+// One line of the Load pop-up. up/down count the plans a Load would change; changes lists them (admin only).
+export const previewRow = (name, loaded) => ({ name, plans: 0, loaded, off: true, up: 0, down: 0, changes: [] });
+// Owner's rule: a plan is compared with the price it has in this shop right now, even one the admin typed by hand.
+// saved: the plan's row in this shop (none = not loaded, nothing to compare). price: the user price a Load would set.
+// When that price is the same, a changed supplier cost is still shown, as what: 'cost'.
+export function noteChange(row, label, saved, cost, price) {
+  if (!saved) return;
+  const [what, from, to] = Number.isFinite(price) && Number(saved.price_cents) !== price ? ['price', Number(saved.price_cents), price] : ['cost', saved.cost_cents === null ? NaN : Number(saved.cost_cents), cost];
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from === to) return;
+  if (to > from) row.up++; else row.down++;
+  if (row.changes.length < 20) row.changes.push({ label, from, to, what });
+}
+
 // What the parent shop offers, one line per product, for the admin to choose what to load. `loaded` marks a product already in this shop.
-export async function catalogPreview(db, cfg, fetcher) {
+// detail (optional) is filled with every price the supplier sends: product name -> [{ label, values }].
+export async function catalogPreview(db, cfg, fetcher, detail = {}) {
   const items = await catalogItems(cfg, fetcher);
   const have = new Set((await db.query("SELECT source_ref FROM products WHERE source='upstream'")).rows.map(r => r.source_ref));
+  const saved = new Map((await db.query("SELECT pl.id,pl.source_plan_id,pl.cost_cents,pl.price_cents FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source='upstream'")).rows.map(r => [r.source_plan_id, r]));
   const byName = new Map();
   for (const item of items) {
     if (!itemValid(item)) continue;
-    const name = itemName(item), row = byName.get(name) ?? { name, plans: 0, loaded: have.has(name.slice(0, 100)), off: true };
-    row.plans++; row.off = row.off && isDisabled(item); byName.set(name, row);
+    const name = itemName(item), row = byName.get(name) ?? previewRow(name, have.has(name.slice(0, 100)));
+    const ref = String(item.product_id).slice(0, 100);
+    const label = String(item.duration ?? ref).trim().slice(0, 60) || ref;
+    const cost = usdCents(item), plan = saved.get(ref);
+    // The same sums a Load does, so the pop-up shows exactly the price a Load would put on the plan.
+    const price = plan ? tierPrices(cost, marginFor(cfg, label, plan.id), pickedPrices(cfg.pick, sourcePrices(UPSTREAM_PRICES, item, cfg), cost)).price : NaN;
+    row.plans++; row.off = row.off && isDisabled(item); noteChange(row, label, plan, cost, price); byName.set(name, row);
+    (detail[name] ??= []).push({ label, values: rawPrices(UPSTREAM_PRICES, item) });
   }
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -93,9 +119,11 @@ export async function syncCatalog(client, cfg, fetcher, { only = null, knownOnly
       const plan = (await client.query('SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.source_plan_id=$2', ['upstream', ref])).rows[0];
       const margin = marginFor(cfg, label, plan?.id);
       // The margin is only read here, never written: a sync brings the parent's newest cost and keeps every saved margin.
-      const { price, reseller, pro } = tierPrices(cost, margin);
-      if (plan) { await client.query('UPDATE product_plans SET label=$2,cost_cents=$3,price_cents=$4,disabled=$5,needs_guild_id=$6,reseller_price_cents=COALESCE($7::bigint,reseller_price_cents),pro_price_cents=COALESCE($8::bigint,pro_price_cents) WHERE id=$1', [plan.id, label, cost, price, off, item.needs_guild_id === true, reseller, pro]); updated++; }
-      else { await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,disabled,needs_guild_id,reseller_price_cents,pro_price_cents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [randomUUID(), product.id, label, price, cost, ref, off, item.needs_guild_id === true, reseller, pro]); created++; }
+      const sent = sourcePrices(UPSTREAM_PRICES, item, cfg), picked = pickedPrices(cfg.pick, sent, cost);
+      const { price, reseller, pro } = tierPrices(cost, margin, picked);
+      const extra = [JSON.stringify(sent), picked.bot, picked.botReseller];
+      if (plan) { await client.query('UPDATE product_plans SET label=$2,cost_cents=$3,price_cents=$4,disabled=$5,needs_guild_id=$6,reseller_price_cents=COALESCE($7::bigint,reseller_price_cents),pro_price_cents=COALESCE($8::bigint,pro_price_cents),source_prices=$9::jsonb,bot_price_paise=$10,bot_reseller_price_paise=$11 WHERE id=$1', [plan.id, label, cost, price, off, item.needs_guild_id === true, reseller, pro, ...extra]); updated++; }
+      else { await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,disabled,needs_guild_id,reseller_price_cents,pro_price_cents,source_prices,bot_price_paise,bot_reseller_price_paise) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13)', [randomUUID(), product.id, label, price, cost, ref, off, item.needs_guild_id === true, reseller, pro, ...extra]); created++; }
     }
     for (const [id, off] of productState) await client.query('UPDATE products SET disabled=$2 WHERE id=$1', [id, off]);
   } catch (error) {

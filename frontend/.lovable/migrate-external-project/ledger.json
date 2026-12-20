@@ -1,0 +1,104 @@
+{
+  "source": "code archive project-revival-main_1.zip: TanStack Start website at the root, Express + PostgreSQL API server in server/ (48 SQL migrations)",
+  "decision_note": "User chose 'Keep my Railway server' on 2026-12-19 22:50 UTC: database, records, logins, payments and bots stay on the existing server; Lovable Cloud is not used.",
+  "capabilities": [
+    {
+      "capability": "website code (routes /, /dashboard, /maintenance; admin, seller, bot-hosting, complaints screens)",
+      "source": "src/, public/, .site-import/",
+      "outcome": "copied to project root",
+      "status": "verified",
+      "next_action": "none (173 website tests pass, build OK, sign-in page renders at phone size, signed-out /dashboard returns to sign-in, /maintenance returns to sign-in while maintenance is off)"
+    },
+    {
+      "capability": "API server code (Express, Telegram bot runtime, payments, orders)",
+      "source": "server/",
+      "outcome": "kept as files in server/; runs outside Lovable",
+      "status": "preserved",
+      "next_action": "none"
+    },
+    {
+      "capability": "database schema (48 SQL migrations)",
+      "source": "server/src/db/migrations",
+      "outcome": "stays on the existing PostgreSQL",
+      "status": "preserved",
+      "next_action": "none (user chose to keep the existing server)"
+    },
+    {
+      "capability": "records",
+      "source": "existing PostgreSQL (no export in archive)",
+      "outcome": "stay on the existing server",
+      "status": "preserved",
+      "next_action": "none (user chose to keep the existing server)"
+    },
+    {
+      "capability": "auth identities (admin, sellers, sub-sellers, managers, 2FA)",
+      "source": "server/src/auth.js",
+      "outcome": "stay on the existing server; website keeps its encrypted cookie session",
+      "status": "pending",
+      "next_action": "verify with a real admin and seller login (needs the owner); a wrong login is refused correctly"
+    },
+    {
+      "capability": "authorization (admin vs seller, manager permissions)",
+      "source": "server/src/auth.js, src/lib/admin-auth.functions.ts",
+      "outcome": "preserved",
+      "status": "pending",
+      "next_action": "verify with a real admin and seller login (needs the owner); a wrong login is refused correctly"
+    },
+    {
+      "capability": "uploaded file bytes",
+      "source": "none detected",
+      "outcome": "n/a",
+      "status": "verified",
+      "next_action": "none"
+    },
+    {
+      "capability": "static media (fonts, welcome sound)",
+      "source": "public/media",
+      "outcome": "copied as plain files",
+      "status": "verified",
+      "next_action": "none (font shows on the sign-in page; welcome sound plays only after sign-in, not heard)"
+    },
+    {
+      "capability": "external providers: FamGateway, PanelPay, Telegram Bot API, parent shop API, Bantibhaiya shop API",
+      "source": "server/src/payments.js, panelpay.js, famgateway.js, bot/, upstream.js, banti.js",
+      "outcome": "preserved on the existing server",
+      "status": "preserved",
+      "next_action": "none"
+    },
+    {
+      "capability": "public endpoints and webhooks (/api/webhooks/famgateway, /api/telegram/:botId, /api/v1 reseller API, /api/public/complaints, /health)",
+      "source": "server/src/app.js",
+      "outcome": "preserved on the existing server address",
+      "status": "preserved",
+      "next_action": "none; external callers keep that address"
+    },
+    {
+      "capability": "schedules (bot sweep loop inside the server process)",
+      "source": "server/src/bot/runtime.js, index.js",
+      "outcome": "preserved on the existing server",
+      "status": "preserved",
+      "next_action": "none"
+    },
+    {
+      "capability": "secrets: BACKEND_URL, SESSION_SECRET (website)",
+      "source": "src/lib/admin-backend.server.ts, admin-auth.functions.ts",
+      "outcome": "set in Lovable",
+      "status": "verified",
+      "next_action": "none (SESSION_SECRET generated; BACKEND_URL = https://adminshops.up.railway.app from the archive notes; /health 200, version 2026-12-18.price-changes-1 on 2026-12-19 22:48 UTC; a wrong login was answered by the server with \"Incorrect username or password.\")"
+    },
+    {
+      "capability": "cutover (Vercel deploy files)",
+      "source": "vercel.json, docs/DEPLOY-VERCEL.md",
+      "outcome": "kept",
+      "status": "pending",
+      "next_action": "user decides where the live website is served"
+    },
+    {
+      "capability": "verification",
+      "source": "vitest (website), node --test (server, needs Postgres)",
+      "outcome": "run",
+      "status": "pending",
+      "next_action": "done: 173 website tests, build check, sign-in page at 390px, wrong login refused by the live server, signed-out /dashboard, /maintenance. Not done: server tests (need Postgres), a real login, dashboards behind sign-in (need the owner's login)"
+    }
+  ]
+}

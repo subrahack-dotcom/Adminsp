@@ -61,9 +61,12 @@ function OwnProductCard({ base, product, limits }: { base: string; product: OwnP
   }
   return <details className="card pcard" style={{ padding: 0 }}>
     <summary style={{ listStyle: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "14px 16px" }}>
-      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15, overflowWrap: "anywhere" }}>{p.name}</b><span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {stock} key{stock === 1 ? "" : "s"} in stock</span></span>
+      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15, overflowWrap: "anywhere" }}>{p.name}</b><span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {stock} key{stock === 1 ? "" : "s"} in stock{p.hidden ? em(" · 🙈 hidden from bot") : ""}</span></span>
       <span className="note">▾</span></summary>
     <div style={{ padding: "0 16px 14px" }}>
+      {typeof p.hidden === "boolean" ? <button className={p.hidden ? "ib r" : "ib"} style={{ height: 34, marginBottom: 8 }} aria-label={`${p.hidden ? "Show" : "Hide"} ${p.name}`} disabled={busy !== null}
+        onClick={() => void act("hidden", () => call("POST", `${base}/ctl/products/${p.id}/flags`, { body: { hidden: !p.hidden } }), "Saved")}>{em(p.hidden ? "🙈 Hidden" : "👁 Hide")}</button> : null}
+      {p.hidden ? <div className="note" style={{ marginBottom: 8 }}>🙈 This product is hidden: customers do not see it in your bot. Its prices and keys are kept. Tap Hidden to show it again.</div> : null}
       {p.plans.length ? p.plans.map((pl) => <div key={pl.id} style={{ borderTop: "1px solid rgba(255,255,255,.08)", padding: "10px 0" }}>
         <div style={{ minWidth: 0 }}><b style={{ fontSize: 13, overflowWrap: "anywhere" }}>{pl.label}</b> <span className={`tag ${pl.stock ? "g" : "r"}`}>{pl.stock ? `${pl.stock} IN STOCK` : "OUT OF STOCK"}</span>
           <div className="note">{pl.price ? rupee(pl.price) : "no price - hidden"} · sold {pl.sold}</div></div>

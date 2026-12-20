@@ -3,6 +3,8 @@ import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, useA
 import { Confirm } from "./users";
 import { DefaultCategories } from "./bot-defaults";
 import { BotCreditCodes } from "./bot-credit-codes";
+import { DefaultBotDesign } from "./bot-default-design";
+import { ImportUsersModal } from "./bot-import-users";
 import { AuthenticatorSetup } from "../authenticator-setup";
 import { OrderHistory } from "../order-history";
 
@@ -228,6 +230,7 @@ export function HostingPage() {
       ))}
       <BotCreditCodes />
       <DefaultCategories />
+      <DefaultBotDesign />
       <div className="sec">HOSTED BOTS</div>
       {bots.data?.data.length ? bots.data.data.map((b) => (
         <div className="card" key={b.id} style={{ margin: "0 0 8px" }}>
@@ -241,6 +244,7 @@ export function HostingPage() {
             <Toggle label={`Admin alerts for ${b.name}`} on={Boolean(b.alerts_allowed)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/alerts`, { body: { on } }), on ? "Admin alerts opened for this bot" : "Admin alerts closed for this bot")} /></div>
           <div className="sw"><span>FamGateway payments <small>({b.famgateway ? "FamGateway only" : "PanelPay only"}; switching erases the other gateway's saved details)</small></span>
             <Toggle label={`FamGateway payments for ${b.name}`} on={Boolean(b.famgateway)} disabled={busy} onChange={(on) => void run(() => call("POST", `/hosted-bots/${b.id}/famgateway`, { body: { on } }), on ? "This bot now uses FamGateway" : "This bot now uses PanelPay")} /></div>
+          <button className="ib" style={{ marginTop: 8 }} onClick={() => openModal(<ImportUsersModal bot={b} />)}>Bring users from old bot</button>
         </div>
       )) : <div className="note">No seller has a bot yet.</div>}
     </>

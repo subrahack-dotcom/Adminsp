@@ -251,6 +251,12 @@ body.user-portal-body { --portal-gold: oklch(0.79 0.1 70); --portal-white: oklch
 .user-portal .ss-modal h3 { margin: 0 0 7px; font: 700 16.5px/1.2 inherit; font-variant: normal; text-transform: none; letter-spacing: 0; color: var(--txt); }
 .user-portal .ss-intro { margin: 0 0 12px; color: #d9b98c; font-size: 12.5px; line-height: 1.15; }
 .user-portal .ss-modal > .tx { width: 100%; }
+.user-portal .ss-preset { display: grid; gap: 8px; margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid rgb(122,74,38,.45); }
+.user-portal .ss-preset .tx { min-width: 0; width: 100%; height: 46px; }
+.user-portal .ss-preset .ss-intro { margin: 0; }
+.user-portal .ss-preset-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+.user-portal .ss-preset-row > .tx:only-child { grid-column: 1 / -1; }
+.user-portal .ss-preset .ss-line { height: 46px; font-size: 12.5px; white-space: nowrap; }
 .user-portal .ss-prices { max-height: min(56vh, 480px); overflow-y: auto; margin-right: -2px; }
 .user-portal .ss-price { display: grid; grid-template-columns: minmax(0,1fr) 92px; gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid rgba(228,173,109,.18); cursor: text; }
 .user-portal .ss-price:first-child { border-top: 0; }

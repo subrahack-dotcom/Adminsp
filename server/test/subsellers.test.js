@@ -99,3 +99,33 @@ test('a sub-seller with sales cannot be deleted', async () => {
   await kid.post('/api/me/purchase', { planId: plan.id }).expect(201);
   await as.delete(`/api/me/sub-sellers/${child.id}`).expect(409);
 });
+
+test('a saved price preset belongs to the seller: it survives deleting the sub-seller and fills another one', async () => {
+  const { as, kid, child, plan, api, agent } = await family();
+  await as.post('/api/me/sub-sellers/presets', { name: 'VIP Rates', prices: [{ planId: plan.id, price: '4.99' }] }).expect(400);
+  await as.post('/api/me/sub-sellers/presets', { name: '  ', prices: [{ planId: plan.id, price: '6' }] }).expect(400);
+  const preset = (await as.post('/api/me/sub-sellers/presets', { name: 'VIP Rates', prices: [{ planId: plan.id, price: '6.25' }] }).expect(201)).body;
+  assert.equal(preset.plans, 1);
+  // The same name again replaces the prices instead of making a second preset.
+  await as.post('/api/me/sub-sellers/presets', { name: 'vip rates', prices: [{ planId: plan.id, price: '6.40' }] }).expect(201);
+  let list = (await as.get('/api/me/sub-sellers/presets').expect(200)).body;
+  assert.deepEqual(list.data.map(row => [row.id, row.name, row.plans]), [[preset.id, 'vip rates', 1]]);
+  // Saving a preset changes nobody's price by itself.
+  assert.equal((await kid.get('/api/me/catalog').expect(200)).body.data[0].plans[0].price_cents, 500);
+  await as.delete(`/api/me/sub-sellers/${child.id}`).expect(204);
+  const kept = (await as.get(`/api/me/sub-sellers/presets/${preset.id}`).expect(200)).body;
+  assert.deepEqual(kept.prices, [{ plan_id: plan.id, price_cents: 640 }]);
+  // A new sub-seller gets the preset's prices through the normal price save.
+  const next = (await as.post('/api/me/sub-sellers', { username: 'fam_second', password: 'child-pass' }).expect(201)).body;
+  await as.put(`/api/me/sub-sellers/${next.id}/prices`, { prices: kept.prices.map(row => ({ planId: row.plan_id, price: (row.price_cents / 100).toFixed(2) })) }).expect(200);
+  const second = asUser(api, (await login(api, 'fam_second', 'child-pass')).token);
+  assert.equal((await second.get('/api/me/catalog').expect(200)).body.data[0].plans[0].price_cents, 640);
+  // Another seller can neither read nor delete it.
+  const other = await createUser(agent, 'fam_other', { startingBalance: '20' });
+  const stranger = asUser(api, (await login(api, other.username)).token);
+  const refused = (await stranger.get(`/api/me/sub-sellers/presets/${preset.id}`)).status;
+  assert.ok(refused === 403 || refused === 404);
+  await as.delete(`/api/me/sub-sellers/presets/${preset.id}`).expect(204);
+  list = (await as.get('/api/me/sub-sellers/presets').expect(200)).body;
+  assert.equal(list.data.length, 0);
+});
