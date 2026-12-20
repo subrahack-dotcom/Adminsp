@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { cleanPick, fieldName, loadBody, priceText, samePick, TARGETS, withPick, type PlanPrices, type PriceField, type PricePick } from "@/lib/source-prices";
 import { Modal, useAdmin } from "./core";
 
-// what: "price" = the price in the shop now against the price a Load would set; "cost" (or nothing, from an older server) = the supplier's cost.
-type CostChange = { label: string; from: number; to: number; what?: "price" | "cost" };
+// what: "original" = the supplier's original at the last Load against its original now (owner's rule: a margin or a hand-typed price never counts).
+// An older server sends "price" (shop price now → price after Load), "cost" or nothing.
+type CostChange = { label: string; from: number; to: number; what?: "price" | "cost" | "original" };
+const changeWord = (c: CostChange) => (c.what === "price" ? "price" : c.what === "original" ? "original" : "cost");
 // up / down / changes come from the server, which compares each loaded plan with what a Load would make of it; an older server sends none.
 type ParentItem = { name: string; plans: number; loaded: boolean; off: boolean; up?: number; down?: number; changes?: CostChange[] };
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -78,10 +80,10 @@ export function ParentLoadBox({ onDone, base = "/sources/upstream", shop = "pare
   return <Modal title={title}>
     <div className="note" style={{ marginBottom: 8 }}>Tick the products to load, or choose Select all. Only the ticked products are added or get new prices; every other product stays as it is.</div>
     {risen.length ? <div className="note" data-testid="price-risen" style={{ marginBottom: 8, padding: 8, border: "1px solid rgba(248,113,113,.45)", borderRadius: 8, color: "#fca5a5" }}>
-      🔺 {risen.length} product{risen.length === 1 ? "" : "s"} in your shop {risen.length === 1 ? "has" : "have"} a lower price than the {shop} gives now, so a Load raises it. The lines below show your price now → the price after Load.
+      🔺 {risen.length} product{risen.length === 1 ? "" : "s"} in your shop {risen.length === 1 ? "has" : "have"} a higher original price at the {shop} now than at your last Load. The lines below show the original at your last Load → the original now; your margin is not counted.
       <button type="button" className="btn ghost sm" style={{ display: "block", marginTop: 6 }} onClick={pickRisen}>SELECT PRICE INCREASED ({risen.length})</button></div> : null}
     {fallen.length ? <div className="note" data-testid="price-fallen" style={{ marginBottom: 8, padding: 8, border: "1px solid rgba(134,239,172,.45)", borderRadius: 8, color: "#86efac" }}>
-      🔻 {fallen.length} product{fallen.length === 1 ? "" : "s"} in your shop {fallen.length === 1 ? "has" : "have"} a higher price than the {shop} gives now, so a Load lowers it. The lines below show your price now → the price after Load.
+      🔻 {fallen.length} product{fallen.length === 1 ? "" : "s"} in your shop {fallen.length === 1 ? "has" : "have"} a lower original price at the {shop} now than at your last Load. The lines below show the original at your last Load → the original now; your margin is not counted.
       <button type="button" className="btn ghost sm" style={{ display: "block", marginTop: 6 }} onClick={() => pickAll(fallen)}>SELECT PRICE DECREASED ({fallen.length})</button></div> : null}
     {fields.length ? <div data-testid="price-pick" style={{ marginBottom: 8, padding: 8, border: "1px solid rgba(224,168,103,.45)", borderRadius: 8 }}>
       <button type="button" className="btn ghost sm" aria-expanded={pickOpen} onClick={() => setPickOpen(!pickOpen)}>💲 Supplier prices ({chosen} chosen) {pickOpen ? "▴" : "▾"}</button>
@@ -99,7 +101,7 @@ export function ParentLoadBox({ onDone, base = "/sources/upstream", shop = "pare
     <div style={{ maxHeight: "46vh", overflow: "auto" }}>{items.length ? shown.length ? shown.map((p) => <label className="sw" style={{ cursor: "pointer" }} key={p.name}>
       <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b style={{ fontSize: 13 }}>{(p.up ?? 0) + (p.down ?? 0) > 0 ? <span data-testid="price-dot" title="Price to check" style={{ marginRight: 4 }}>🔴</span> : null}{p.name}</b>
         <span className="note" style={{ display: "block" }}>{p.plans} plan{p.plans === 1 ? "" : "s"}{p.loaded ? " · already in your shop" : " · new"}{p.off ? " · under maintenance" : ""}</span>
-        {(p.changes ?? []).slice(0, 4).map((c) => <span key={c.label} style={{ display: "block", fontSize: 12, color: c.to > c.from ? "#fca5a5" : "#86efac" }}>{c.to > c.from ? "🔺" : "🔻"} {c.label}: {c.what === "price" ? "price" : "cost"} {usd(c.from)} → {usd(c.to)}</span>)}
+        {(p.changes ?? []).slice(0, 4).map((c) => <span key={c.label} style={{ display: "block", fontSize: 12, color: c.to > c.from ? "#fca5a5" : "#86efac" }}>{c.to > c.from ? "🔺" : "🔻"} {c.label}: {changeWord(c)} {usd(c.from)} → {usd(c.to)}</span>)}
         {(p.up ?? 0) + (p.down ?? 0) > 4 ? <span className="note" style={{ display: "block" }}>+{(p.up ?? 0) + (p.down ?? 0) - 4} more plans changed</span> : null}
         {prices[p.name]?.length ? <button type="button" className="btn ghost sm" style={{ display: "block", marginTop: 4 }} aria-expanded={open.has(p.name)} aria-label={`${open.has(p.name) ? "Hide" : "Show"} prices: ${p.name}`}
           onClick={(e) => { e.preventDefault(); flipPrices(p.name); }}>{open.has(p.name) ? "Hide prices ▴" : "Show prices ▾"}</button> : null}

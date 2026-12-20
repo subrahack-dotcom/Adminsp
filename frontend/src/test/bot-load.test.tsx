@@ -56,6 +56,28 @@ describe("Load products pop-up", () => {
     await waitFor(() => expect(mocks.closeModal).toHaveBeenCalled());
     expect(mocks.call).toHaveBeenLastCalledWith("POST", `${base}/ctl/products/load`, { body: { pids: ["p1", "p3"] } });
   });
+  it("marks products that came after the last Load as NEW and names a moved price without amounts", async () => {
+    mocks.call.mockImplementation(async (method: string, path: string) => {
+      if (path.endsWith("/ctl/settings")) return { api_auto: false, direct_on: false, direct_allowed: false };
+      return { products: [
+        { pid: "p1", name: "Drip Client", plans: 3, loaded: false, category: "" },
+        { pid: "p2", name: "Windows Key", plans: 1, loaded: true, category: "", change: "up" },
+        { pid: "p3", name: "Drip Lite", plans: 2, loaded: true, category: "", change: "down" },
+        { pid: "p4", name: "Old Key", plans: 1, loaded: true, category: "", change: "" },
+      ] };
+    });
+    show();
+    await waitFor(() => expect(screen.getByText("Drip Client")).toBeTruthy());
+    expect(screen.getAllByTestId("new-product").map((t) => t.parentElement?.textContent?.replace(/\d+ plan.*/, ""))).toEqual(["Drip Client NEW"]);
+    expect(screen.getAllByTestId("price-move").map((t) => t.parentElement?.textContent?.replace(/\d+ plan.*/, ""))).toEqual(["Windows Key ▲ PRICE INCREASE", "Drip Lite ▼ PRICE DECREASE"]);
+  });
+  it("shows no NEW tag on a first Load, when nothing is in the bot yet", async () => {
+    mocks.call.mockImplementation(async (method: string, path: string) => (path.endsWith("/ctl/settings") ? { api_auto: false, direct_on: false, direct_allowed: false }
+      : { products: products.map((p) => ({ ...p, loaded: false })) }));
+    show();
+    await waitFor(() => expect(screen.getByText("Drip Client")).toBeTruthy());
+    expect(screen.queryByTestId("new-product")).toBeNull();
+  });
   it("with no API key set it says so and reads nothing", async () => {
     answers({ api_auto: true, direct_on: false, direct_allowed: false });
     show();

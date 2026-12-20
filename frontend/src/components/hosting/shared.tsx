@@ -28,6 +28,11 @@ export function botTag(bot: Pick<HostedBot, "running" | "expires_at" | "token_pr
   return bot.running ? { text: "RUNNING", kind: "g" } : { text: "STARTING…", kind: "p" };
 }
 
+/** The bot owner's clue that the original price moved since their last Load: a tag, no amounts. An older server sends nothing and no tag shows. */
+export function PriceMoveTag({ change }: { change?: string | undefined }) {
+  return change === "up" ? <span className="tag r" data-testid="price-move">▲ PRICE INCREASE</span> : change === "down" ? <span className="tag r" data-testid="price-move">▼ PRICE DECREASE</span> : null;
+}
+
 export function EmptyBox({ title, children }: { title: string; children?: ReactNode }) {
   return <div className="empty"><div style={{ fontSize: 34 }}>{em("📭")}</div><b>{title}</b>{children}</div>;
 }

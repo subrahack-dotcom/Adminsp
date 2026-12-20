@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { botLoadSource, noApiKeyMessage } from "@/lib/bot-load-source";
 import { useAdmin } from "@/components/admin/core";
 import { em } from "./emoji";
-import { Busy, Loading, useShopAction } from "./shared";
+import { Busy, Loading, PriceMoveTag, useShopAction } from "./shared";
 
-type LoadItem = { pid: string; name: string; plans: number; loaded: boolean; category: string };
+type LoadItem = { pid: string; name: string; plans: number; loaded: boolean; category: string; change?: string };
 type Loaded = { products: number; added: number; categories_added?: number };
 
 /** What the bot owner is told after a Load. */
@@ -40,6 +40,8 @@ export function LoadBox({ base }: { base: string }) {
   const term = search.trim().toLowerCase();
   const shown = items.filter((p) => !term || p.name.toLowerCase().includes(term));
   const allOn = shown.length > 0 && shown.every((p) => picked.has(p.pid));
+  // NEW marks a product that came after the bot's first Load; with nothing loaded yet every product would be new, so no tag then.
+  const someLoaded = items.some((p) => p.loaded);
   const flip = (pid: string) => { const next = new Set(picked); if (next.has(pid)) next.delete(pid); else next.add(pid); setPicked(next); };
   const flipAll = () => { const next = new Set(picked); for (const p of shown) { if (allOn) next.delete(p.pid); else next.add(p.pid); } setPicked(next); };
   async function load() {
@@ -56,7 +58,7 @@ export function LoadBox({ base }: { base: string }) {
     <label className="sw" style={{ cursor: "pointer", marginTop: 6 }}><b>Select all{term ? " shown" : ""} ({shown.length})</b>
       <input type="checkbox" aria-label="Select all" style={{ width: 20, height: 20, flex: "none" }} checked={allOn} disabled={!shown.length} onChange={flipAll} /></label>
     <div style={{ maxHeight: "46vh", overflow: "auto" }}>{items.length ? shown.length ? shown.map((p) => <label className="sw" style={{ cursor: "pointer" }} key={p.pid}>
-      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b style={{ fontSize: 13 }}>{p.name}</b>
+      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b style={{ fontSize: 13 }}>{p.name}</b>{someLoaded && !p.loaded ? <> <span className="tag g" data-testid="new-product">NEW</span></> : null}{p.loaded && p.change ? <> <PriceMoveTag change={p.change} /></> : null}
         <span className="note" style={{ display: "block" }}>{p.plans} plan{p.plans === 1 ? "" : "s"}{p.category ? ` · 📁 ${p.category}` : ""}{p.loaded ? " · already in your bot" : ""}</span></span>
       <input type="checkbox" aria-label={p.name} style={{ width: 20, height: 20, flex: "none" }} checked={picked.has(p.pid)} onChange={() => flip(p.pid)} /></label>)
       : <div className="note">No product found. Try a different word.</div> : <div className="note">The shop has no products for you right now.</div>}</div>

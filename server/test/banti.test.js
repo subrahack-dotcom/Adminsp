@@ -95,9 +95,9 @@ test('Load brings only the chosen products at credits x rate with the three marg
   assert.equal((await agent.get('/api/admin/sources/upstream/plans').expect(200)).body.total, 0);
   // A new rupee rate reaches the cost with the next Load; the individual margin stays.
   await write(agent, 'put', '/api/admin/sources/banti', { creditInr: 30 }).expect(200);
-  // Before that Load, the pop-up names the plans whose price a Load would raise (shop price now → price after Load); a product not loaded has nothing to compare.
+  // Before that Load, the pop-up names the plans whose original went up (original at the last Load → original now, margins not counted); a product not loaded has nothing to compare.
   const risen = (await agent.get('/api/admin/sources/banti/catalog').expect(200)).body.products;
-  assert.deepEqual(risen[0], { name: 'Alpha', plans: 2, loaded: true, off: false, up: 2, down: 0, changes: [{ label: '1 Day', from: 170, to: 290, what: 'price' }, { label: '7 Days', from: 660, to: 1320, what: 'price' }] });
+  assert.deepEqual(risen[0], { name: 'Alpha', plans: 2, loaded: true, off: false, up: 2, down: 0, changes: [{ label: '1 Day', from: 120, to: 240, what: 'original' }, { label: '7 Days', from: 600, to: 1200, what: 'original' }] });
   assert.equal(risen[1].up, 0);
   assert.deepEqual((await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Alpha'] }).expect(200)).body, { created: 0, updated: 2, skipped: 0, total: 1 });
   assert.deepEqual(await cents(pool, day.id), [240, 290, 265, 240]);

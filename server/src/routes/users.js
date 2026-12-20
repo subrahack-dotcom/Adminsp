@@ -9,7 +9,7 @@ import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, pa
 
 // Seller records never include the password hash.
 const COLUMNS = `u.id,u.username,u.status,u.ban_reason,u.balance_cents,u.bot_credit_cents,u.parent_id,u.tier,u.can_add_funds,u.can_sub_sellers,u.sub_famgateway,u.sub_own_rate,u.api_enabled,
-  u.api_rate_limit,u.deposit_rate_bp,u.created_at,p.username AS parent_username,
+  u.api_rate_limit,u.deposit_rate_bp,u.at_cost,u.created_at,p.username AS parent_username,
   (SELECT count(*) FROM users c WHERE c.parent_id=u.id) AS sub_count,
   (SELECT COALESCE(sum(d.amount_cents),0) FROM deposits d WHERE d.user_id=u.id AND d.status='approved') AS deposited_cents`;
 const FROM = 'FROM users u LEFT JOIN users p ON p.id=u.parent_id';
@@ -47,18 +47,20 @@ export function usersRouter(pool, allow) {
   });
   router.patch('/:id', async (req, res) => {
     const id = idSchema.parse(req.params.id);
-    const input = z.object({ status: z.enum(['active','banned']), banReason, tier: z.enum(['user','reseller','pro']), canAddFunds: z.boolean(), canSubSellers: z.boolean(), subFamgateway: z.boolean(), subOwnRate: z.boolean(),
+    const input = z.object({ status: z.enum(['active','banned']), banReason, tier: z.enum(['user','reseller','pro']), canAddFunds: z.boolean(), canSubSellers: z.boolean(), subFamgateway: z.boolean(), subOwnRate: z.boolean(), atCost: z.boolean(),
       apiEnabled: z.boolean(), apiRateLimit: z.number().int().min(1).max(6000).nullable(),
       depositRate: z.string().regex(/^(0|[1-9]\d{0,1})(\.\d{1,4})?$/, 'Use a number such as 1 or 1.25') }).partial().strict().refine(v => Object.keys(v).length > 0).parse(req.body);
     const rateBp = input.depositRate === undefined ? undefined : Math.round(Number(input.depositRate) * 10000);
-    if ((input.depositRate !== undefined || input.tier !== undefined) && req.admin.role !== 'admin' && !req.admin.permissions.includes('balances')) throw new ApiError(403, 'You do not have access to change balances');
+    if ((input.depositRate !== undefined || input.tier !== undefined || input.atCost !== undefined) && req.admin.role !== 'admin' && !req.admin.permissions.includes('balances')) throw new ApiError(403, 'You do not have access to change balances');
     if (rateBp !== undefined && rateBp < 1) throw new ApiError(400, 'Deposit rate must be greater than zero');
     await transaction(pool, async client => {
       const old = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [id]));
-      await client.query(`UPDATE users SET status=$2,tier=$3,can_add_funds=$4,can_sub_sellers=$5,api_enabled=$6,api_rate_limit=$7,deposit_rate_bp=$8,sub_famgateway=$9,sub_own_rate=$10,ban_reason=$11,updated_at=now() WHERE id=$1`,
+      // A sub-seller's lowest price is their own seller's price, so the original price cannot be given to them.
+      if (input.atCost && old.parent_id) throw new ApiError(400, 'Original price cannot be given to a sub-seller');
+      await client.query(`UPDATE users SET status=$2,tier=$3,can_add_funds=$4,can_sub_sellers=$5,api_enabled=$6,api_rate_limit=$7,deposit_rate_bp=$8,sub_famgateway=$9,sub_own_rate=$10,ban_reason=$11,at_cost=$12,updated_at=now() WHERE id=$1`,
         [id, input.status ?? old.status, input.tier ?? old.tier, input.canAddFunds ?? old.can_add_funds, input.canSubSellers ?? old.can_sub_sellers,
           input.apiEnabled ?? old.api_enabled, input.apiRateLimit === undefined ? old.api_rate_limit : input.apiRateLimit, rateBp ?? old.deposit_rate_bp, input.subFamgateway ?? old.sub_famgateway, input.subOwnRate ?? old.sub_own_rate,
-          nextBanReason(input, old)]);
+          nextBanReason(input, old), input.atCost ?? old.at_cost]);
       const sub = input.subFamgateway ?? old.sub_famgateway;
       if (sub !== old.sub_famgateway) await dropHiddenSubGateway(client, { id, sub_famgateway: sub });
       if (old.sub_own_rate && input.subOwnRate === false) await dropOwnSubRate(client, id);

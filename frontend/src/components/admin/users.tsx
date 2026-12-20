@@ -5,7 +5,7 @@ import { Ei, ListState, Modal, PageHead, Pager, Toggle, amountInput, money, newK
 export type User = {
   id: string; username: string; status: "active" | "banned"; ban_reason?: string | null; balance_cents: string; bot_credit_cents?: string; parent_id: string | null; parent_username: string | null;
   tier: "user" | "reseller" | "pro"; can_add_funds: boolean; can_sub_sellers: boolean; sub_famgateway?: boolean; sub_own_rate?: boolean; api_enabled: boolean; api_rate_limit: number | null;
-  deposit_rate_bp: number; sub_count: string; deposited_cents: string; created_at: string;
+  deposit_rate_bp: number; at_cost?: boolean; sub_count: string; deposited_cents: string; created_at: string;
 };
 const rate = (bp: number) => String(Number((bp / 10000).toFixed(4)));
 
@@ -93,7 +93,7 @@ function BalanceModal({ user, bot = false }: { user: User; bot?: boolean }) {
 function AccessModal({ user }: { user: User }) {
   const { call } = useAdmin();
   const { run, busy } = useAction();
-  const [state, setState] = useState({ tier: user.tier, canAddFunds: user.can_add_funds, canSubSellers: user.can_sub_sellers, apiEnabled: user.api_enabled, subFamgateway: Boolean(user.sub_famgateway), subOwnRate: Boolean(user.sub_own_rate) });
+  const [state, setState] = useState({ tier: user.tier, canAddFunds: user.can_add_funds, canSubSellers: user.can_sub_sellers, apiEnabled: user.api_enabled, subFamgateway: Boolean(user.sub_famgateway), subOwnRate: Boolean(user.sub_own_rate), atCost: Boolean(user.at_cost) });
   const save = (patch: Partial<typeof state>) => { setState((s) => ({ ...s, ...patch })); void run(() => call("PATCH", `/users/${user.id}`, { body: patch }), "Saved"); };
   return (
     <Modal title={<>Access · {user.username}</>}>
@@ -104,6 +104,7 @@ function AccessModal({ user }: { user: User }) {
         ))}
       </div>
       <div className="note" style={{ margin: "8px 0" }}>Resellers and Pro Resellers pay the 👑 price of a plan when it has one.</div>
+      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Original price</b><div className="note">{state.atCost ? "Pays the price loaded from the supplier, with no margin" : "Pays the price of their account type"}. Special prices are not used while this is on. Own-stock products keep their normal price.</div></span><Toggle label="Original price" on={state.atCost} disabled={busy} onChange={(v) => save({ atCost: v })} /></div>}
       <div className="sw"><b style={{ fontSize: 13 }}>Add Funds</b><Toggle label="Add Funds" on={state.canAddFunds} disabled={busy} onChange={(v) => save({ canAddFunds: v })} /></div>
       <div className="sw"><b style={{ fontSize: 13 }}>Sub-Sellers</b><Toggle label="Sub-Sellers" on={state.canSubSellers} disabled={busy} onChange={(v) => save({ canSubSellers: v })} /></div>
       {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller FamGateway</b><div className="note">{state.subFamgateway ? "FamGateway only" : "PanelPay only"} for this seller's sub-seller payments. Switching erases the other gateway's saved key.</div></span><Toggle label="Sub-seller FamGateway" on={state.subFamgateway} disabled={busy} onChange={(v) => save({ subFamgateway: v })} /></div>}
@@ -271,6 +272,7 @@ function UserCard({ user }: { user: User }) {
       <div className="h">
         <Ei n="user" /> {user.username}{" "}
         {user.tier === "pro" ? <span className="tag g">👑 PRO RESELLER</span> : user.tier === "reseller" ? <span className="tag g">RESELLER</span> : null}
+        {user.at_cost ? <span className="tag g">ORIGINAL PRICE</span> : null}
         {user.parent_id ? <span className="tag p">SUB</span> : null}
         {banned ? <span className="tag r">BANNED</span> : null}
       </div>

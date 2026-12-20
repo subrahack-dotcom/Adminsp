@@ -76,9 +76,7 @@ export async function bantiPreview(db, cfg, fetcher, detail = {}) {
     for (const d of itemPlans(item)) (detail[name] ??= []).push({ label: neatDuration(d.label), values: rawPrices(BANTI_PRICES, d.raw) });
     if (rates) for (const d of itemPlans(item)) {
       const plan = saved.get(`${itemRef(item)}\n${d.label}`), cost = bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd);
-      // The same sums a Load does, so the pop-up shows exactly the price a Load would put on the plan.
-      const price = plan ? tierPrices(cost, marginFor(cfg, d.label, plan.id), pickedPrices(cfg.pick, sourcePrices(BANTI_PRICES, d.raw, cfg), cost)).price : NaN;
-      noteChange(row, neatDuration(d.label), plan, cost, price);
+      noteChange(row, neatDuration(d.label), plan, cost);
     }
     byName.set(name, row);
   }

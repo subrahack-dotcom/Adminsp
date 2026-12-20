@@ -79,15 +79,20 @@ test('the admin loads only the chosen parent products; the rest stay as they are
   // The pop-up shows that Alpha costs more at the parent now; Beta was just loaded, so it has no difference.
   list=(await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products;
   assert.deepEqual(list.map(p=>[p.name,p.up,p.down]),[['Alpha',2,0],['Beta',0,0],['Gamma',0,0]]);
-  assert.deepEqual(list[0].changes,[{label:'1 Day',from:200,to:500,what:'price'},{label:'7 Days',from:200,to:500,what:'price'}]);
-  // A price the admin typed by hand is compared too: typed above what a Load sets = the Load would lower it, typed below = raise it.
+  assert.deepEqual(list[0].changes,[{label:'1 Day',from:200,to:500,what:'original'},{label:'7 Days',from:200,to:500,what:'original'}]);
+  // Owner's rule: only the parent's original is compared. A price the admin typed by hand, above or below, shows no change.
   const beta=(await pool.query("SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.name='Beta'")).rows[0].id;
   await pool.query('UPDATE product_plans SET price_cents=900 WHERE id=$1',[beta]);
   list=(await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products;
-  assert.deepEqual([list[1].up,list[1].down,list[1].changes],[0,1,[{label:list[1].changes[0].label,from:900,to:500,what:'price'}]]);
+  assert.deepEqual([list[1].up,list[1].down,list[1].changes],[0,0,[]]);
   await pool.query('UPDATE product_plans SET price_cents=300 WHERE id=$1',[beta]);
   list=(await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products;
-  assert.deepEqual([list[1].up,list[1].down,list[1].changes[0].from,list[1].changes[0].to],[1,0,300,500]);
+  assert.deepEqual([list[1].up,list[1].down,list[1].changes],[0,0,[]]);
+  // With that hand-typed price still on, the parent lowers its original: that is what gets reported.
+  price=4;
+  list=(await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products;
+  assert.deepEqual([list[1].up,list[1].down,list[1].changes[0].from,list[1].changes[0].to,list[1].changes[0].what],[0,1,500,400,'original']);
+  price=5;
   await pool.query('UPDATE product_plans SET price_cents=500 WHERE id=$1',[beta]);
   // An automatic refresh updates what is loaded and never adds Gamma.
   await syncCatalog(pool,{url:'https://provider.test',token:'test',pct:0,fixed:0},fetcher,{knownOnly:true});

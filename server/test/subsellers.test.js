@@ -129,3 +129,19 @@ test('a saved price preset belongs to the seller: it survives deleting the sub-s
   list = (await as.get('/api/me/sub-sellers/presets').expect(200)).body;
   assert.equal(list.data.length, 0);
 });
+
+test('original price: the admin lets one seller pay the supplier price; their sub-seller never pays less, and a sub-seller cannot get it', async () => {
+  const { agent, pool, parent, as, kid, child, plan } = await family();
+  await pool.query('UPDATE product_plans SET cost_cents=320 WHERE id=$1', [plan.id]);
+  const price = async who => (await who.get('/api/me/catalog').expect(200)).body.data[0].plans[0].price_cents;
+  assert.equal(await price(as), 500);
+  assert.equal((await write(agent, 'patch', `/api/admin/users/${parent.id}`, { atCost: true }).expect(200)).body.at_cost, true);
+  assert.equal(await price(as), 320);
+  const bought = (await as.post('/api/me/purchase', { planId: plan.id }).expect(201)).body;
+  assert.equal(bought.price_cents, 320);
+  // The sub-seller still pays the normal price; the seller earns the difference.
+  assert.equal(await price(kid), 500);
+  await write(agent, 'patch', `/api/admin/users/${child.id}`, { atCost: true }).expect(400);
+  await write(agent, 'patch', `/api/admin/users/${parent.id}`, { atCost: false }).expect(200);
+  assert.equal(await price(as), 500);
+});

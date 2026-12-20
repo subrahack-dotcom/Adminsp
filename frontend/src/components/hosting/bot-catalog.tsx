@@ -2,13 +2,13 @@ import { useEffect, useState, type KeyboardEvent } from "react";
 import { useAdmin, useAdminQuery } from "@/components/admin/core";
 import { OwnStock } from "./bot-own-stock";
 import { em } from "./emoji";
-import { Busy, EmptyBox, LoadError, Loading, priceText, rupee, useShopAction } from "./shared";
+import { Busy, EmptyBox, LoadError, Loading, PriceMoveTag, priceText, rupee, useShopAction } from "./shared";
 import { EmojiPickButton } from "./bot-emojis";
 import { LoadBox } from "./bot-load";
 import { UserDetailsPage } from "./bot-user-details";
 
-type ShopPlan = { id: string; duration: string; price: number; reseller_price: number; visible: boolean; cost: number; sold: number; stock?: number; default_reseller?: number };
-type ShopProduct = { pid: string; name: string; own?: boolean; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; hidden?: boolean; plans: ShopPlan[] };
+type ShopPlan = { id: string; duration: string; price: number; reseller_price: number; visible: boolean; cost: number; sold: number; stock?: number; default_reseller?: number; change?: string };
+type ShopProduct = { pid: string; name: string; own?: boolean; change?: string; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; hidden?: boolean; plans: ShopPlan[] };
 type Products = { products: ShopProduct[] };
 type Category = { id: string; name: string; emoji_id: string; pids: string[]; count: number };
 type Categories = { mode: boolean; max: number; other: { name: string; emoji_id: string }; products: { pid: string; name: string; visible: boolean }[]; categories: Category[] };
@@ -64,7 +64,7 @@ function ProductCard({ base, product, forceOpen, open, onToggle, draft, setDraft
     <button className={on ? "ib r" : "ib "} style={{ height: 34 }} disabled={busy !== null} onClick={() => void act(key, () => call("POST", `${base}/ctl/products/${p.pid}/flags`, { body: { [key]: !on } }), "Saved")}>{em(on ? onText : offText)}</button>;
   return <details className="card pcard" style={{ padding: 0 }} open={forceOpen || open} onToggle={(e) => onToggle(e.currentTarget.open)}>
     <summary style={{ listStyle: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "14px 16px" }}>
-      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b>{p.own ? <> <span className="tag p">MY OWN</span></> : null}<span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.hidden ? em(" · 🙈 hidden from bot") : ""}{p.maintenance ? " · 🛠 maintenance" : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}</span></span>
+      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b>{p.own ? <> <span className="tag p">MY OWN</span></> : null}{p.change ? <> <PriceMoveTag change={p.change} /></> : null}<span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.hidden ? em(" · 🙈 hidden from bot") : ""}{p.maintenance ? " · 🛠 maintenance" : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}</span></span>
       <span className="note">▾</span></summary>
     <div style={{ padding: "0 16px 14px" }}>
       <div className="row" style={{ marginBottom: 8, gap: 6 }}><input className="tx" placeholder="An emoji, or tap ⭐" aria-label={`Emoji for ${p.name}`} value={emoji} style={{ height: 38 }} autoComplete="off" onChange={(e) => setEmoji(e.target.value)} />
@@ -73,9 +73,10 @@ function ProductCard({ base, product, forceOpen, open, onToggle, draft, setDraft
       {p.disabled ? <div className="note" style={{ marginBottom: 8 }}>🛠 This product is switched off in the main shop, so your bot shows it as under maintenance until it is back.</div> : null}
       <div className="row" style={{ marginBottom: 8, gap: 6 }}>{p.disabled ? null : flag("maintenance", p.maintenance, "🛠 Maintenance ON", "🛠 Maintenance off")}{flag("stock_out", p.stock_out, "📭 Out of stock", "📦 In stock")}{typeof p.hidden === "boolean" ? flag("hidden", p.hidden, "🙈 Hidden", "👁 Hide") : null}</div>
       {p.hidden ? <div className="note" style={{ marginBottom: 8 }}>🙈 This product is hidden: customers do not see it in your bot. Its prices are kept. Tap Hidden to show it again.</div> : null}
-      <div className="ph"><span>PLAN</span><span>USER ₹</span><span>RESELLER ₹</span></div>
+      <div className="ph"><span>PLAN</span><span style={{ width: 58 }}>ORIGINAL</span><span>USER ₹</span><span>RESELLER ₹</span></div>
       {p.plans.map((x) => { const d = draft[x.id] ?? saved(x); return <div className="sw" key={x.id}>
-        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{x.duration}</b> <span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "LIVE" : "HIDDEN"}</span><div className="note">{p.own ? `${x.stock ?? 0} in stock` : `cost ${rupee(x.cost)}`} · sold {x.sold}{(x.default_reseller ?? 0) > 0 ? ` · default reseller ${rupee(x.default_reseller ?? 0)}` : ""}</div></div>
+        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{x.duration}</b> <span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "LIVE" : "HIDDEN"}</span>{x.change ? <> <PriceMoveTag change={x.change} /></> : null}<div className="note">{p.own ? `${x.stock ?? 0} in stock · ` : ""}sold {x.sold}{(x.default_reseller ?? 0) > 0 ? ` · default reseller ${rupee(x.default_reseller ?? 0)}` : ""}</div></div>
+        <b data-testid="original-price" aria-label={`${p.name} ${x.duration} original price`} style={{ width: 58, flex: "none", textAlign: "center", fontSize: 13 }}>{p.own ? "–" : rupee(x.cost)}</b>
         <input className="tx" {...numInput} style={{ width: 76, height: 38 }} placeholder="user" aria-label={`${p.name} ${x.duration} user price`} value={d[0]} onChange={(e) => setDraft({ ...draft, [x.id]: [e.target.value, d[1]] })} />
         <input className="tx" {...numInput} style={{ width: 76, height: 38 }} placeholder="reseller" aria-label={`${p.name} ${x.duration} reseller price`} value={d[1]} onChange={(e) => setDraft({ ...draft, [x.id]: [d[0], e.target.value] })} /></div>; })}
       <button className="btn" style={{ marginTop: 12 }} disabled={busy !== null} onClick={() => void savePrices()}><Busy on={busy === "prices"}>{em("💾")} Save prices{dirty ? <> <b>•</b></> : null}</Busy></button>
@@ -103,7 +104,7 @@ export function ProductsTab({ base }: { base: string }) {
   const rows = term ? all.filter((p) => norm(p.name).includes(term) || p.plans.some((x) => norm(x.duration).includes(term))) : all;
   return <>
     <WaitingOrders base={base} />
-    <div className="note" style={{ marginBottom: 10 }}>Selling prices in your bot (in ₹). A plan stays <b>hidden</b> from customers until a price above 0 is set. To take a whole product off your bot, open it and tap <b>Hide</b>. “cost” is what the bot pays you.</div>
+    <div className="note" style={{ marginBottom: 10 }}>Selling prices in your bot (in ₹). A plan stays <b>hidden</b> from customers until a price above 0 is set. To take a whole product off your bot, open it and tap <b>Hide</b>. <b>Original</b> is the shop's price for you; User and Reseller are your own selling prices. A <b>PRICE INCREASE</b> or <b>PRICE DECREASE</b> tag means the Original changed since your last Load.</div>
     <button className="btn" style={{ margin: "0 0 6px" }} onClick={() => openModal(<LoadBox base={base} />)}>{em("📦")} LOAD PRODUCTS FROM SHOP</button>
     <div className="note" style={{ marginBottom: 12 }}>Opens the list of every product from the API whose key you set in Payment. Choose the ones to load, or all of them: each loaded plan is set to that API's price (a price you changed by hand goes back to it), and the product goes into the shop's default category by itself.</div>
     {withDefault.length ? <div data-testid="reseller-default" style={{ marginBottom: 12 }}>

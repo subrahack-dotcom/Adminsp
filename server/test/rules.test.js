@@ -32,6 +32,15 @@ test('seller price: special price, then reseller price for reseller tiers, then 
   assert.equal(priceFor({ tier: 'reseller' }, { price_cents: 1000, reseller_price_cents: null }, null), 1000);
   assert.equal(priceFor({ tier: 'pro' }, plan, '0'), 0);
 });
+test('original price: a seller of any account type pays what the supplier charged, where the plan has such a price', () => {
+  const plan = { price_cents: '1000', reseller_price_cents: '800', pro_price_cents: '700', cost_cents: '600' };
+  for (const tier of ['user', 'reseller', 'pro']) assert.equal(priceFor({ tier, at_cost: true }, plan, null), 600);
+  assert.equal(priceFor({ tier: 'user', at_cost: true }, plan, 900), 600);
+  assert.equal(priceFor({ tier: 'user', at_cost: false }, plan, null), 1000);
+  // Own-stock plans have no supplier price: the normal rules stay.
+  assert.equal(priceFor({ tier: 'reseller', at_cost: true }, { ...plan, cost_cents: null }, null), 800);
+  assert.equal(priceFor({ tier: 'user', at_cost: true }, { ...plan, cost_cents: 0 }, null), 1000);
+});
 test('deposit credit uses the seller rate and rounds to the cent', () => {
   assert.equal(creditedCents(425, 10000), 425); assert.equal(creditedCents(425, 15000), 638); assert.equal(creditedCents('100', 3333), 33);
 });

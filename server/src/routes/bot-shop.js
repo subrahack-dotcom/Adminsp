@@ -45,6 +45,11 @@ export const storedEmoji = value => { const v = String(value ?? '').trim().repla
 
 // The admin's default bot reseller price for one plan, in paise: never below what the bot owner pays, 0 when the admin set none.
 export const defaultReseller = (costPaise, row) => (Number(row?.bot_reseller_price_paise ?? 0) > 0 ? Math.max(costPaise, Number(row.bot_reseller_price_paise)) : 0);
+// Owner's rule: a bot owner's price change is always judged against the original (the shop's price for them), never against a price they typed.
+// now: the original today; loaded: the original at this bot's last Load of the plan (none = never loaded, nothing to compare). Both in paise.
+export const priceMove = (now, loaded) => { const was = Number(loaded ?? 0); return !(was > 0) || !(now > 0) || now === was ? '' : now > was ? 'up' : 'down'; };
+// A product with any plan gone up says so first; else one that only got cheaper.
+export const productMove = moves => (moves.includes('up') ? 'up' : moves.includes('down') ? 'down' : '');
 // The admin's default bot prices (chosen at the supplier Load) for these plans. A bot on the real admin shop's API has none.
 const botDefaults = async (pool, bot, plans) => (directOn(bot) ? new Map() : new Map((await pool.query('SELECT id,bot_price_paise,bot_reseller_price_paise FROM product_plans WHERE id::text = ANY($1)', [plans.map(pl => String(pl.id))])).rows.map(r => [r.id, r])));
 const rupeeInput = z.number().min(0).max(9999999);
@@ -108,8 +113,10 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const flags = new Map((await pool.query('SELECT * FROM bot_products WHERE bot_id=$1', [bot.id])).rows.map(r => [r.product_id, r]));
     const defaults = await botDefaults(pool, bot, catalog.flatMap(p => p.plans));
     const sold = new Map((await pool.query('SELECT plan_id,count(*) AS n FROM bot_orders WHERE bot_id=$1 AND plan_id IS NOT NULL GROUP BY plan_id', [bot.id])).rows.map(r => [r.plan_id, Number(r.n)]));
-    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, name: p.name, own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden),
-      plans: p.plans.map(pl => { const set = prices.get(pl.id); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price,
+    const paiseOf = pl => toPaise(costRupees(pl.cost_cents, settings.inr_per_usd));
+    const move = pl => (pl.own ? '' : priceMove(paiseOf(pl), prices.get(pl.id)?.loaded_cost_paise));
+    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: p.name, own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden),
+      plans: p.plans.map(pl => { const set = prices.get(pl.id); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price, change: move(pl),
         reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0 && !f?.hidden, cost: costRupees(pl.cost_cents, settings.inr_per_usd), default_reseller: toRupees(defaultReseller(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), defaults.get(pl.id))), sold: sold.get(pl.id) ?? 0, ...(pl.own ? { stock: pl.stock } : {}) }; }) }; });
   };
   const planOf = async (bot, planId) => {
@@ -219,10 +226,14 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   // The list the Load pop-up shows: every product of the API in use, whether it is already on sale in this bot, and the admin's default categories for it.
   router.post('/ctl/products/load/preview', async (req, res) => {
     const { direct, catalog } = await readSource(req.bot);
-    const priced = new Set((await pool.query('SELECT plan_id FROM bot_plan_prices WHERE bot_id=$1 AND price_paise>0', [req.bot.id])).rows.map(r => r.plan_id));
+    const rows = (await pool.query('SELECT plan_id,price_paise,loaded_cost_paise FROM bot_plan_prices WHERE bot_id=$1', [req.bot.id])).rows;
+    const priced = new Set(rows.filter(r => Number(r.price_paise) > 0).map(r => r.plan_id)), was = new Map(rows.map(r => [r.plan_id, r.loaded_cost_paise]));
+    const settings = await publicSettings(pool);
+    // Only a clue for the bot owner: the original went up or down since their last Load. No amounts.
+    const change = p => productMove(p.plans.map(pl => priceMove(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), was.get(pl.id))));
     const defaults = await defaultCategories(pool);
     res.json({ source: direct ? 'real' : 'shop', products: catalog.filter(p => !p.own).map(p => ({ pid: p.id, name: p.name, plans: p.plans.length,
-      loaded: p.plans.some(pl => priced.has(pl.id)), category: defaultCategoriesOf(defaults, p).map(c => c.name).join(', ') })) });
+      loaded: p.plans.some(pl => priced.has(pl.id)), change: change(p), category: defaultCategoriesOf(defaults, p).map(c => c.name).join(', ') })) });
   });
   // `pids` (from the pop-up) loads only the chosen products; without it every product is loaded.
   router.post('/ctl/products/load', async (req, res) => {
@@ -247,6 +258,8 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
           reseller_price_paise=CASE WHEN bot_plan_prices.reseller_price_paise>0 THEN bot_plan_prices.reseller_price_paise ELSE EXCLUDED.reseller_price_paise END
         WHERE bot_plan_prices.price_paise IS DISTINCT FROM EXCLUDED.price_paise OR (bot_plan_prices.reseller_price_paise=0 AND EXCLUDED.reseller_price_paise>0)`, [req.bot.id, pl.id, paise, reseller]);
       added += done.rowCount;
+      // The original this Load saw: the next Load is compared with it.
+      await pool.query('UPDATE bot_plan_prices SET loaded_cost_paise=$3 WHERE bot_id=$1 AND plan_id=$2 AND loaded_cost_paise IS DISTINCT FROM $3', [req.bot.id, pl.id, cost]);
     }
     if (added) await logEvent(pool, req.bot.id, `Products loaded from the shop: ${added} plan price(s) set`);
     // The admin's default categories: made in this bot by themselves, with the loaded products inside.

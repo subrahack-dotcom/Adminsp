@@ -103,6 +103,12 @@ describe("Admin: load products from the parent shop", () => {
     await waitFor(() => expect(screen.getByText("Drip Client")).toBeTruthy());
     expect(screen.queryByTestId("price-pick")).toBeNull();
   });
+  it("names the supplier's original, not the shop price, in a change line", async () => {
+    mocks.call.mockImplementation(async () => ({ products: [{ name: "Zeta", plans: 1, loaded: true, off: false, up: 1, down: 0, changes: [{ label: "7 Days", from: 120, to: 150, what: "original" }] }] }));
+    render(<ParentLoadBox onDone={() => {}} />);
+    await waitFor(() => expect(screen.getByText(/7 Days: original \$1\.20 → \$1\.50/)).toBeTruthy());
+    expect(screen.getByTestId("price-risen").textContent).toMatch(/original at your last Load → the original now/);
+  });
   it("shows which loaded products cost less now and selects them in one press", async () => {
     const list = [
       { name: "Alpha", plans: 2, loaded: true, off: false, up: 0, down: 0, changes: [] },

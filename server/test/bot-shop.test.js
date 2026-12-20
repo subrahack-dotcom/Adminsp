@@ -1,7 +1,7 @@
 import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
-import { costRupees, maskSecret, storedEmoji } from '../src/routes/bot-shop.js';
+import { costRupees, maskSecret, priceMove, productMove, storedEmoji } from '../src/routes/bot-shop.js';
 import { botCatalog, findPlan } from '../src/bot/catalog.js';
 import { createProduct, createUser, closeAll, harness, REAL, write } from './helper.js';
 
@@ -221,6 +221,40 @@ test('Load products puts every unpriced plan on sale at the seller\'s own shop p
   assert.deepEqual([price(product.id).price, price(product.id).reseller_price], [50, 60]);   // Load puts the shop's price back ($2.00 x ₹25); the reseller price stays
   assert.deepEqual([price(second.id).price, price(second.id).visible], [100, true]);            // $4.00 x ₹25 = the seller's shop price
   assert.equal((await as.post(`${base}/ctl/products/load`).expect(200)).body.added, 0);
+});
+
+plain('a bot price change is judged against the original at the last Load', () => {
+  assert.equal(priceMove(6000, 5000), 'up');
+  assert.equal(priceMove(4000, 5000), 'down');
+  assert.equal(priceMove(5000, 5000), '');
+  assert.equal(priceMove(5000, null), '');   // never loaded: nothing to compare
+  assert.equal(productMove(['', 'down', 'up']), 'up');
+  assert.equal(productMove(['', 'down']), 'down');
+});
+test('after a Load the bot owner is told only that the original went up or down, whatever price they typed', async () => {
+  const { as, base, pool, product } = await shopWithBot();
+  
+  await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
+  const planId = product.plans[0].id;
+  const preview = async () => (await as.post(`${base}/ctl/products/load/preview`).expect(200)).body.products.find(p => p.pid === product.id);
+  const listed = async () => (await as.get(`${base}/ctl/products`).expect(200)).body.products.find(p => p.pid === product.id);
+  assert.equal((await preview()).change, '');
+  await as.post(`${base}/ctl/products/load`).expect(200);
+  assert.deepEqual([(await listed()).plans[0].cost, (await listed()).change, (await preview()).change], [50, '', '']);
+  // The owner's own selling price is not the original: typing a higher one is no price change.
+  await as.post(`${base}/ctl/plans/${planId}`, { price: 90, reseller_price: 70 }).expect(200);
+  assert.deepEqual([(await listed()).change, (await preview()).change], ['', '']);
+  // The shop raises its price for the seller: original ₹50 → ₹75, still below the owner's ₹90.
+  await pool.query('UPDATE product_plans SET price_cents=300 WHERE id=$1', [planId]);
+  let now = await listed();
+  assert.deepEqual([now.change, now.plans[0].change, now.plans[0].cost, now.plans[0].price, (await preview()).change], ['up', 'up', 75, 90, 'up']);
+  // And lowers it below the last Load.
+  await pool.query('UPDATE product_plans SET price_cents=100 WHERE id=$1', [planId]);
+  assert.deepEqual([(await listed()).change, (await preview()).change], ['down', 'down']);
+  // Loading takes the new original in; nothing is left to report.
+  await as.post(`${base}/ctl/products/load`, { pids: [product.id] }).expect(200);
+  now = await listed();
+  assert.deepEqual([now.change, now.plans[0].cost, (await preview()).change], ['', 25, '']);
 });
 
 test('a product switched off in the main shop stays in Manage My Shop and is marked as under maintenance', async () => {

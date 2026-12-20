@@ -60,12 +60,12 @@ const itemValid = item => { const cost = usdCents(item); return Boolean(String(i
 
 // One line of the Load pop-up. up/down count the plans a Load would change; changes lists them (admin only).
 export const previewRow = (name, loaded) => ({ name, plans: 0, loaded, off: true, up: 0, down: 0, changes: [] });
-// Owner's rule: a plan is compared with the price it has in this shop right now, even one the admin typed by hand.
-// saved: the plan's row in this shop (none = not loaded, nothing to compare). price: the user price a Load would set.
-// When that price is the same, a changed supplier cost is still shown, as what: 'cost'.
-export function noteChange(row, label, saved, cost, price) {
+// Owner's rule: the supplier's original is kept apart from this shop's selling price and is the only thing compared:
+// the original at the last Load (saved.cost_cents) against the original now. A margin or a price typed by hand never counts.
+// saved: the plan's row in this shop (none = not loaded, nothing to compare).
+export function noteChange(row, label, saved, cost) {
   if (!saved) return;
-  const [what, from, to] = Number.isFinite(price) && Number(saved.price_cents) !== price ? ['price', Number(saved.price_cents), price] : ['cost', saved.cost_cents === null ? NaN : Number(saved.cost_cents), cost];
+  const what = 'original', from = saved.cost_cents === null ? NaN : Number(saved.cost_cents), to = cost;
   if (!Number.isFinite(from) || !Number.isFinite(to) || from === to) return;
   if (to > from) row.up++; else row.down++;
   if (row.changes.length < 20) row.changes.push({ label, from, to, what });
@@ -84,9 +84,7 @@ export async function catalogPreview(db, cfg, fetcher, detail = {}) {
     const ref = String(item.product_id).slice(0, 100);
     const label = String(item.duration ?? ref).trim().slice(0, 60) || ref;
     const cost = usdCents(item), plan = saved.get(ref);
-    // The same sums a Load does, so the pop-up shows exactly the price a Load would put on the plan.
-    const price = plan ? tierPrices(cost, marginFor(cfg, label, plan.id), pickedPrices(cfg.pick, sourcePrices(UPSTREAM_PRICES, item, cfg), cost)).price : NaN;
-    row.plans++; row.off = row.off && isDisabled(item); noteChange(row, label, plan, cost, price); byName.set(name, row);
+    row.plans++; row.off = row.off && isDisabled(item); noteChange(row, label, plan, cost); byName.set(name, row);
     (detail[name] ??= []).push({ label, values: rawPrices(UPSTREAM_PRICES, item) });
   }
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));

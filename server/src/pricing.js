@@ -9,7 +9,7 @@ export async function pricing(db, user) {
   const own = await specials(db, user.id);
   const direct = { parent: null, quote: plan => ({ price: priceFor(user, plan, own.get(plan.id)), bonus: 0 }) };
   if (!user.parent_id) return direct;
-  const parent = (await db.query('SELECT id,username,tier FROM users WHERE id=$1', [user.parent_id])).rows[0];
+  const parent = (await db.query('SELECT id,username,tier,at_cost FROM users WHERE id=$1', [user.parent_id])).rows[0];
   if (!parent) return direct;
   const parentOwn = await specials(db, parent.id);
   const defaults = byPlan((await db.query('SELECT plan_id,price_cents FROM sub_default_prices WHERE user_id=$1', [parent.id])).rows);
