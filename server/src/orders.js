@@ -15,13 +15,19 @@ export const orderInput = z.object({
   guild_id: z.string().regex(/^\d{1,30}$/).optional(),
 }).strict().refine(v => Boolean(v.planId) !== Boolean(v.product_id), 'Choose exactly one product reference');
 
+// Owner's rule (2026-12-20): when the supplier itself answers "out of stock" or "insufficient balance", the buyer's money goes back by itself.
+// What the buyer may read stays neutral; the real reason is in upstream_state for the main admin (no_funds = top up the supplier account).
+export const NO_STOCK = 'no_stock', NO_FUNDS = 'no_funds';
+const AUTO_REFUND = { stock: { state: NO_STOCK, note: 'Refunded automatically: out of stock' }, balance: { state: NO_FUNDS, note: 'Refunded automatically: could not be delivered' } };
+
 export function orderResult(row, balance) {
   const delivery = row.delivery ?? {};
   return { saleId: row.id, order_id: row.id, status: row.status, product: row.product_name, plan: row.plan_label,
     price_cents: Number(row.price_cents), balance_cents: String(balance), key: delivery.key ?? '',
     // The launch is shown under this shop's own order id; the supplier's id never leaves the server.
     ...(delivery.launch ? { launch: { id: row.id, state: delivery.launch.state, guild_id: delivery.launch.guild_id, refunded: Boolean(delivery.launch.refunded) } } : {}),
-    message: row.status === 'pending' ? 'Order pending admin review. Do not place a new order or expect an automatic refund.' : '' };
+    message: row.status === 'pending' ? 'Order pending admin review. Do not place a new order or expect an automatic refund.'
+      : row.status === 'refunded' ? (row.upstream_state === NO_STOCK ? 'Out of stock. The amount was returned to your balance.' : 'This order was not delivered. The amount was returned to your balance.') : '' };
 }
 
 // Reserve/debit durably BEFORE any upstream call. A crash or an ambiguous reply cannot undo the local order.
@@ -94,9 +100,13 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
           [row.id, JSON.stringify(launch ? { launch: { id: launch.id, state: launch.state, guild_id: row.guild_id, refunded: Boolean(launch.refunded), ...(typeof launch.detail === 'string' ? { detail: launch.detail.slice(0, 200) } : {}) } } : {}),
           String(launch?.state ?? 'uncertain').slice(0,30), launch?.id == null ? null : String(launch.id).slice(0,100)]);
       }
-    } catch {
-      // No rollback, auto-refund or automatic upstream retry. Do not persist raw provider errors/tokens. A saved key ('delivered') is kept.
-      await pool.query("UPDATE purchase_orders SET upstream_state='uncertain',updated_at=now() WHERE id=$1 AND status='pending' AND upstream_state<>'delivered'", [row.id]).catch(() => {});
+    } catch (error) {
+      // The supplier itself said "out of stock" or "insufficient balance": nothing was made or charged there, so the money goes back at once.
+      const auto = AUTO_REFUND[error?.refusal];
+      const refunded = auto ? await settleOrder(pool, row.id, { action: 'refund', note: auto.note, auto: true }, null)
+        .then(() => pool.query('UPDATE purchase_orders SET upstream_state=$2 WHERE id=$1', [row.id, auto.state])).then(() => true).catch(() => false) : false;
+      // Anything else, and no answer at all: no rollback, refund or retry; the order waits for a person. Do not persist raw provider errors/tokens. A saved key ('delivered') is kept.
+      if (!refunded) await pool.query("UPDATE purchase_orders SET upstream_state='uncertain',updated_at=now() WHERE id=$1 AND status='pending' AND upstream_state<>'delivered'", [row.id]).catch(() => {});
     }
     row = one(await pool.query('SELECT * FROM purchase_orders WHERE id=$1', [row.id]));
   }
@@ -128,7 +138,7 @@ async function settleOrderInTransaction(db, id, input, req) {
       const after = balanceAfter(user.balance_cents, Number(row.price_cents), 'credit');
       await db.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [user.id, after]);
       if (Number(row.price_cents)) await db.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)',
-        [randomUUID(), user.id, Number(row.price_cents), after, `Manual order refund: ${row.id}`]);
+        [randomUUID(), user.id, Number(row.price_cents), after, `${input.auto ? 'Automatic' : 'Manual'} order refund: ${row.id}`]);
     } else {
       if (!row.guild_id && !input.key?.trim()) throw new ApiError(400, 'Delivered key is required');
       if (!row.guild_id) await db.query(`INSERT INTO key_sales(id,user_id,product_id,plan_id,product_name,plan_label,key_text,price_cents,via,bonus_user_id,bonus_cents)

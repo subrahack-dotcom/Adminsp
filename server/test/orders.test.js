@@ -211,3 +211,29 @@ test('insufficient stock buyer balance leaves inventory available and no order',
   assert.equal(Number((await h.pool.query('SELECT count(*) FROM stock_keys WHERE sale_id IS NULL')).rows[0].count),2);
   assert.equal(Number((await h.pool.query('SELECT count(*) FROM purchase_orders')).rows[0].count),0);
 });
+// Owner's rule (2026-12-20): only the supplier's own "out of stock" or "insufficient balance" refunds by itself; anything else waits.
+test('the supplier answering out of stock or insufficient balance refunds the buyer at once, exactly once; any other answer and no answer stay pending',{skip:!REAL},async()=>{
+  const h=await setup();
+  const refuse=(message,status=409)=>async()=>({ok:false,status,json:async()=>({ok:false,error:{message}})});
+  const stock=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'auto-stock'},refuse('Out of stock'));
+  assert.equal(stock.status,'refunded');assert.equal(stock.key,'');assert.match(stock.message,/Out of stock\. The amount was returned/);
+  assert.equal(await h.balance(),1000);
+  // The same order asked again: no second refund, no new supplier call.
+  let again=0;
+  const repeat=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'auto-stock'},async()=>{again++;return response({keys:['NEVER']});});
+  assert.equal(repeat.status,'refunded');assert.equal(again,0);assert.equal(await h.balance(),1000);
+  const low=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'auto-funds'},refuse('Insufficient balance',402));
+  assert.equal(low.status,'refunded');assert.equal(await h.balance(),1000);
+  const rows=(await h.pool.query('SELECT upstream_state,review_note FROM purchase_orders ORDER BY created_at')).rows;
+  assert.deepEqual(rows.map(r=>r.upstream_state),['no_stock','no_funds']);
+  // What a seller may read never names the supplier.
+  for(const r of rows) assert.doesNotMatch(r.review_note,/supplier|parent|banti/i);
+  assert.deepEqual((await h.pool.query("SELECT delta_cents,note FROM balance_transactions WHERE note LIKE 'Automatic order refund%'")).rows.map(r=>Number(r.delta_cents)),[250,250]);
+  assert.equal(Number((await h.pool.query('SELECT count(*) AS n FROM key_sales')).rows[0].n),0);
+  // Every other answer keeps the money held for a person: another refusal, a server error that says out of stock, an unreadable reply, no answer.
+  for(const [i,fetcher] of [refuse('Invalid product'),refuse('Out of stock',500),async()=>({ok:true,status:200,json:async()=>{throw new Error('Bad JSON');}}),async()=>{throw new Error('timeout');}].entries()) {
+    const result=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:`held-${i}`},fetcher);
+    assert.equal(result.status,'pending',`case ${i}`);
+  }
+  assert.equal(await h.balance(),0);
+});

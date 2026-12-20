@@ -77,6 +77,8 @@ function PurchaseModal({ product, plan, quantity, onDone }: { product: Product; 
         try {
           attempts.current[i] ??= crypto.randomUUID();
           const result = await call<Purchase>("POST", "/purchase", { body: { planId: plan.id, idempotency_key: attempts.current[i], ...(plan.needs_guild_id ? {guild_id:guildId} : {}) } });
+          // The shop could not deliver and gave the money back at once: nothing was bought, and a new try is a new order.
+          if (result.status === "refunded") { attempts.current.splice(i); toast(`${made.length ? `Only ${made.length} of ${quantity} keys were bought. ` : ""}${result.message || "This order was not delivered. The amount was returned to your balance."}`, "bad"); break; }
           made.push(result);
           if (result.status === "pending") break;
         }
@@ -100,7 +102,7 @@ function PurchaseModal({ product, plan, quantity, onDone }: { product: Product; 
       <div className="sw"><span>Your price</span><b>{money(plan.price_cents)}</b></div>
       {quantity > 1 ? <><div className="sw"><span>Quantity</span><b>{quantity}</b></div><div className="sw"><span>Total</span><b>{money(plan.price_cents * quantity)}</b></div></> : null}
       {plan.needs_guild_id ? <><label className="lbl" htmlFor="purchase-guild">Guild ID</label><input id="purchase-guild" className="tx" inputMode="numeric" value={guildId} onChange={e=>setGuildId(e.target.value.replace(/\D/g,""))}/></> : null}
-      <div className="note" style={{ margin: "10px 0" }}>Your balance is charged when the order is reserved. Uncertain orders remain pending for admin review; no automatic refund. Check Your orders if the response is interrupted.</div>
+      <div className="note" style={{ margin: "10px 0" }}>Your balance is charged when the order is reserved. If the shop answers out of stock, the amount is returned at once. Uncertain orders remain pending for admin review; no automatic refund. Check Your orders if the response is interrupted.</div>
       <div className="row"><button className="btn ghost sm" onClick={closeModal}>Cancel</button><button className="btn sm" disabled={busy} onClick={() => void buy()}>CONFIRM PURCHASE</button></div>
     </Modal>
   );

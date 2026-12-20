@@ -12,6 +12,8 @@ import { emojiView } from '../bot/emojis.js';
 import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.js';
 import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '../bot/default-categories.js';
 import { ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
+import { pricePresetRoutes } from '../bot/price-presets.js';
+import { resellerEvent, sendRoleBanner } from '../bot/role-banner.js';
 import { MAX_OWNERS, cleanOwners, extraOwners } from '../bot/owners.js';
 import { BUTTON_COLORS, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
 import { hiddenPaymentKeys } from '../bot/deposits.js';
@@ -28,7 +30,7 @@ const TEXT_KEYS = { store_display_name: 40, support_username: 64, usdt_rate: 12,
 // Settings that must be a number, with the largest value each may take.
 const NUMBER_KEYS = { usdt_rate: 99999999, reseller_upgrade_price: 99999999, referral_pct: 50, top_buyer_prize: 99999999,
   spin_balance_pct: 100, spin_coupon_pct: 100, spin_balance_min: 1000, spin_balance_max: 1000, spin_coupon_min: 100, spin_coupon_max: 100 };
-const SWITCH_KEYS = ['bot_maintenance', 'payment_maintenance', 'reseller_enabled', 'spin_enabled'];
+const SWITCH_KEYS = ['bot_maintenance', 'payment_maintenance', 'reseller_enabled', 'reseller_banner', 'spin_enabled'];
 
 export const maskSecret = value => (value ? '••••••••' + String(value).slice(-4) : '');
 // Rupees typed on the screen <-> paise in the database.
@@ -316,6 +318,8 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
 
   // ---- The bot owner's own products and their uploaded keys ----
   ownStockRoutes(router, pool, { logEvent });
+  // ---- Saved price lists (presets) of the bot's own user and reseller prices ----
+  pricePresetRoutes(router, pool, { logEvent, planIds: async bot => (await shopCatalog(pool, bot)).flatMap(p => p.plans.map(pl => pl.id)) });
 
   // ---- Orders the real admin shop left without a clear answer (only bots on the real shop's API) ----
   // The real shop may or may not have made the key, so nothing is retried: the bot owner looks in their real-shop account and decides.
@@ -411,9 +415,13 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   router.post('/ctl/users/:uid/flags', async (req, res) => {
     const user = await botUser(req.bot, req.params.uid);
     const input = z.object({ is_banned: z.boolean().optional(), is_reseller: z.boolean().optional() }).strict().parse(req.body);
-    await pool.query('UPDATE bot_users SET is_banned=COALESCE($3,is_banned),is_reseller=COALESCE($4,is_reseller) WHERE bot_id=$1 AND tg_user_id=$2',
-      [req.bot.id, user.tg_user_id, input.is_banned ?? null, input.is_reseller ?? null]);
-    res.json({ ok: true });
+    // was_reseller: this customer has held the role before, so getting it again is "reactivated".
+    const event = input.is_reseller === undefined ? '' : resellerEvent(user.is_reseller, input.is_reseller, user.was_reseller);
+    await pool.query('UPDATE bot_users SET is_banned=COALESCE($3,is_banned),is_reseller=COALESCE($4,is_reseller),was_reseller=was_reseller OR $5 WHERE bot_id=$1 AND tg_user_id=$2',
+      [req.bot.id, user.tg_user_id, input.is_banned ?? null, input.is_reseller ?? null, Boolean(event)]);
+    // The reseller banner, when the bot owner switched it on. Never fails the save.
+    const banner = event ? await sendRoleBanner((method, body) => tg(fetcher, req.bot.bot_token, method, body), req.bot, user.tg_user_id, event) : false;
+    res.json({ ok: true, banner });
   });
   // Adds to or takes from a customer's rupee wallet inside the bot; it can never go below zero.
   router.post('/ctl/users/:uid/balance', async (req, res) => {

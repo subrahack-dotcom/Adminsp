@@ -1,6 +1,7 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { SaveSwitches, Toggle, sendTogether, useAdmin, useAdminQuery, useSwitches } from "@/components/admin/core";
 import { OwnStock } from "./bot-own-stock";
+import { PricePresets } from "./bot-price-presets";
 import { em } from "./emoji";
 import { Busy, EmptyBox, LoadError, Loading, PriceMoveTag, priceText, rupee, useShopAction } from "./shared";
 import { EmojiPickButton } from "./bot-emojis";
@@ -110,6 +111,7 @@ export function ProductsTab({ base }: { base: string }) {
     {withDefault.length ? <div data-testid="reseller-default" style={{ marginBottom: 12 }}>
       <button className="btn ghost" style={{ margin: "0 0 6px" }} disabled={busy !== null} onClick={() => void applyDefault()}><Busy on={busy === "reseller-default"}>{em("🏷")} USE DEFAULT RESELLER PRICE</Busy></button>
       <div className="note">Sets the reseller price of every plan to the default the shop gives it ({withDefault.length} plan{withDefault.length === 1 ? "" : "s"}), in one tap. You can still type your own reseller price for any plan afterwards.</div></div> : null}
+    <PricePresets base={base} unsaved={Object.keys(draft).length > 0} onUsed={() => setDraft({})} />
     <OwnStock base={base} />
     <div className="sec">ALL PRODUCTS IN YOUR BOT</div>
     <div className="inp" style={{ marginBottom: 12 }}><input placeholder="🔍 Search product or plan…" aria-label="Search product or plan" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} /></div>

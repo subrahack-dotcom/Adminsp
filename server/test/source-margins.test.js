@@ -163,3 +163,14 @@ test('a supplier duration is shown in a tidy spelling and stays in the same marg
     assert.equal(durationGroup(neat).key,durationGroup(raw).key);
   }
 });
+
+test('a Load from the parent shop saves "DaYs" as "Days" by itself', {skip:!REAL}, async()=>{
+  const products=[{product_id:1,product_name:'Parent Key',duration:'1 DaYs',price_usd:2},{product_id:2,product_name:'Parent Key',duration:'30 DaYs',price_usd:9}];
+  const fetcher=async()=>({ok:true,status:200,json:async()=>({ok:true,data:{products}})});
+  const {agent,pool}=await harness({fetcher});
+  await write(agent,'put','/api/admin/sources/upstream',{url:'https://provider.test',token:'test',markupPct:0,markupFixed:0}).expect(200);
+  assert.ok(!JSON.stringify((await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body).includes('DaYs'));
+  await write(agent,'post','/api/admin/sources/upstream/sync',{}).expect(200);
+  const labels=(await pool.query("SELECT pl.label FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source='upstream' ORDER BY pl.cost_cents")).rows.map(r=>r.label);
+  assert.deepEqual(labels,['1 Day','30 Days']);
+});

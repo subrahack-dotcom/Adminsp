@@ -1,9 +1,11 @@
+import { refusalKind, refusalTexts } from './refusals.js';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from './errors.js';
 import { readSettings, writeSetting } from './settings.js';
-import { marginFor } from './source-margins.js';
+import { marginFor, neatDuration } from './source-margins.js';
 import { pickedPrices, rawPrices, sourcePrices } from './source-prices.js';
 
+// A plan's shown name is the tidy spelling ("7 DaYs" -> "7 Days"), the same neatDuration rule as the Bantibhaiya load.
 // Parent Admin Shop connection. The token is stored server-side only and never returned to any client.
 export const UPSTREAM_KEYS = ['upstream_url', 'upstream_token', 'upstream_markup_pct', 'upstream_markup_fixed', 'upstream_markup_tiers', 'upstream_duration_margins', 'upstream_plan_margins'];
 export async function upstreamConfig(db) {
@@ -46,7 +48,12 @@ export async function upstreamCall(cfg, method, path, body, fetcher = fetch) {
       ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(10000) });
   } catch { throw new ApiError(502, UNAVAILABLE, 'Parent shop could not be reached'); }
   let json; try { json = await response.json(); } catch { throw new ApiError(502, UNAVAILABLE, 'Parent shop sent an unreadable answer'); }
-  if (!response.ok || json?.ok === false) throw new ApiError(502, UNAVAILABLE, `Parent shop: ${json?.error?.message ?? json?.error ?? `HTTP ${response.status}`}`.slice(0, 300));
+  if (!response.ok || json?.ok === false) {
+    const error = new ApiError(502, UNAVAILABLE, `Parent shop: ${json?.error?.message ?? json?.error ?? `HTTP ${response.status}`}`.slice(0, 300));
+    // A clear "out of stock" / "insufficient balance" from the supplier itself (never a 5xx): the one case an order is refunded by itself.
+    if (response.status < 500) error.refusal = refusalKind(refusalTexts(json));
+    throw error;
+  }
   return json.data ?? json;
 }
 
@@ -82,7 +89,7 @@ export async function catalogPreview(db, cfg, fetcher, detail = {}) {
     if (!itemValid(item)) continue;
     const name = itemName(item), row = byName.get(name) ?? previewRow(name, have.has(name.slice(0, 100)));
     const ref = String(item.product_id).slice(0, 100);
-    const label = String(item.duration ?? ref).trim().slice(0, 60) || ref;
+    const label = neatDuration(String(item.duration ?? ref)).slice(0, 60) || ref;
     const cost = usdCents(item), plan = saved.get(ref);
     row.plans++; row.off = row.off && isDisabled(item); noteChange(row, label, plan, cost); byName.set(name, row);
     (detail[name] ??= []).push({ label, values: rawPrices(UPSTREAM_PRICES, item) });
@@ -113,7 +120,7 @@ export async function syncCatalog(client, cfg, fetcher, { only = null, knownOnly
         product = { id };
       }
       productState.set(product.id, (productState.get(product.id) ?? true) && off);
-      const label = String(item.duration ?? ref).trim().slice(0, 60) || ref;
+      const label = neatDuration(String(item.duration ?? ref)).slice(0, 60) || ref;
       const plan = (await client.query('SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.source_plan_id=$2', ['upstream', ref])).rows[0];
       const margin = marginFor(cfg, label, plan?.id);
       // The margin is only read here, never written: a sync brings the parent's newest cost and keeps every saved margin.

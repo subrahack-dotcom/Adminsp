@@ -8,6 +8,7 @@ import { bestCoupon, buyAfterPayment, couponPricePaise, fulfilPurchase, newBuyNo
 import { queueAlert } from './alerts.js';
 import { checkDeposit, depositGateway, openDeposit, parseAmountPaise, paymentBlock } from './deposits.js';
 import { qrPng } from './qr.js';
+import { sendRoleBanner } from './role-banner.js';
 import { istDate, parseOdds, pickPrize, referralPct, resellerFeePaise, buyReseller, spinOnce, spinOpen } from './rewards.js';
 import { DIVIDER, escapeHtml, header, istDay, istMonth, maskName, rupees, smallCaps } from './format.js';
 import { ADMIN_ACTIONS, adminAction, adminText, adminWait } from './admin.js';
@@ -271,6 +272,8 @@ async function resellerBuy(ctx) {
   }
   if (done.problem === 'closed') return show(ctx, RESELLER_CLOSED, [BACK_MENU]);
   if (done.problem) { ctx.user.is_reseller = true; return resellerScreen(ctx); }
+  // The role banner (only when the bot owner switched it on) comes as a picture of its own, above the receipt.
+  await sendRoleBanner(ctx.tg, ctx.bot, ctx.user.tg_user_id, done.event);
   const text = [header('✅', 'RESELLER UNLOCKED'), '', `— 💵 Paid: <b>${rupees(done.fee)}</b>`, `— 💼 New balance: <b>${rupees(done.wallet)}</b>`, '', '💎 <b>You are now a reseller!</b> Reseller prices are active.'].join('\n');
   return show(ctx, text, [[green('Shop Now', 'shop')], BACK_MENU]);
 }

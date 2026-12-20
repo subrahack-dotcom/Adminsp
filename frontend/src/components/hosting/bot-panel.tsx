@@ -43,7 +43,9 @@ function SalesTab({ base }: { base: string }) {
   </>;
 }
 
-const SWITCHES: [string, string][] = [["bot_maintenance", "Bot maintenance"], ["payment_maintenance", "Payment maintenance"], ["reseller_enabled", "Reseller system"], ["spin_enabled", "Lucky Spin"]];
+// The third entry is a line under the name. A switch the server does not send (an older server) is not shown and not saved.
+const SWITCHES: [string, string, string?][] = [["bot_maintenance", "Bot maintenance"], ["payment_maintenance", "Payment maintenance"], ["reseller_enabled", "Reseller system"],
+  ["reseller_banner", "Reseller banner", "Sends a picture banner to a user when they become a reseller, get the role back, or lose it."], ["spin_enabled", "Lucky Spin"]];
 const NEEDS: Record<"fampay" | "paytm", string> = { fampay: "fampay_api_key", paytm: "paytm_gateway_api_key" };
 function PaymentForm({ base, data }: { base: string; data: Settings }) {
   const { call } = useAdmin();
@@ -82,8 +84,8 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
       {save("payment", paymentKeys(gateway), { payment_provider: prov })}</div>}
     <div className="card"><h3>🏪 Shop details</h3>{inp("store_display_name", "Shop name", "Your shop name")}{inp("support_username", "Support username", "@yourusername", "Shown to your users on the Support button.")}
       {inp("usdt_rate", "USDT rate (₹ per $)", "83")}{inp("reseller_upgrade_price", "Reseller upgrade price (₹)", "250", "A user pays this once from their bot wallet to unlock your reseller prices. Needs the Reseller system switch on.")}{save("shop details", ["store_display_name", "support_username", "usdt_rate", "reseller_upgrade_price"])}</div>
-    <div className="card"><h3>{em("⚙")} Switches</h3>{SWITCHES.map(([k, label]) => <div className="sw" key={k}><div><b>{label}</b></div>
-      <button className={v[k] === "1" ? "tog on" : "tog"} role="switch" aria-checked={v[k] === "1"} aria-label={label} onClick={() => setV({ ...v, [k]: v[k] === "1" ? "0" : "1" })} /></div>)}{save("switches", SWITCHES.map(([k]) => k))}</div>
+    <div className="card"><h3>{em("⚙")} Switches</h3>{SWITCHES.filter(([k]) => k in data.settings).map(([k, label, hint]) => <div className="sw" key={k}><div style={{ minWidth: 0 }}><b>{label}</b>{hint ? <div className="note">{hint}</div> : null}</div>
+      <button className={v[k] === "1" ? "tog on" : "tog"} role="switch" aria-checked={v[k] === "1"} aria-label={label} onClick={() => setV({ ...v, [k]: v[k] === "1" ? "0" : "1" })} /></div>)}{save("switches", SWITCHES.map(([k]) => k).filter((k) => k in data.settings))}</div>
     <div className="card"><h3>{em("🎁")} Rewards</h3>
       {inp("referral_pct", "Referral commission (%)", "1", "What a user earns on each purchase made by people they invited. Empty = 1%.")}
       {inp("top_buyer_prize", "Top buyer prize (₹)", "0", "Shown on Top Buyers as the prize for #1. You give this prize yourself after the month ends. Empty = no prize line.")}

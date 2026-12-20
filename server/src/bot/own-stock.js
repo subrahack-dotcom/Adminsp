@@ -10,9 +10,10 @@ import { audit, idSchema, one } from '../validation.js';
 
 export const OWN_LIMITS = { products: 50, plans: 20, upload: 500, stock: 5000, key_length: 500 };
 
-/** The typed keys as they are stored: one per line, trimmed, empty lines dropped, each once. */
-export function cleanKeys(lines) {
-  const keys = [...new Set((Array.isArray(lines) ? lines : String(lines ?? '').split(/\r?\n/)).map(k => String(k).trim()).filter(Boolean))];
+/** The typed keys as they are stored: one per line, trimmed, empty lines dropped; each once unless `repeats` is kept (Duplicate alert). */
+export function cleanKeys(lines, repeats = false) {
+  const typed = (Array.isArray(lines) ? lines : String(lines ?? '').split(/\r?\n/)).map(k => String(k).trim()).filter(Boolean);
+  const keys = repeats ? typed : [...new Set(typed)];
   if (!keys.length) throw new ApiError(400, 'Paste at least one key, one per line');
   if (keys.length > OWN_LIMITS.upload) throw new ApiError(400, `Add at most ${OWN_LIMITS.upload} keys at a time`);
   if (keys.some(k => k.length > OWN_LIMITS.key_length)) throw new ApiError(400, `A key can be at most ${OWN_LIMITS.key_length} characters long`);
@@ -32,6 +33,29 @@ export async function ownCatalog(db, botId) {
 /** Locks the oldest unsold key of a plan for the purchase being made in this transaction; null when the plan has none left. */
 export async function lockOwnKey(client, botId, planId) {
   return (await client.query('SELECT id FROM bot_own_keys WHERE bot_id=$1 AND plan_id=$2 AND purchase_id IS NULL ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED', [botId, planId])).rows[0] ?? null;
+}
+/**
+ * Duplicate alert: which of the typed keys are duplicates, compared without letter case. A key is a duplicate when it is typed more
+ * than once in the list, or this bot already holds it in any plan, sold or unsold. Only this bot's keys are looked at, never another bot's.
+ * Returns [{ key, kind, where }] with at most 200 entries; kind is 'stock' (the bot already holds it) or 'list' (typed more than once), `where` says it in words.
+ */
+export async function findDuplicates(db, botId, keys) {
+  const out = [], seen = new Map();
+  for (const k of keys) seen.set(k.toLowerCase(), (seen.get(k.toLowerCase()) ?? 0) + 1);
+  const held = new Map((await db.query(`SELECT DISTINCT ON (lower(k.key_text)) lower(k.key_text) AS low,p.name,pl.label,(k.purchase_id IS NOT NULL) AS sold
+    FROM bot_own_keys k JOIN bot_own_plans pl ON pl.id=k.plan_id JOIN bot_own_products p ON p.id=pl.product_id
+    WHERE k.bot_id=$1 AND lower(k.key_text) = ANY($2::text[]) ORDER BY lower(k.key_text),k.purchase_id IS NOT NULL,k.id`, [botId, [...seen.keys()]])).rows.map(r => [r.low, r]));
+  const told = new Set();
+  for (const k of keys) {
+    const low = k.toLowerCase(); if (told.has(low)) continue;
+    const have = held.get(low);
+    if (have) out.push({ key: k, kind: 'stock', where: `Already in ${have.name} — ${have.label} (${have.sold ? 'sold' : 'in stock'})` });
+    else if (seen.get(low) > 1) out.push({ key: k, kind: 'list', where: `Typed ${seen.get(low)} times in this list` });
+    else continue;
+    told.add(low);
+    if (out.length >= 200) break;
+  }
+  return out;
 }
 export const giveOwnKey = (client, keyId, purchaseId) => client.query('UPDATE bot_own_keys SET purchase_id=$2,sold_at=now() WHERE id=$1', [keyId, purchaseId]);
 /** The key that was set aside for a purchase, or null. */
@@ -65,7 +89,8 @@ export function ownStockRoutes(router, pool, { logEvent }) {
       FROM bot_own_plans pl LEFT JOIN bot_plan_prices pr ON pr.bot_id=pl.bot_id AND pr.plan_id=pl.id WHERE pl.bot_id=$1 ORDER BY pl.created_at,pl.id`, [req.bot.id]);
     // hidden: the owner's own Hide switch (bot_products.hidden), the same one the product list below uses.
     const hidden = new Set((await pool.query('SELECT product_id FROM bot_products WHERE bot_id=$1 AND hidden', [req.bot.id])).rows.map(r => r.product_id));
-    res.json({ limits: OWN_LIMITS, products: products.rows.map(p => ({ id: p.id, name: p.name, hidden: hidden.has(p.id),
+    // bulk / dup_alert tell the website this server knows "Add many plans" and the Duplicate alert switch (with the owner's last choice).
+    res.json({ limits: OWN_LIMITS, bulk: true, dup_alert: req.bot.own_dup_alert !== false, products: products.rows.map(p => ({ id: p.id, name: p.name, hidden: hidden.has(p.id),
       plans: plans.rows.filter(pl => pl.product_id === p.id).map(pl => ({ id: pl.id, label: pl.label, price: Number(pl.price_paise) / 100, stock: Number(pl.stock), sold: Number(pl.sold) })) })) });
   });
   // A new product starts with its first plan and that plan's selling price; keys are added afterwards.
@@ -114,6 +139,28 @@ export function ownStockRoutes(router, pool, { logEvent }) {
     });
     res.status(201).json({ id });
   });
+  // Add many plans at once (owner's rule 2026-12-20: on the website, not in the bot). All of them are added, or none.
+  router.post('/ctl/own/:pid/plans/bulk', async (req, res) => {
+    const p = await product(req.bot, req.params.pid);
+    const { plans } = z.object({ plans: z.array(z.object({ label: nameInput, price: priceInput, reseller_price: priceInput.default(0) }).strict()).min(1).max(OWN_LIMITS.plans) }).strict().parse(req.body);
+    const names = plans.map(pl => pl.label.toLowerCase());
+    if (new Set(names).size !== names.length) throw new ApiError(400, 'Two plans in your list have the same name');
+    const added = await transaction(pool, async client => {
+      await client.query('SELECT id FROM bot_own_products WHERE id=$1 FOR UPDATE', [p.id]);
+      const have = (await client.query('SELECT label FROM bot_own_plans WHERE product_id=$1', [p.id])).rows;
+      if (have.length + plans.length > OWN_LIMITS.plans) throw new ApiError(409, `A product can have at most ${OWN_LIMITS.plans} plans (it has ${have.length} now)`);
+      const taken = plans.find(pl => have.some(h => h.label.toLowerCase() === pl.label.toLowerCase()));
+      if (taken) throw new ApiError(409, `This product already has a plan named "${taken.label}"`);
+      // One clock tick apart, so the plans keep the order they were typed in.
+      for (const [i, pl] of plans.entries()) {
+        const row = (await client.query("INSERT INTO bot_own_plans(id,bot_id,product_id,label,created_at) VALUES ($1,$2,$3,$4,now()+($5::int * interval '1 millisecond')) RETURNING id", [randomUUID(), req.bot.id, p.id, pl.label, i])).rows[0];
+        await savePrice(client, req.bot.id, row.id, pl.price, pl.reseller_price);
+      }
+      await logEvent(client, req.bot.id, `${plans.length} own plan(s) added to ${p.name}`);
+      return plans.length;
+    });
+    res.status(201).json({ added });
+  });
   router.delete('/ctl/own/plans/:planId', async (req, res) => {
     const pl = await plan(req.bot, req.params.planId);
     await transaction(pool, async client => {
@@ -123,20 +170,33 @@ export function ownStockRoutes(router, pool, { logEvent }) {
     });
     res.status(204).end();
   });
-  // Add keys: a key this plan already holds unsold is skipped, so pasting the same list twice does not sell a key twice.
+  // Add keys. `dup_alert` is the owner's Duplicate alert switch on the Add keys box (owner's rule 2026-12-20), remembered for next time:
+  //   true   any duplicate (typed twice, or already in this bot's stock or sold keys) stops the upload: nothing is added and the duplicates are sent back;
+  //   false  duplicates are allowed: every typed line is added as it is;
+  //   absent (an older website) a key this plan already holds unsold is skipped, as before.
   router.post('/ctl/own/plans/:planId/keys', async (req, res) => {
     const pl = await plan(req.bot, req.params.planId);
-    const keys = cleanKeys(z.object({ keys: z.array(z.string().max(2000)).max(OWN_LIMITS.upload * 2) }).strict().parse(req.body).keys);
+    const input = z.object({ keys: z.array(z.string().max(2000)).max(OWN_LIMITS.upload * 2), dup_alert: z.boolean().optional() }).strict().parse(req.body);
+    const alert = input.dup_alert;
+    const keys = cleanKeys(input.keys, alert !== undefined);
+    if (alert !== undefined && alert !== (req.bot.own_dup_alert !== false)) await pool.query('UPDATE hosted_bots SET own_dup_alert=$2 WHERE id=$1', [req.bot.id, alert]);
     const result = await transaction(pool, async client => {
+      // One upload at a time per bot, so two uploads cannot slip the same key past the alert.
+      await client.query('SELECT id FROM hosted_bots WHERE id=$1 FOR UPDATE', [req.bot.id]);
       await client.query('SELECT id FROM bot_own_plans WHERE id=$1 FOR UPDATE', [pl.id]);
-      const have = new Set((await client.query('SELECT key_text FROM bot_own_keys WHERE plan_id=$1 AND purchase_id IS NULL', [pl.id])).rows.map(r => r.key_text));
+      const unsold = (await client.query('SELECT key_text FROM bot_own_keys WHERE plan_id=$1 AND purchase_id IS NULL', [pl.id])).rows.map(r => r.key_text);
+      if (alert) {
+        const duplicates = await findDuplicates(client, req.bot.id, keys);
+        if (duplicates.length) return { added: 0, skipped: 0, stock: unsold.length, duplicates };
+      }
+      const have = alert === undefined ? new Set(unsold) : { has: () => false, size: unsold.length };
       const fresh = keys.filter(k => !have.has(k));
       if (have.size + fresh.length > OWN_LIMITS.stock) throw new ApiError(409, `A plan can hold at most ${OWN_LIMITS.stock} unsold keys`);
       if (fresh.length) await client.query('INSERT INTO bot_own_keys(bot_id,plan_id,key_text) SELECT $1,$2,k FROM unnest($3::text[]) WITH ORDINALITY AS t(k,n) ORDER BY n', [req.bot.id, pl.id, fresh]);
       if (fresh.length) await logEvent(client, req.bot.id, `${fresh.length} key(s) added to your own stock: ${pl.product_name} — ${pl.label}`);
       return { added: fresh.length, skipped: keys.length - fresh.length, stock: have.size + fresh.length };
     });
-    res.status(201).json(result);
+    res.status(result.duplicates ? 200 : 201).json(result);
   });
   // The unsold keys, oldest first (the order they are sold in). A delivered key is not listed: it belongs to its buyer.
   router.get('/ctl/own/plans/:planId/keys', async (req, res) => {

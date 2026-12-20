@@ -5,7 +5,11 @@ export type OwnLimits = typeof OWN_LIMITS;
 export type OwnPlan = { id: string; label: string; price: number; stock: number; sold: number };
 // hidden comes from a server that knows Hide for own products; an older server sends none.
 export type OwnProduct = { id: string; name: string; hidden?: boolean; plans: OwnPlan[] };
-export type OwnData = { limits?: OwnLimits; products: OwnProduct[] };
+// bulk and dup_alert come from a server that knows "Add many plans" and the Duplicate alert switch; an older server sends neither.
+export type OwnData = { limits?: OwnLimits; bulk?: boolean; dup_alert?: boolean; products: OwnProduct[] };
+/** A key the Duplicate alert stopped: kind "stock" = the bot already holds it (sold or unsold), "list" = typed more than once. */
+export type Duplicate = { key: string; kind: "stock" | "list"; where: string };
+export type NewPlan = { label: string; price: number; reseller_price: number };
 export type OwnKey = { id: string; key: string };
 
 const NAME_MAX = 60;
@@ -13,6 +17,19 @@ const PRICE_MAX = 9999999;
 
 /** The pasted keys as they are sent: one per line, trimmed, empty lines dropped, each once. */
 export const tidyKeys = (text: string): string[] => [...new Set(text.split(/\r?\n/).map((k) => k.trim()).filter(Boolean))];
+
+/** The pasted keys with repeats kept (for the Duplicate alert switch): one per line, trimmed, empty lines dropped. */
+export const rawKeys = (text: string): string[] => text.split(/\r?\n/).map((k) => k.trim()).filter(Boolean);
+/** How many lines repeat an earlier line of the list, whatever the letter case. */
+export function repeatCount(keys: string[]): number {
+  return keys.length - new Set(keys.map((k) => k.toLowerCase())).size;
+}
+/** The pasted text without the duplicates the server named: a key the bot already holds goes altogether, a key typed several times stays once. */
+export function withoutDuplicates(text: string, found: Duplicate[]): string {
+  const held = new Set(found.filter((d) => d.kind === "stock").map((d) => d.key.toLowerCase()));
+  const seen = new Set<string>();
+  return rawKeys(text).filter((k) => { const low = k.toLowerCase(); if (held.has(low) || seen.has(low)) return false; seen.add(low); return true; }).join("\n");
+}
 
 /** What is wrong with the pasted keys, in the owner's words, or null when they can be added. */
 export function keysProblem(keys: string[], limits: OwnLimits = OWN_LIMITS): string | null {
@@ -61,4 +78,27 @@ export function addPlanProblem(product: OwnProduct, label: string, price: string
   if (product.plans.length >= limits.plans) return `A product can have at most ${limits.plans} plans`;
   if (product.plans.some((pl) => pl.label.toLowerCase() === label.trim().toLowerCase())) return "This product already has a plan with this name";
   return planProblem(label, price, resellerPrice);
+}
+
+// One plan per line: "7 Days - 500 | 400" = name, user price, reseller price (optional). The name may hold a dash itself.
+const PLAN_LINE = /^(.+?)\s*[-–—=:]\s*₹?\s*(\d+(?:\.\d{1,2})?)\s*(?:\|\s*₹?\s*(\d+(?:\.\d{1,2})?))?\s*$/;
+/** The typed lines of "Add many plans" as plans, or what is wrong with them. Checks the same rules the server checks for the whole list. */
+export function parsePlanLines(text: string, product: OwnProduct, limits: OwnLimits = OWN_LIMITS): { plans: NewPlan[]; problem: string | null } {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const plans: NewPlan[] = [];
+  const fail = (problem: string) => ({ plans, problem });
+  if (!lines.length) return fail("Write at least one plan, like 7 Days - 500 | 400");
+  for (const [i, line] of lines.entries()) {
+    const found = PLAN_LINE.exec(line);
+    if (!found) return fail(`Line ${i + 1}: write it like 7 Days - 500 | 400 (name - user price | reseller price)`);
+    const label = (found[1] ?? "").trim(), price = found[2] ?? "", reseller = found[3] ?? "";
+    const problem = planProblem(label, price, reseller);
+    if (problem) return fail(`Line ${i + 1}: ${problem}`);
+    const low = label.toLowerCase();
+    if (plans.some((pl) => pl.label.toLowerCase() === low)) return fail(`Line ${i + 1}: "${label}" is in your list twice`);
+    if (product.plans.some((pl) => pl.label.toLowerCase() === low)) return fail(`Line ${i + 1}: this product already has a plan named "${label}"`);
+    plans.push({ label, price: typedPrice(price), reseller_price: typedPrice(reseller) });
+  }
+  if (product.plans.length + plans.length > limits.plans) return fail(`A product can have at most ${limits.plans} plans (it has ${product.plans.length} now)`);
+  return { plans, problem: null };
 }

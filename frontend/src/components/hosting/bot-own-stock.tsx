@@ -1,33 +1,68 @@
 import { useState } from "react";
-import { useAdmin, useAdminQuery } from "@/components/admin/core";
-import { OWN_LIMITS, addPlanProblem, keysProblem, productProblem, tidyKeys, typedPrice, type OwnData, type OwnKey, type OwnLimits, type OwnPlan, type OwnProduct } from "@/lib/own-stock";
+import { Toggle, useAdmin, useAdminQuery } from "@/components/admin/core";
+import { OWN_LIMITS, addPlanProblem, keysProblem, parsePlanLines, productProblem, rawKeys, repeatCount, tidyKeys, typedPrice, withoutDuplicates, type Duplicate, type OwnData, type OwnKey, type OwnLimits, type OwnPlan, type OwnProduct } from "@/lib/own-stock";
 import { em } from "./emoji";
 import { Busy, LoadError, Loading, rupee, useShopAction } from "./shared";
 
 const numInput = { type: "number", min: 0, step: "any", inputMode: "decimal" } as const;
 const planTitle = (product: OwnProduct, plan: OwnPlan) => `${product.name} — ${plan.label}`;
 
-/** Paste keys for one plan, one per line. A key the plan already holds unsold is skipped by the server. */
-export function AddKeysBox({ base, product, plan, limits }: { base: string; product: OwnProduct; plan: OwnPlan; limits: OwnLimits }) {
+/** Paste keys for one plan, one per line. `dupAlert` is the owner's last choice of the Duplicate alert switch; an older server sends none and the switch stays away. */
+export function AddKeysBox({ base, product, plan, limits, dupAlert }: { base: string; product: OwnProduct; plan: OwnPlan; limits: OwnLimits; dupAlert?: boolean | undefined }) {
   const { call, closeModal, toast } = useAdmin();
   const { act, busy } = useShopAction();
   const [text, setText] = useState("");
-  const keys = tidyKeys(text);
+  const [alertOn, setAlertOn] = useState(dupAlert ?? true);
+  const [found, setFound] = useState<Duplicate[]>([]);
+  const known = dupAlert !== undefined;
+  const keys = known ? rawKeys(text) : tidyKeys(text), repeats = known ? repeatCount(keys) : 0;
   async function add() {
     const problem = keysProblem(keys, limits);
     if (problem) return toast(problem, "bad");
-    let result = { added: 0, skipped: 0, stock: 0 };
-    const ok = await act("add", async () => { result = await call<typeof result>("POST", `${base}/ctl/own/plans/${plan.id}/keys`, { body: { keys } }); });
+    let result: { added: number; skipped: number; stock: number; duplicates?: Duplicate[] } = { added: 0, skipped: 0, stock: 0 };
+    const ok = await act("add", async () => { result = await call<typeof result>("POST", `${base}/ctl/own/plans/${plan.id}/keys`, { body: known ? { keys, dup_alert: alertOn } : { keys } }); });
     if (!ok) return;
+    const stopped = result.duplicates ?? [];
+    if (stopped.length) { setFound(stopped); return toast(`${stopped.length} duplicate key${stopped.length === 1 ? "" : "s"} found. Nothing was added. Remove ${stopped.length === 1 ? "it" : "them"} and add again.`, "bad"); }
     toast(`${result.added} key${result.added === 1 ? "" : "s"} added${result.skipped ? ` · ${result.skipped} already in stock, skipped` : ""} · ${result.stock} in stock now`, "ok");
     closeModal();
   }
   return <>
     <h3>{em("📦")} Add keys</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{planTitle(product, plan)} · {plan.stock} in stock</div>
-    <textarea className="tx" style={{ height: 180, margin: "10px 0 6px", padding: 10, fontFamily: "monospace", fontSize: 13 }} placeholder={"One key per line\nKEY-AAAA-1111\nKEY-BBBB-2222"} aria-label="Keys, one per line" autoComplete="off" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
+    {known ? <div className="sw" style={{ marginTop: 10 }}><div style={{ minWidth: 0 }}><b>Duplicate alert</b><div className="note">{alertOn ? "On: a key you typed twice, or one this bot already has (in stock or sold), stops the upload so you can remove it." : "Off: duplicate keys are added as they are."}</div></div>
+      <Toggle label="Duplicate alert" on={alertOn} onChange={(next) => { setAlertOn(next); setFound([]); }} /></div> : null}
+    <textarea className="tx" style={{ height: 180, margin: "10px 0 6px", padding: 10, fontFamily: "monospace", fontSize: 13 }} placeholder={"One key per line\nKEY-AAAA-1111\nKEY-BBBB-2222"} aria-label="Keys, one per line" autoComplete="off" spellCheck={false} value={text} onChange={(e) => { setText(e.target.value); setFound([]); }} />
     <div className="note" style={keys.length > limits.upload ? { color: "#fca5a5" } : undefined}>{keys.length} key{keys.length === 1 ? "" : "s"} · at most {limits.upload} at a time. Each sale gives the customer the oldest key first.</div>
+    {repeats && !found.length ? <div className="note" data-testid="repeat-note" style={{ color: alertOn ? "#fca5a5" : undefined }}>{em("⚠")} {repeats} line{repeats === 1 ? "" : "s"} in this list repeat{repeats === 1 ? "s" : ""} another line.</div> : null}
+    {found.length ? <div role="alert" data-testid="duplicates" style={{ marginTop: 8, padding: 10, borderRadius: 12, border: "1px solid #ef4444", background: "rgba(239,68,68,.12)" }}>
+      <b style={{ color: "#fca5a5" }}>{em("⚠")} {found.length} DUPLICATE KEY{found.length === 1 ? "" : "S"} · NOTHING WAS ADDED</b>
+      <div style={{ maxHeight: 150, overflowY: "auto", margin: "8px 0" }}>{found.map((d) => <div key={d.key} style={{ marginBottom: 6 }}><code style={{ fontSize: 12, overflowWrap: "anywhere", color: "#fca5a5" }}>{d.key}</code><div className="note">{d.where}</div></div>)}</div>
+      <button className="ib r" style={{ height: 36 }} onClick={() => { setText(withoutDuplicates(text, found)); setFound([]); }}>Remove duplicates from my list</button>
+    </div> : null}
     <div className="row" style={{ marginTop: 12 }}><button className="btn ghost" style={{ margin: 0 }} onClick={closeModal}>Cancel</button>
       <button className="btn" style={{ margin: 0 }} disabled={busy !== null} onClick={() => void add()}><Busy on={busy === "add"} text="ADDING">Add keys</Busy></button></div>
+  </>;
+}
+
+/** Add many plans to one own product at once: one plan per line, "name - user price | reseller price". All are added, or none. */
+export function BulkPlansBox({ base, product, limits }: { base: string; product: OwnProduct; limits: OwnLimits }) {
+  const { call, closeModal, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  const [text, setText] = useState("");
+  const parsed = parsePlanLines(text, product, limits);
+  async function add() {
+    if (parsed.problem) return toast(parsed.problem, "bad");
+    const n = parsed.plans.length;
+    if (await act("bulk", () => call("POST", `${base}/ctl/own/${product.id}/plans/bulk`, { body: { plans: parsed.plans } }), `${n} plan${n === 1 ? "" : "s"} added`)) closeModal();
+  }
+  return <>
+    <h3>{em("＋")} Add many plans</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{product.name} · {product.plans.length} of {limits.plans} plans used</div>
+    <div className="note" style={{ marginTop: 8 }}>One plan per line: <b>name - user price | reseller price</b>. The reseller price is optional.</div>
+    <textarea className="tx" style={{ height: 160, margin: "8px 0 6px", padding: 10, fontFamily: "monospace", fontSize: 13 }} placeholder={"1 Day - 100 | 80\n7 Days - 500 | 400\n30 Days - 1500"} aria-label="Plans, one per line" autoComplete="off" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
+    {text.trim() ? parsed.problem ? <div className="note" role="alert" style={{ color: "#fca5a5" }}>{parsed.problem}</div>
+      : <div data-testid="bulk-preview">{parsed.plans.map((pl) => <div className="sw" style={{ marginBottom: 4 }} key={pl.label}><b style={{ fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>{pl.label}</b><span className="note" style={{ flex: "none" }}>user {rupee(pl.price)}{pl.reseller_price ? ` · reseller ${rupee(pl.reseller_price)}` : ""}</span></div>)}</div> : null}
+    <div className="row" style={{ marginTop: 12 }}><button className="btn ghost" style={{ margin: 0 }} onClick={closeModal}>Cancel</button>
+      <button className="btn" style={{ margin: 0 }} disabled={busy !== null} onClick={() => void add()}><Busy on={busy === "bulk"} text="ADDING">Add plans</Busy></button></div>
   </>;
 }
 
@@ -49,7 +84,7 @@ export function KeysBox({ base, product, plan }: { base: string; product: OwnPro
   </>;
 }
 
-function OwnProductCard({ base, product, limits }: { base: string; product: OwnProduct; limits: OwnLimits }) {
+function OwnProductCard({ base, product, limits, bulk, dupAlert }: { base: string; product: OwnProduct; limits: OwnLimits; bulk: boolean; dupAlert?: boolean | undefined }) {
   const { call, openModal, toast } = useAdmin();
   const { act, busy } = useShopAction();
   const [add, setAdd] = useState({ label: "", price: "", reseller: "" });
@@ -71,7 +106,7 @@ function OwnProductCard({ base, product, limits }: { base: string; product: OwnP
         <div style={{ minWidth: 0 }}><b style={{ fontSize: 13, overflowWrap: "anywhere" }}>{pl.label}</b> <span className={`tag ${pl.stock ? "g" : "r"}`}>{pl.stock ? `${pl.stock} IN STOCK` : "OUT OF STOCK"}</span>
           <div className="note">{pl.price ? rupee(pl.price) : "no price - hidden"} · sold {pl.sold}</div></div>
         <div className="row" style={{ marginTop: 6, gap: 6, flexWrap: "wrap" }}>
-          <button className="ib g" style={{ height: 34 }} aria-label={`Add keys to ${planTitle(p, pl)}`} onClick={() => openModal(<AddKeysBox base={base} product={p} plan={pl} limits={limits} />)}>{em("＋")} Add keys</button>
+          <button className="ib g" style={{ height: 34 }} aria-label={`Add keys to ${planTitle(p, pl)}`} onClick={() => openModal(<AddKeysBox base={base} product={p} plan={pl} limits={limits} dupAlert={dupAlert} />)}>{em("＋")} Add keys</button>
           <button className="ib" style={{ height: 34 }} aria-label={`View keys of ${planTitle(p, pl)}`} onClick={() => openModal(<KeysBox base={base} product={p} plan={pl} />)}>View keys</button>
           <button className="ib r" style={{ height: 34 }} aria-label={`Delete plan ${planTitle(p, pl)}`} disabled={busy !== null} onClick={() => { if (window.confirm(`Delete the plan "${pl.label}"? Its ${pl.stock} unsold key${pl.stock === 1 ? "" : "s"} will be deleted too. Keys already delivered stay with the customers.`)) void act(`del-${pl.id}`, () => call("DELETE", `${base}/ctl/own/plans/${pl.id}`), "Plan deleted"); }}><Busy on={busy === `del-${pl.id}`}>Delete plan</Busy></button>
         </div></div>) : <div className="note" style={{ marginBottom: 8 }}>No plans yet. Add one below so customers can buy this product.</div>}
@@ -81,6 +116,7 @@ function OwnProductCard({ base, product, limits }: { base: string; product: OwnP
         <input className="tx" {...numInput} style={{ height: 38 }} placeholder="User ₹" aria-label={`New plan user price for ${p.name}`} value={add.price} onChange={(e) => setAdd({ ...add, price: e.target.value })} />
         <input className="tx" {...numInput} style={{ height: 38 }} placeholder="Reseller ₹" aria-label={`New plan reseller price for ${p.name}`} value={add.reseller} onChange={(e) => setAdd({ ...add, reseller: e.target.value })} />
         <button className="ib g" style={{ flex: "none", height: 38, padding: "0 12px" }} disabled={busy !== null} onClick={() => void addPlan()}><Busy on={busy === "plan"}>Add plan</Busy></button></div>
+      {bulk ? <button className="ib" style={{ height: 36, marginTop: 8 }} aria-label={`Add many plans to ${p.name}`} onClick={() => openModal(<BulkPlansBox base={base} product={p} limits={limits} />)}>{em("＋")} Add many plans at once</button> : null}
       <button className="ib r" style={{ height: 36, marginTop: 12 }} disabled={busy !== null} onClick={() => { if (window.confirm(`Delete "${p.name}" with all its plans and ${stock} unsold key${stock === 1 ? "" : "s"}? Keys already delivered stay with the customers.`)) void act("del", () => call("DELETE", `${base}/ctl/own/${p.id}`), "Product deleted"); }}><Busy on={busy === "del"}>Delete product</Busy></button>
     </div>
   </details>;
@@ -101,7 +137,7 @@ export function OwnStock({ base }: { base: string }) {
   return <div style={{ marginBottom: 14 }}>
     <div className="sec">MY OWN PRODUCTS</div>
     <div className="note" style={{ marginBottom: 10 }}>Sell products of your own with keys you upload. A sale gives the customer one of your keys at once, and nothing is taken from your shop wallet. Prices can be changed in the product list below.</div>
-    {!q.data ? (q.error ? <LoadError error={q.error} /> : <Loading />) : products.map((p) => <OwnProductCard key={p.id} base={base} product={p} limits={limits} />)}
+    {!q.data ? (q.error ? <LoadError error={q.error} /> : <Loading />) : products.map((p) => <OwnProductCard key={p.id} base={base} product={p} limits={limits} bulk={q.data?.bulk === true} dupAlert={q.data?.dup_alert} />)}
     {q.data ? <div className="card"><h3>{em("＋")} Add my own product</h3>
       <input className="tx" style={{ height: 40 }} placeholder="Product name, like Drop Client" aria-label="Own product name" maxLength={60} autoComplete="off" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
       <input className="tx" style={{ height: 40, marginTop: 6 }} placeholder="First plan, like 1 Month" aria-label="First plan name" maxLength={60} autoComplete="off" value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} />

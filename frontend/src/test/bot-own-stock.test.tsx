@@ -2,14 +2,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OWN_LIMITS, addPlanProblem, keysProblem, planProblem, productProblem, tidyKeys, typedPrice } from "@/lib/own-stock";
+import { OWN_LIMITS, addPlanProblem, keysProblem, parsePlanLines, planProblem, productProblem, rawKeys, repeatCount, tidyKeys, typedPrice, withoutDuplicates } from "@/lib/own-stock";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), toast: vi.fn(), openModal: vi.fn(), closeModal: vi.fn(), data: {} as Record<string, unknown> }));
 vi.mock("@/components/admin/core", () => ({
   useAdmin: () => ({ call: mocks.call, toast: mocks.toast, openModal: mocks.openModal, closeModal: mocks.closeModal }),
   useAdminQuery: (path: string) => ({ data: mocks.data[path], error: null }),
+  Toggle: ({ on, onChange, label }: { on: boolean; onChange: (next: boolean) => void; label: string }) => <button role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)} />,
 }));
-import { AddKeysBox, KeysBox, OwnStock } from "@/components/hosting/bot-own-stock";
+import { AddKeysBox, BulkPlansBox, KeysBox, OwnStock } from "@/components/hosting/bot-own-stock";
+import { PricePresets } from "@/components/hosting/bot-price-presets";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); mocks.data = {}; });
 const base = "/hosting/bots/b1";
@@ -139,5 +141,98 @@ describe("Manage My Shop → Products → My own products", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
     expect(confirm).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("DELETE", `${base}/ctl/own/plans/pl1/keys`, { query: { all: "yes" } }));
+  });
+});
+
+describe("Duplicate alert, many plans at once and price presets (owner's rules, 2026-12-20)", () => {
+  it("keeps repeats for the alert, counts them, and removes only what the server named", () => {
+    expect(rawKeys(" A \n\na\nB\nA")).toEqual(["A", "a", "B", "A"]);
+    expect(repeatCount(["A", "a", "B", "A"])).toBe(2);
+    expect(withoutDuplicates("A\na\nB\nC\nc", [{ key: "A", kind: "list", where: "" }, { key: "b", kind: "stock", where: "" }])).toBe("A\nC");
+  });
+  it("with the alert on, duplicates stop the upload, are listed where they are, and one tap takes them out of the list", async () => {
+    mocks.call.mockResolvedValueOnce({ added: 0, skipped: 0, stock: 2, duplicates: [{ key: "KEY-A", kind: "stock", where: "Already in Netflix — 1 Month (sold)" }, { key: "KEY-B", kind: "list", where: "Typed 2 times in this list" }] });
+    show(<AddKeysBox base={base} product={product} plan={plan} limits={OWN_LIMITS} dupAlert={true} />);
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Keys, one per line");
+    fireEvent.change(box, { target: { value: "KEY-A\nKEY-B\nkey-b\nKEY-C" } });
+    expect(screen.getByTestId("repeat-note").textContent).toContain("1 line in this list repeats another line");
+    fireEvent.click(screen.getByRole("button", { name: "Add keys" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/own/plans/pl1/keys`, { body: { keys: ["KEY-A", "KEY-B", "key-b", "KEY-C"], dup_alert: true } }));
+    await waitFor(() => expect(screen.getByTestId("duplicates").textContent).toContain("2 DUPLICATE KEYS · NOTHING WAS ADDED"));
+    expect(screen.getByText("Already in Netflix — 1 Month (sold)")).toBeTruthy();
+    expect(mocks.toast).toHaveBeenLastCalledWith("2 duplicate keys found. Nothing was added. Remove them and add again.", "bad");
+    expect(mocks.closeModal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove duplicates from my list" }));
+    expect(box.value).toBe("KEY-B\nKEY-C");
+    expect(screen.queryByTestId("duplicates")).toBeNull();
+  });
+  it("with the alert switched off, every typed line is sent as it is; an older server gets no switch", async () => {
+    mocks.call.mockResolvedValue({ added: 3, skipped: 0, stock: 5 });
+    show(<AddKeysBox base={base} product={product} plan={plan} limits={OWN_LIMITS} dupAlert={true} />);
+    fireEvent.click(screen.getByRole("switch", { name: "Duplicate alert" }));
+    fireEvent.change(screen.getByLabelText("Keys, one per line"), { target: { value: "K1\nK1\nK2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add keys" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/own/plans/pl1/keys`, { body: { keys: ["K1", "K1", "K2"], dup_alert: false } }));
+    await waitFor(() => expect(mocks.closeModal).toHaveBeenCalled());
+    cleanup();
+    show(<AddKeysBox base={base} product={product} plan={plan} limits={OWN_LIMITS} />);
+    expect(screen.queryByRole("switch", { name: "Duplicate alert" })).toBeNull();
+  });
+  it("reads many plans, one per line, and says which line is wrong", () => {
+    expect(parsePlanLines("1 Day - 100 | 80\n\n7 Days - 500\nPro-Max: 99.5 | 90", product)).toEqual({ problem: null, plans: [
+      { label: "1 Day", price: 100, reseller_price: 80 }, { label: "7 Days", price: 500, reseller_price: 0 }, { label: "Pro-Max", price: 99.5, reseller_price: 90 }] });
+    expect(parsePlanLines("", product).problem).toBe("Write at least one plan, like 7 Days - 500 | 400");
+    expect(parsePlanLines("1 Day - 100\n7 Days", product).problem).toBe("Line 2: write it like 7 Days - 500 | 400 (name - user price | reseller price)");
+    expect(parsePlanLines("1 Day - 0", product).problem).toBe("Line 1: Enter the selling price (₹), above 0");
+    expect(parsePlanLines("1 Day - 10\n1 day - 20", product).problem).toBe('Line 2: "1 day" is in your list twice');
+    expect(parsePlanLines("1 month - 10", product).problem).toBe('Line 1: this product already has a plan named "1 month"');
+    expect(parsePlanLines(Array.from({ length: 20 }, (_, i) => `P${i} - 5`).join("\n"), product).problem).toBe("A product can have at most 20 plans (it has 1 now)");
+  });
+  it("adds many plans in one request, and offers the button only when the server knows it", async () => {
+    mocks.call.mockResolvedValue({ added: 2 });
+    show(<BulkPlansBox base={base} product={product} limits={OWN_LIMITS} />);
+    fireEvent.click(screen.getByRole("button", { name: "Add plans" }));
+    expect(mocks.toast).toHaveBeenCalledWith("Write at least one plan, like 7 Days - 500 | 400", "bad");
+    fireEvent.change(screen.getByLabelText("Plans, one per line"), { target: { value: "7 Days - 500 | 400\n30 Days - 1500" } });
+    expect(screen.getByTestId("bulk-preview").textContent).toContain("7 Days");
+    fireEvent.click(screen.getByRole("button", { name: "Add plans" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/own/p1/plans/bulk`, { body: { plans: [{ label: "7 Days", price: 500, reseller_price: 400 }, { label: "30 Days", price: 1500, reseller_price: 0 }] } }));
+    cleanup();
+    mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, products: [product] };
+    show(<OwnStock base={base} />);
+    expect(screen.queryByRole("button", { name: "Add many plans to Netflix" })).toBeNull();
+    cleanup();
+    mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, bulk: true, dup_alert: true, products: [product] };
+    show(<OwnStock base={base} />);
+    expect(screen.getByRole("button", { name: "Add many plans to Netflix" })).toBeTruthy();
+  });
+  it("saves the bot's prices as a preset only when nothing is unsaved, uses one after a confirm, and stays away on an older server", async () => {
+    const used = vi.fn();
+    show(<PricePresets base={base} unsaved={false} onUsed={used} />);
+    expect(screen.queryByTestId("price-presets")).toBeNull();
+    cleanup();
+    mocks.data[`${base}/ctl/presets`] = { max: 20, presets: [{ id: "ps1", name: "Normal rates", plans: 4 }] };
+    mocks.call.mockResolvedValue({ plans: 4, set: 3, missing: 1 });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    show(<PricePresets base={base} unsaved={true} onUsed={used} />);
+    fireEvent.click(screen.getByRole("button", { name: "Save current prices" }));
+    expect(mocks.toast).toHaveBeenLastCalledWith("Give the preset a name, like VIP Rates", "bad");
+    fireEvent.change(screen.getByLabelText("Preset name"), { target: { value: " Sale " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save current prices" }));
+    expect(mocks.toast).toHaveBeenLastCalledWith("You typed prices that are not saved yet. Press Save prices first, then save the preset.", "bad");
+    expect(mocks.call).not.toHaveBeenCalled();
+    cleanup();
+    show(<PricePresets base={base} unsaved={false} onUsed={used} />);
+    fireEvent.change(screen.getByLabelText("Preset name"), { target: { value: " Sale " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save current prices" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/presets`, { body: { name: "Sale" } }));
+    fireEvent.click(screen.getByRole("button", { name: "Use preset Normal rates" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/presets/ps1/apply`, { body: {} }));
+    await waitFor(() => expect(used).toHaveBeenCalledTimes(1));
+    expect(mocks.toast).toHaveBeenLastCalledWith('3 prices set from "Normal rates" · 1 plan no longer in your shop, skipped', "ok");
+    confirm.mockReturnValue(false);
+    fireEvent.click(screen.getByRole("button", { name: "Use preset Normal rates" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete preset Normal rates" }));
+    expect(mocks.call).toHaveBeenCalledTimes(2);   // nothing without a yes
   });
 });

@@ -139,6 +139,8 @@ export async function fulfilPurchase(pool, fetcher, bot, purchase) {
     return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
   }
   if (result.status === 'completed' && result.key) return completePurchase(pool, bot, purchase.id, result.order_id, result.key);
+  // The shop gave the owner's money back by itself (out of stock there): the customer gets theirs back at once too.
+  if (result.status === 'refunded') return refundPurchase(pool, purchase.id, 'The shop could not deliver this key right now (out of stock). Nothing was taken from your shop wallet.');
   await pool.query("UPDATE bot_purchases SET seller_order_id=$2 WHERE id=$1 AND status='pending'", [purchase.id, result.order_id]);
   if (purchase.guild_id) {
     // The real shop may have finished the launch in its very first answer.
@@ -164,7 +166,13 @@ async function fulfilDirect(pool, fetcher, bot, purchase) {
     await logEvent(pool, bot.id, `The real admin shop gave no clear answer for ${purchase.item} (user ${purchase.tg_user_id}). Check it in Products → Waiting orders.`);
     return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
   }
-  if (answer.refused) return refundPurchase(pool, purchase.id, `Real admin shop: ${answer.message}`);
+  // Owner's rule (2026-12-20): money goes back by itself only when the real shop says out of stock or insufficient balance (or nothing was sent at all).
+  if (answer.refused && (answer.unsent || answer.kind)) return refundPurchase(pool, purchase.id, `Real admin shop: ${answer.message}`);
+  if (answer.refused) {
+    // Any other refusal waits for the bot owner, like an unclear answer.
+    await logEvent(pool, bot.id, `The real admin shop refused ${purchase.item} (user ${purchase.tg_user_id}): ${answer.message}. The customer's money is held; check it in Products → Waiting orders.`);
+    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+  }
   const data = answer.data;
   const key = !purchase.guild_id && Array.isArray(data?.keys) && typeof data.keys[0] === 'string' ? data.keys[0] : null;
   if (key) return completePurchase(pool, bot, purchase.id, null, key);

@@ -46,7 +46,7 @@ export function OrderHistory({ admin = false }: { admin?: boolean }) {
       {o.guild_id?<p className="note">Guild ID: {o.guild_id}</p>:null}
       {admin && o.review_note?<p className="note">Review: {o.review_note}</p>:null}
       {o.key ?? o.delivery?.key ? <div className="keys-box" style={{overflowWrap:"anywhere"}}>{o.key ?? o.delivery?.key}</div>:null}
-      {admin && o.upstream_state?<p className="note">API evidence: {o.upstream_state} (not a refund decision)</p>:null}
+      {admin && o.upstream_state?<p className="note">{o.upstream_state === "no_stock" ? "The supplier answered out of stock: refunded automatically." : o.upstream_state === "no_funds" ? "The supplier answered insufficient balance: refunded automatically. Top up your supplier account." : `API evidence: ${o.upstream_state} (not a refund decision)`}</p>:null}
       {admin && o.status === "pending"?<button className="btn sm" onClick={()=>openModal(<OrderReview order={o}/>)}>REVIEW ORDER</button>:null}
     </div>)}
     <Pager page={page} total={orders.data?.total ?? 0} limit={20} onPage={setPage}/>

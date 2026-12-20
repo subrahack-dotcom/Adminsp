@@ -81,17 +81,17 @@ export function resellerFeePaise(settings) {
 export async function buyReseller(pool, botId, tgUserId) {
   const done = await transaction(pool, async client => {
     const bot = (await client.query('SELECT settings FROM hosted_bots WHERE id=$1', [botId])).rows[0];
-    const user = (await client.query('SELECT wallet_paise,is_reseller FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2 FOR UPDATE', [botId, tgUserId])).rows[0];
+    const user = (await client.query('SELECT wallet_paise,is_reseller,was_reseller FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2 FOR UPDATE', [botId, tgUserId])).rows[0];
     const fee = resellerFeePaise(bot?.settings); const wallet = Number(user?.wallet_paise ?? 0);
     if (!user || user.is_reseller) return { problem: 'already', fee, wallet };
     if (fee <= 0) return { problem: 'closed', fee, wallet };
     if (wallet < fee) return { problem: 'short', fee, wallet };
-    await client.query('UPDATE bot_users SET wallet_paise=wallet_paise-$3,is_reseller=true WHERE bot_id=$1 AND tg_user_id=$2', [botId, tgUserId, fee]);
+    await client.query('UPDATE bot_users SET wallet_paise=wallet_paise-$3,is_reseller=true,was_reseller=true WHERE bot_id=$1 AND tg_user_id=$2', [botId, tgUserId, fee]);
     // Kept with the customer's other purchases, so it shows in their history and in the owner's sales.
     const orderId = randomUUID();
     await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,item,price_paise) VALUES ($1,$2,$3,$4,$5)', [orderId, botId, tgUserId, 'Reseller upgrade', fee]);
     await client.query('INSERT INTO bot_events(bot_id,line) VALUES ($1,$2)', [botId, `User ${tgUserId} unlocked reseller for ₹${(fee / 100).toFixed(2)}`]);
-    return { ok: true, fee, wallet: wallet - fee, orderId };
+    return { ok: true, fee, wallet: wallet - fee, orderId, event: user.was_reseller ? 'reactivated' : 'upgraded' };
   });
   // A payment like any other: the bot admin is told, after the upgrade itself is saved.
   if (done.ok) await queueAlert(pool, botId, 'payment', done.orderId, tgUserId, { price_paise: done.fee, paid_by: 'wallet', id: done.orderId, note: 'Reseller upgrade' });

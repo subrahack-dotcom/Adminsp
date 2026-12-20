@@ -22,7 +22,8 @@ function payload(body) {
   if (!(body?.photo instanceof Uint8Array)) return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const form = new FormData();
   for (const [key, value] of Object.entries(body)) {
-    if (key === 'photo') form.append(key, new Blob([value], { type: 'image/png' }), 'qr.png');
+    // A JPEG starts with FF D8 (the role banners); everything else here is a PNG (the payment QR).
+    if (key === 'photo') { const jpg = value[0] === 0xff && value[1] === 0xd8; form.append(key, new Blob([value], { type: jpg ? 'image/jpeg' : 'image/png' }), jpg ? 'photo.jpg' : 'qr.png'); }
     else form.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
   }
   return { body: form };

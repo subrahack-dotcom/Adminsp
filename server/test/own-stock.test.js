@@ -108,6 +108,88 @@ test('a reseller makes own products with plans and prices, uploads keys, sees st
   assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_plan_prices WHERE bot_id=$1', [t.bot.id])).rows[0].n), 0);
 });
 
+test('with Duplicate alert on, a key typed twice or already in the bot (any plan, sold or unsold) stops the upload and is named; with it off duplicates are added', async () => {
+  const t = await shop();
+  const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: 199 }).expect(201)).body;
+  const year = (await t.as.post(`${t.base}/ctl/own/${made.id}/plans`, { label: '1 Year', price: 999 }).expect(201)).body.id;
+  const keys = `${t.base}/ctl/own/plans/${made.plan_id}/keys`, yearKeys = `${t.base}/ctl/own/plans/${year}/keys`;
+  assert.equal((await own(t)).dup_alert, true);   // on until the owner switches it off
+  assert.deepEqual((await t.as.post(keys, { keys: ['NF-1', 'NF-2'], dup_alert: true }).expect(201)).body, { added: 2, skipped: 0, stock: 2 });
+  // Typed twice in one list (letter case does not matter): nothing is added.
+  let got = (await t.as.post(yearKeys, { keys: ['Y-1', 'y-1', 'Y-2'], dup_alert: true }).expect(200)).body;
+  assert.equal(got.added, 0); assert.deepEqual(got.duplicates, [{ key: 'Y-1', kind: 'list', where: 'Typed 2 times in this list' }]);
+  // Already in another plan of this bot.
+  got = (await t.as.post(yearKeys, { keys: ['Y-1', 'nf-2', 'Y-2'], dup_alert: true }).expect(200)).body;
+  assert.deepEqual(got.duplicates, [{ key: 'nf-2', kind: 'stock', where: 'Already in Netflix — 1 Month (in stock)' }]);
+  assert.equal((await own(t)).products[0].plans[1].stock, 0);
+  // A key that was sold is still a duplicate.
+  await t.pool.query("UPDATE bot_own_keys SET purchase_id=gen_random_uuid(),sold_at=now() WHERE bot_id=$1 AND key_text='NF-1'", [t.bot.id]);
+  got = (await t.as.post(keys, { keys: ['NF-1', 'NF-9'], dup_alert: true }).expect(200)).body;
+  assert.deepEqual(got.duplicates, [{ key: 'NF-1', kind: 'stock', where: 'Already in Netflix — 1 Month (sold)' }]);
+  // With the duplicates taken out, the rest goes in.
+  assert.deepEqual((await t.as.post(yearKeys, { keys: ['Y-1', 'Y-2'], dup_alert: true }).expect(201)).body, { added: 2, skipped: 0, stock: 2 });
+  // Alert off: the owner may add duplicates, every typed line goes in, and the choice is remembered.
+  assert.deepEqual((await t.as.post(yearKeys, { keys: ['Y-1', 'Y-1', 'NF-2'], dup_alert: false }).expect(201)).body, { added: 3, skipped: 0, stock: 5 });
+  assert.equal((await own(t)).dup_alert, false);
+  // Another bot's keys are never looked at: nothing here tells one owner what another owner holds.
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_own_keys WHERE bot_id=$1', [t.bot.id])).rows[0].n), 7);
+});
+
+test('many plans are added to an own product in one go, in the typed order, all or none', async () => {
+  const t = await shop();
+  const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Day', price: 100 }).expect(201)).body;
+  const bulk = `${t.base}/ctl/own/${made.id}/plans/bulk`;
+  assert.equal((await own(t)).bulk, true);
+  assert.deepEqual((await t.as.post(bulk, { plans: [{ label: '7 Days', price: 500, reseller_price: 400 }, { label: '30 Days', price: 1500 }] }).expect(201)).body, { added: 2 });
+  assert.deepEqual((await own(t)).products[0].plans.map(pl => [pl.label, pl.price]), [['1 Day', 100], ['7 Days', 500], ['30 Days', 1500]]);
+  const inShop = (await t.as.get(`${t.base}/ctl/products`).expect(200)).body.products.find(p => p.pid === made.id);
+  assert.deepEqual(inShop.plans.map(pl => pl.reseller_price), [0, 400, 0]);
+  // A name the product already has, or the same name twice in the list, adds nothing at all.
+  await t.as.post(bulk, { plans: [{ label: '60 Days', price: 2000 }, { label: '7 days', price: 1 }] }).expect(409);
+  await t.as.post(bulk, { plans: [{ label: '90 Days', price: 1 }, { label: '90 DAYS', price: 2 }] }).expect(400);
+  await t.as.post(bulk, { plans: [] }).expect(400);
+  await t.as.post(bulk, { plans: Array.from({ length: 18 }, (_, i) => ({ label: `P${i}`, price: 1 })) }).expect(409);   // 3 + 18 is over 20
+  assert.equal((await own(t)).products[0].plans.length, 3);
+  await t.other.post(bulk, { plans: [{ label: 'X', price: 1 }] }).expect(404);
+});
+
+test("a price preset keeps the bot's user and reseller prices under a name and puts them back in one tap; it is the bot owner's alone", async () => {
+  const t = await shop();
+  const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: 199, reseller_price: 150 }).expect(201)).body;
+  const year = (await t.as.post(`${t.base}/ctl/own/${made.id}/plans`, { label: '1 Year', price: 999 }).expect(201)).body.id;
+  const presets = `${t.base}/ctl/presets`;
+  const prices = async () => (await t.as.get(`${t.base}/ctl/products`).expect(200)).body.products.find(p => p.pid === made.id).plans.map(pl => [pl.price, pl.reseller_price]);
+  assert.deepEqual((await t.as.get(presets).expect(200)).body, { max: 20, presets: [] });
+  await t.as.post(presets, { name: '  ' }).expect(400);
+  const normal = (await t.as.post(presets, { name: 'Normal rates' }).expect(201)).body;
+  assert.deepEqual([normal.name, normal.plans, normal.replaced], ['Normal rates', 2, false]);
+  // New prices, saved as a second preset.
+  await t.as.post(`${t.base}/ctl/plans/${made.plan_id}`, { price: 149, reseller_price: 120 }).expect(200);
+  await t.as.post(`${t.base}/ctl/plans/${year}`, { price: 799, reseller_price: 700 }).expect(200);
+  const sale = (await t.as.post(presets, { name: 'Sale' }).expect(201)).body;
+  assert.deepEqual((await t.as.get(presets).expect(200)).body.presets.map(p => [p.name, p.plans]), [['Normal rates', 2], ['Sale', 2]]);
+  // Using the first preset puts both prices of both plans back.
+  assert.deepEqual((await t.as.post(`${presets}/${normal.id}/apply`).expect(200)).body, { ok: true, set: 2, missing: 0 });
+  assert.deepEqual(await prices(), [[199, 150], [999, 0]]);
+  assert.deepEqual((await t.as.post(`${presets}/${sale.id}/apply`).expect(200)).body, { ok: true, set: 2, missing: 0 });
+  assert.deepEqual(await prices(), [[149, 120], [799, 700]]);
+  // Saving under the same name (any capitals) replaces that preset, it does not add one.
+  await t.as.post(`${t.base}/ctl/plans/${year}`, { price: 899, reseller_price: 0 }).expect(200);
+  assert.equal((await t.as.post(presets, { name: 'SALE' }).expect(201)).body.replaced, true);
+  assert.equal((await t.as.get(presets).expect(200)).body.presets.length, 2);
+  // A plan that was deleted since is skipped; the rest is still set.
+  await t.as.del(`${t.base}/ctl/own/plans/${year}`).expect(204);
+  assert.deepEqual((await t.as.post(`${presets}/${normal.id}/apply`).expect(200)).body, { ok: true, set: 1, missing: 1 });
+  assert.deepEqual(await prices(), [[199, 150]]);
+  // Another seller can neither see, use nor delete it.
+  await t.other.get(presets).expect(404);
+  await t.other.post(`${presets}/${normal.id}/apply`).expect(404);
+  await t.other.del(`${presets}/${normal.id}`).expect(404);
+  await t.as.del(`${presets}/${sale.id}`).expect(204);
+  await t.as.post(`${presets}/${sale.id}/apply`).expect(404);
+  assert.deepEqual((await t.as.get(presets).expect(200)).body.presets.map(p => p.name), ['Normal rates']);
+});
+
 test('a sale from own stock gives the oldest uploaded key at once, takes nothing from the reseller\'s shop wallet, and stops selling when the keys run out', async () => {
   const t = await shop();
   const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: 199 }).expect(201)).body;

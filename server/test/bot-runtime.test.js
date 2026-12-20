@@ -1636,3 +1636,66 @@ test('details brought from an old bot show up: the admin sees phone, orders and 
   await t.update(t.press('orders')).expect(200);
   assert.match(lastEdit().text, /Admin credit · \+₹300\.00/); assert.doesNotMatch(lastEdit().text, /Purchase PA-7DA4/);
 });
+
+// Owner's rule (2026-12-20): the customer's money comes back by itself only when the API answers out of stock or insufficient balance.
+test('an API that answers out of stock or insufficient balance gives the customer the money back at once; any other answer keeps the order waiting', async () => {
+  const t = await hostedBot();
+  const lastEdit = () => t.fetcher.of('editMessageText').at(-1).body;
+  const planId = t.product.plans[0].id;
+  await mapUpstream(t.pool, t.product);
+  let answer = { status: 409, body: { ok: false, error: { message: 'Out of stock' } } };
+  t.fetcher.provider = async () => ({ ok: answer.status < 400, status: answer.status, json: async () => answer.body });
+  await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/plans/${planId}`, { price: 120, reseller_price: 100 }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  const owner = async () => Number((await t.pool.query("SELECT balance_cents FROM users WHERE username='bot_owner'")).rows[0].balance_cents);
+  const before = await owner();
+  const buy = async () => { await t.update(t.press(`payw:${planId}`)).expect(200); await t.update(t.press(confirmButton(lastEdit()))).expect(200); };
+  await buy();
+  assert.match(said(t).text, /Out of Stock!/); assert.match(said(t).text, /Your ₹120 has been returned to your wallet/);
+  assert.equal(await walletOf(t, t.from.id), 50000); assert.equal(await owner(), before);
+  answer = { status: 402, body: { ok: false, error: { code: 'INSUFFICIENT_BALANCE', message: 'Top up' } } };
+  await buy();
+  assert.equal(await walletOf(t, t.from.id), 50000); assert.equal(await owner(), before);
+  assert.deepEqual((await t.pool.query('SELECT status FROM bot_purchases WHERE bot_id=$1', [t.bot.id])).rows.map(r => r.status), ['refunded', 'refunded']);
+  await t.app.locals.botRuntime.sweep();   // nothing more moves afterwards
+  assert.equal(await walletOf(t, t.from.id), 50000);
+  // Any other answer: the payment is held and the order waits.
+  answer = { status: 400, body: { ok: false, error: { message: 'Something else' } } };
+  await buy();
+  assert.match(said(t).text, /ORDER RECEIVED/);
+  assert.equal(await walletOf(t, t.from.id), 38000);
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_orders WHERE bot_id=$1', [t.bot.id])).rows[0].n), 0);
+});
+
+test('the reseller banner is sent only when the bot owner switched it on: upgraded, deactivated, then reactivated', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  await t.update(t.text('/start')).expect(200);
+  const photos = () => t.fetcher.of('sendPhoto').filter(c => String(c.body.chat_id) === String(t.from.id));
+  const flags = on => t.as.post(`${base}/ctl/users/${t.from.id}/flags`, { is_reseller: on }).expect(200);
+  assert.equal((await t.as.get(`${base}/ctl/settings`).expect(200)).body.settings.reseller_banner, '0');
+  // Off: the role changes, nothing is sent.
+  assert.equal((await flags(true)).body.banner, false); await flags(false);
+  assert.equal(photos().length, 0);
+  await t.as.post(`${base}/ctl/settings`, { values: { reseller_banner: '1' } }).expect(200);
+  // The customer had the role before, so this is a reactivation.
+  assert.equal((await flags(true)).body.banner, true);
+  assert.match(photos().at(-1).body.caption, /ROLE REACTIVATED/);
+  await flags(true);   // unchanged: no second banner
+  assert.equal(photos().length, 1);
+  await flags(false);
+  assert.match(photos().at(-1).body.caption, /ROLE DEACTIVATED/); assert.equal(photos().length, 2);
+  // A ban switch alone never sends a banner.
+  await t.as.post(`${base}/ctl/users/${t.from.id}/flags`, { is_banned: false }).expect(200);
+  assert.equal(photos().length, 2);
+  // A customer who buys the upgrade in the bot for the first time gets "upgraded".
+  const other = { id: 555000222, first_name: 'Ravi', username: 'ravi_k' };
+  await t.update(person(other).text('/start')).expect(200);
+  await t.as.post(`${base}/ctl/settings`, { values: { reseller_enabled: '1', reseller_upgrade_price: '250' } }).expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=60000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, other.id]);
+  await t.update(person(other).press('rslb')).expect(200);
+  const sent = t.fetcher.of('sendPhoto').filter(c => String(c.body.chat_id) === String(other.id));
+  assert.equal(sent.length, 1); assert.match(sent[0].body.caption, /ROLE UPGRADED/);
+  assert.equal(sent[0].body.photo.type, 'image/jpeg'); assert.ok(sent[0].body.photo.size > 50000);
+});

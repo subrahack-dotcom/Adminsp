@@ -147,3 +147,20 @@ test('buying a loaded product debits the wallet once and delivers the supplier k
   const failed = await placeOrder(pool, req, { ...body, idempotency_key: 'banti-order-2' }, supplier({ key: '' }).fetcher);
   assert.equal(failed.status, 'pending'); assert.equal(await balance(), 736);
 });
+
+test('a Load saves "DaYs" as "Days" by itself, also on a plan loaded before, and a purchase still sends the supplier its own text', { skip: !REAL }, async () => {
+  const products = [{ product_id: 'P9', name: 'Gamma', status: 'active', durations: [{ duration: '1 DaYs', price_pro_credit: 1 }, { duration: '7 DaYs', price_pro_credit: 5 }] }];
+  const { fetcher } = supplier({ products });
+  const { agent, pool } = await harness({ fetcher });
+  await connect(agent);
+  await write(agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
+  assert.ok(!JSON.stringify((await agent.get('/api/admin/sources/banti/catalog').expect(200)).body).includes('DaYs'));
+  await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Gamma'] }).expect(200);
+  const plans = async () => (await pool.query("SELECT pl.label,pl.source_plan_id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.name='Gamma' ORDER BY pl.cost_cents")).rows.map(r => [r.label, r.source_plan_id]);
+  assert.deepEqual(await plans(), [['1 Day', '1 DaYs'], ['7 Days', '7 DaYs']]);
+  // A plan saved with the old spelling is put right by the next Load; a name the admin typed is kept.
+  await pool.query("UPDATE product_plans SET label=source_plan_id WHERE source_plan_id='1 DaYs'");
+  await pool.query("UPDATE product_plans SET label='One week' WHERE source_plan_id='7 DaYs'");
+  await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Gamma'] }).expect(200);
+  assert.deepEqual(await plans(), [['1 Day', '1 DaYs'], ['One week', '7 DaYs']]);
+});

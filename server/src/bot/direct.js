@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
+import { refusalKind, refusalTexts } from '../refusals.js';
 import { isDisabled, upstreamConfig, usdCents } from '../upstream.js';
 
 export const DIRECT_KEY = 'real_api_key';
@@ -17,17 +18,18 @@ export async function directConfig(db, bot) {
 /**
  * One call to the real shop with the bot owner's token. Three outcomes, kept apart because money depends on them:
  *  { data }               the real shop answered yes;
- *  { refused, message }   the real shop clearly said no (4xx, or ok: false): nothing was charged there;
+ *  { refused, message, kind }   the real shop clearly said no (4xx, or ok: false); kind is 'stock' or 'balance' when it said out of stock
+ *                         or insufficient balance (refusals.js), else ''. `unsent: true` when nothing was sent at all;
  *  throws                 no clear answer (unreachable, timeout, 5xx, unreadable): the order may or may not exist there.
  */
 export async function directCall(cfg, method, path, body, fetcher = fetch) {
-  if (!cfg.url || !cfg.token) return { refused: true, message: 'The real admin shop API is not connected' };
+  if (!cfg.url || !cfg.token) return { refused: true, unsent: true, kind: '', message: 'The real admin shop API is not connected' };
   const response = await fetcher(`${cfg.url}${path}`, { method, headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
     ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(10000) });
   if (response.status >= 500 || response.status < 200 || (response.status >= 300 && response.status < 400)) throw new Error(`real shop HTTP ${response.status}`);
   const json = await response.json();
   if (!json || typeof json !== 'object') throw new Error('real shop sent an unreadable answer');
-  if (response.status >= 400 || json.ok === false) return { refused: true, message: String(json?.error?.message ?? json?.error ?? json?.message ?? `HTTP ${response.status}`).slice(0, 200) };
+  if (response.status >= 400 || json.ok === false) return { refused: true, kind: refusalKind(refusalTexts(json)), message: String(json?.error?.message ?? json?.error ?? json?.message ?? `HTTP ${response.status}`).slice(0, 200) };
   return { data: json.data ?? json };
 }
 
