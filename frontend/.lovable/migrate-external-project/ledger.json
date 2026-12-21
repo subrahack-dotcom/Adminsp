@@ -1,0 +1,86 @@
+[
+ {
+  "capability": "website code (TanStack Start: routes, components, styles, tests)",
+  "source": "archive root",
+  "outcome": "copied into this project; TanStack versions of this project kept",
+  "status": "verified",
+  "next_action": "none (build OK, 235 website tests pass, sign-in page renders)"
+ },
+ {
+  "capability": "API server + Telegram bot runtime (Express, long-running)",
+  "source": "archive server/",
+  "outcome": "kept as files in server/; runs outside Lovable on the owner's Railway host",
+  "status": "preserved",
+  "next_action": "owner redeploys server/ on Railway for the two unreleased server versions"
+ },
+ {
+  "capability": "database schema (PostgreSQL, 60+ migrations in server/src/db/migrations)",
+  "source": "Railway Postgres",
+  "outcome": "stays on Railway by the owner's explicit instruction (2026-12-21); Lovable Cloud not used",
+  "status": "accepted",
+  "next_action": "none"
+ },
+ {
+  "capability": "records",
+  "source": "Railway Postgres",
+  "outcome": "stays on Railway by the owner's explicit instruction (2026-12-21); Lovable Cloud not used",
+  "status": "accepted",
+  "next_action": "none"
+ },
+ {
+  "capability": "auth identities and sessions (server-issued logins, 2FA, encrypted cookie on the website)",
+  "source": "API server",
+  "outcome": "kept; website signs in through the server",
+  "status": "pending",
+  "next_action": "verify sign-in once BACKEND_URL is set"
+ },
+ {
+  "capability": "authorization (admin, manager, seller, sub-seller roles)",
+  "source": "API server",
+  "outcome": "kept server-side",
+  "status": "preserved",
+  "next_action": "none"
+ },
+ {
+  "capability": "uploaded file bytes / media (welcome sound pointer, fonts, push icons)",
+  "source": "archive public/ and src/assets",
+  "outcome": "copied; welcome sound re-hosted as an asset of this project",
+  "status": "migrated",
+  "next_action": "hear it on a real sign-in"
+ },
+ {
+  "capability": "external providers (Telegram, payment gateways, supplier shops, web push)",
+  "source": "archive server/",
+  "outcome": "preserved in server/",
+  "status": "preserved",
+  "next_action": "none"
+ },
+ {
+  "capability": "public endpoints, webhooks, schedules (/api/telegram/:botId, /api/webhooks/famgateway, /api/v1, sweeps)",
+  "source": "archive server/",
+  "outcome": "unchanged on the Railway server; no caller URL changes",
+  "status": "preserved",
+  "next_action": "none"
+ },
+ {
+  "capability": "secrets BACKEND_URL, SESSION_SECRET",
+  "source": "owner",
+  "outcome": "BACKEND_URL and SESSION_SECRET set in this project",
+  "status": "set",
+  "next_action": "owner signs in to confirm"
+ },
+ {
+  "capability": "cutover (publish, domain)",
+  "source": "previous hosting",
+  "outcome": "not started",
+  "status": "pending",
+  "next_action": "owner publishes and points the domain when ready"
+ },
+ {
+  "capability": "verification",
+  "source": "-",
+  "outcome": "build OK; 241 website tests and 293 server tests pass; sign-in page checked in browser",
+  "status": "pending",
+  "next_action": "signed-in screens need the owner signing in"
+ }
+]
