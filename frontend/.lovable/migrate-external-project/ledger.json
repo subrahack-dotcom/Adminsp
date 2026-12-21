@@ -2,28 +2,28 @@
  {
   "capability": "website code (TanStack Start: routes, components, styles, tests)",
   "source": "archive root",
-  "outcome": "copied into this project; TanStack versions of this project kept",
+  "outcome": "copied into this project; this project's TanStack versions kept",
   "status": "verified",
-  "next_action": "none (build OK, 235 website tests pass, sign-in page renders)"
+  "next_action": "none (build OK, 243 website tests pass, sign-in page renders at phone size)"
  },
  {
   "capability": "API server + Telegram bot runtime (Express, long-running)",
   "source": "archive server/",
-  "outcome": "kept as files in server/; runs outside Lovable on the owner's Railway host",
+  "outcome": "kept unchanged as files in server/; runs outside Lovable on the owner's Railway host",
   "status": "preserved",
-  "next_action": "owner redeploys server/ on Railway for the two unreleased server versions"
+  "next_action": "owner redeploys server/ on Railway for unreleased server versions"
  },
  {
-  "capability": "database schema (PostgreSQL, 60+ migrations in server/src/db/migrations)",
-  "source": "Railway Postgres",
-  "outcome": "stays on Railway by the owner's explicit instruction (2026-12-21); Lovable Cloud not used",
+  "capability": "database schema (PostgreSQL, 62 migrations in server/src/db/migrations)",
+  "source": "Railway Postgres (per archive notes)",
+  "outcome": "stays on Railway by the owner's explicit answer (2026-12-21); Lovable Cloud not used",
   "status": "accepted",
   "next_action": "none"
  },
  {
   "capability": "records",
-  "source": "Railway Postgres",
-  "outcome": "stays on Railway by the owner's explicit instruction (2026-12-21); Lovable Cloud not used",
+  "source": "Railway Postgres (per archive notes)",
+  "outcome": "stays on Railway by the owner's explicit answer (2026-12-21); Lovable Cloud not used",
   "status": "accepted",
   "next_action": "none"
  },
@@ -32,7 +32,7 @@
   "source": "API server",
   "outcome": "kept; website signs in through the server",
   "status": "pending",
-  "next_action": "verify sign-in once BACKEND_URL is set"
+  "next_action": "owner signs in to confirm (a wrong login is correctly refused by the server through the website)"
  },
  {
   "capability": "authorization (admin, manager, seller, sub-seller roles)",
@@ -44,7 +44,7 @@
  {
   "capability": "uploaded file bytes / media (welcome sound pointer, fonts, push icons)",
   "source": "archive public/ and src/assets",
-  "outcome": "copied; welcome sound re-hosted as an asset of this project",
+  "outcome": "fonts and icons copied; welcome sound re-hosted as an asset of this project",
   "status": "migrated",
   "next_action": "hear it on a real sign-in"
  },
@@ -56,18 +56,18 @@
   "next_action": "none"
  },
  {
-  "capability": "public endpoints, webhooks, schedules (/api/telegram/:botId, /api/webhooks/famgateway, /api/v1, sweeps)",
+  "capability": "public endpoints, webhooks, schedules (/api/telegram/:botId, /api/webhooks/famgateway, /api/v1, /pay/:id, sweeps)",
   "source": "archive server/",
-  "outcome": "unchanged on the Railway server; no caller URL changes",
+  "outcome": "unchanged on the existing server; no caller URL changes",
   "status": "preserved",
   "next_action": "none"
  },
  {
   "capability": "secrets BACKEND_URL, SESSION_SECRET",
   "source": "owner",
-  "outcome": "BACKEND_URL and SESSION_SECRET set in this project",
+  "outcome": "SESSION_SECRET newly generated; BACKEND_URL set to the server address named in the archive notes",
   "status": "set",
-  "next_action": "owner signs in to confirm"
+  "next_action": "owner confirms the server address is right"
  },
  {
   "capability": "cutover (publish, domain)",
@@ -79,7 +79,7 @@
  {
   "capability": "verification",
   "source": "-",
-  "outcome": "build OK; 241 website tests and 293 server tests pass; sign-in page checked in browser",
+  "outcome": "build OK; 243 website tests pass; sign-in page checked in browser and reaches the live server; server tests not run here (need a Postgres)",
   "status": "pending",
   "next_action": "signed-in screens need the owner signing in"
  }

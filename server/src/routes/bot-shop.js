@@ -33,7 +33,9 @@ const TEXT_KEYS = { store_display_name: 40, support_username: 64, usdt_rate: 12,
 // Settings that must be a number, with the largest value each may take.
 const NUMBER_KEYS = { usdt_rate: 99999999, reseller_upgrade_price: 99999999, referral_pct: 50, top_buyer_prize: 99999999,
   spin_balance_pct: 100, spin_coupon_pct: 100, spin_balance_min: 1000, spin_balance_max: 1000, spin_coupon_min: 100, spin_coupon_max: 100 };
-const SWITCH_KEYS = ['bot_maintenance', 'payment_maintenance', 'reseller_enabled', 'reseller_banner', 'spin_enabled'];
+// pay_link: owner's rule (2026-12-22): the "Pay by link" button under a payment QR shows only while the bot owner turned it on in Payment
+// (UPI apps refuse a link payment to a personal UPI ID, so only an owner with a merchant UPI ID turns it on). Off unless saved as on.
+const SWITCH_KEYS = ['bot_maintenance', 'payment_maintenance', 'reseller_enabled', 'reseller_banner', 'spin_enabled', 'pay_link'];
 
 export const maskSecret = value => (value ? '••••••••' + String(value).slice(-4) : '');
 // Rupees typed on the screen <-> paise in the database.
@@ -59,8 +61,11 @@ export const defaultReseller = (costPaise, row) => (Number(row?.bot_reseller_pri
 export const priceMove = (now, loaded) => { const was = Number(loaded ?? 0); return !(was > 0) || !(now > 0) || now === was ? '' : now > was ? 'up' : 'down'; };
 // A product with any plan gone up says so first; else one that only got cheaper.
 export const productMove = moves => (moves.includes('up') ? 'up' : moves.includes('down') ? 'down' : '');
-// The admin's default bot prices (chosen at the supplier Load) for these plans. A bot on the real admin shop's API has none.
-const botDefaults = async (pool, bot, plans) => (directOn(bot) ? new Map() : new Map((await pool.query('SELECT id,bot_price_paise,bot_reseller_price_paise FROM product_plans WHERE id::text = ANY($1)', [plans.map(pl => String(pl.id))])).rows.map(r => [r.id, r])));
+// The default bot prices for these plans: the admin's (chosen at the supplier Load), or for a bot on the real admin shop's API
+// the real shop's own default user / reseller price saved at its last Load.
+const botDefaults = async (pool, bot, plans) => (directOn(bot)
+  ? new Map((await pool.query('SELECT id,default_price_paise AS bot_price_paise,default_reseller_paise AS bot_reseller_price_paise FROM bot_direct_plans WHERE bot_id=$1', [bot.id])).rows.map(r => [r.id, r]))
+  : new Map((await pool.query('SELECT id,bot_price_paise,bot_reseller_price_paise FROM product_plans WHERE id::text = ANY($1)', [plans.map(pl => String(pl.id))])).rows.map(r => [r.id, r])));
 const rupeeInput = z.number().min(0).max(9999999);
 const emojiInput = z.string().trim().max(80);
 const nameInput = z.string().trim().min(1).max(30);

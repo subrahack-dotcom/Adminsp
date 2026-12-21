@@ -67,13 +67,20 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
     const was = prov; setProv(next);
     if (!(await act(`use-${next}`, () => call("POST", `${base}/ctl/settings`, { body: { values: { payment_provider: next } } }), `${next === "fampay" ? "FamPay" : "Paytm"} is now active`))) setProv(was);
   }
+  // Owner's rule: the "Pay by link" button under a payment QR is the bot owner's own switch, off until they turn it on. UPI apps refuse a
+  // link payment to a personal UPI ID, so only an owner whose gateway pays to a merchant UPI ID turns it on. An older server sends no such switch.
+  const hasPayLink = "pay_link" in data.settings;
+  const payLink = hasPayLink ? <div className="sw" style={{ marginTop: 12 }}><div style={{ minWidth: 0 }}><b>Pay by link button</b>
+    <div className="note">Shows a Pay by link button under the payment QR in your bot. Turn it on only if your payment account has a merchant (business) UPI ID. With a personal UPI ID, UPI apps decline a payment opened from a link.</div></div>
+    <button className={v["pay_link"] === "1" ? "tog on" : "tog"} role="switch" aria-checked={v["pay_link"] === "1"} aria-label="Pay by link button" onClick={() => setV({ ...v, pay_link: v["pay_link"] === "1" ? "0" : "1" })} /></div> : null;
+  const payKeys = [...paymentKeys(gateway), ...(hasPayLink ? ["pay_link"] : [])];
   return <>
     {gateway === "famgateway" ? <div className="card"><h3>{em("💳")} Payment method</h3>
       <div className="note" style={{ marginBottom: 8 }}>Your users add balance through <b>FamGateway</b> (famgateway.in). The money goes to the FamGateway account connected to the API key you enter below.</div>
       <div className="sw" style={{ marginBottom: 6 }}><div style={{ minWidth: 0 }}><b>FamGateway</b><div className="note">{val("famgateway_api_key") ? "Details added" : em("⚠ Details missing - users cannot pay yet")}</div></div>
         <span className="tag g" style={{ flex: "none" }}>{em("✅ ACTIVE")}</span></div>
       {inp("famgateway_api_key", "FamGateway API key", "Paste your FamGateway key")}
-      {save("payment", paymentKeys(gateway))}</div> : <div className="card"><h3>{em("💳")} Payment method</h3>
+      {payLink}{save("payment", payKeys)}</div> : <div className="card"><h3>{em("💳")} Payment method</h3>
       <div className="note" style={{ marginBottom: 8 }}>Only the <b>ACTIVE</b> method is used when your users add balance. The money goes to the account connected to the API key you enter below. Each method (FamPay and Paytm) has its own key from your payment gateway.</div>
       {(["fampay", "paytm"] as const).map((k) => { const on = prov === k, ready = Boolean(val(NEEDS[k])); return <div className="sw" style={{ marginBottom: 6 }} key={k}>
         <div style={{ minWidth: 0 }}><b>{k === "fampay" ? "FamPay" : "Paytm"}</b><div className="note">{ready ? "Details added" : em(`⚠ Details missing${on ? " - users cannot pay yet" : ""}`)}</div></div>
@@ -81,7 +88,7 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
           <button className="ib" style={{ height: 34, flex: "none", padding: "0 12px" }} disabled={on} onClick={() => void activate(k)}>{on ? "Selected" : "Activate"}</button></div></div>; })}
       <div className={prov === "fampay" ? "" : "hide"}>{inp("fampay_api_key", "FamPay API key", "Paste your FamPay key")}</div>
       <div className={prov === "paytm" ? "" : "hide"}>{inp("paytm_gateway_api_key", "Paytm API key", "Paste your Paytm key")}</div>
-      {save("payment", paymentKeys(gateway), { payment_provider: prov })}</div>}
+      {payLink}{save("payment", payKeys, { payment_provider: prov })}</div>}
     <div className="card"><h3>🏪 Shop details</h3>{inp("store_display_name", "Shop name", "Your shop name")}{inp("support_username", "Support username", "@yourusername", "Shown to your users on the Support button.")}
       {inp("usdt_rate", "USDT rate (₹ per $)", "83")}{inp("reseller_upgrade_price", "Reseller upgrade price (₹)", "250", "A user pays this once from their bot wallet to unlock your reseller prices. Needs the Reseller system switch on.")}{save("shop details", ["store_display_name", "support_username", "usdt_rate", "reseller_upgrade_price"])}</div>
     <div className="card"><h3>{em("⚙")} Switches</h3>{SWITCHES.filter(([k]) => k in data.settings).map(([k, label, hint]) => <div className="sw" key={k}><div style={{ minWidth: 0 }}><b>{label}</b>{hint ? <div className="note">{hint}</div> : null}</div>
@@ -108,7 +115,7 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
       </>}</div>}
   </>;
 }
-function PaymentTab({ base }: { base: string }) {
+export function PaymentTab({ base }: { base: string }) {
   const q = useAdminQuery<Settings>(`${base}/ctl/settings`);
   if (!q.data) return q.error ? <LoadError error={q.error} /> : <Loading />;
   return <PaymentForm base={base} data={q.data} />;

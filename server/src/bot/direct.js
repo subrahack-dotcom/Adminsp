@@ -7,6 +7,8 @@ import { ApiError } from '../errors.js';
 import { refusalKind, refusalTexts } from '../refusals.js';
 import { isDisabled, UPSTREAM_TIMEOUT_MS, upstreamConfig, usdCents } from '../upstream.js';
 
+// The real shop's default user / reseller price is in rupees; kept in paise, 0 when it sent none (or something unreadable).
+export const rupeePaise = value => { const n = Number(value); return value !== null && value !== undefined && value !== '' && Number.isFinite(n) && n > 0 && n <= 10000000 ? Math.round(n * 100) : 0; };
 export const DIRECT_KEY = 'real_api_key';
 /** True when the admin allowed it for this bot AND the owner saved a token. */
 export const directOn = bot => Boolean(bot?.direct_api && bot.settings?.[DIRECT_KEY]);
@@ -56,9 +58,11 @@ export async function loadDirect(pool, fetcher, bot) {
       if (!/^\d{1,18}$/.test(ref) || !name || !Number.isFinite(cost) || cost < 0 || cost > 9999999999) continue;
       const product = (await client.query(`INSERT INTO bot_direct_products(id,bot_id,name) VALUES ($1,$2,$3)
         ON CONFLICT(bot_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id`, [randomUUID(), bot.id, name])).rows[0];
-      await client.query(`INSERT INTO bot_direct_plans(id,bot_id,product_id,ref,label,cost_cents,disabled,needs_guild_id,position) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-        ON CONFLICT(bot_id,ref) DO UPDATE SET product_id=EXCLUDED.product_id,label=EXCLUDED.label,cost_cents=EXCLUDED.cost_cents,disabled=EXCLUDED.disabled,needs_guild_id=EXCLUDED.needs_guild_id,position=EXCLUDED.position`,
-      [randomUUID(), bot.id, product.id, ref, (String(item.duration ?? ref).trim().slice(0, 60)) || ref, cost, isDisabled(item), item.needs_guild_id === true, position++]);
+      await client.query(`INSERT INTO bot_direct_plans(id,bot_id,product_id,ref,label,cost_cents,disabled,needs_guild_id,position,default_price_paise,default_reseller_paise) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        ON CONFLICT(bot_id,ref) DO UPDATE SET product_id=EXCLUDED.product_id,label=EXCLUDED.label,cost_cents=EXCLUDED.cost_cents,disabled=EXCLUDED.disabled,needs_guild_id=EXCLUDED.needs_guild_id,position=EXCLUDED.position,
+          default_price_paise=EXCLUDED.default_price_paise,default_reseller_paise=EXCLUDED.default_reseller_paise`,
+      [randomUUID(), bot.id, product.id, ref, (String(item.duration ?? ref).trim().slice(0, 60)) || ref, cost, isDisabled(item), item.needs_guild_id === true, position++,
+        rupeePaise(item.default_user_price), rupeePaise(item.default_reseller_price)]);
       seen.push(ref);
     }
     await client.query('UPDATE bot_direct_plans SET disabled=true WHERE bot_id=$1 AND NOT (ref = ANY($2::text[]))', [bot.id, seen]);

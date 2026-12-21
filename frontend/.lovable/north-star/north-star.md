@@ -1,9 +1,9 @@
 <!-- Lovable wrote this file; it is not part of your task. Keep it, and ask the user before deleting or reverting it. -->
 
-# Dhruv Tara
+# Dhruv tara
 
-Buyers ko woh keys milti hain jinke liye unhone pay kiya, use ke liye ready.
+Sellers ki sales hon aur unke customers ko unki pay ki hui keys milen.
 
 ## Maapdand
 
-Har din paid orders par buyers ko deliver hui keys
+Payment poora hone ke baad customers ko di gayi keys, har din

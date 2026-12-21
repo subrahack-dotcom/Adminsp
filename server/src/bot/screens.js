@@ -6,7 +6,7 @@ import { upstreamCall, upstreamConfig } from '../upstream.js';
 import { directConfig } from './direct.js';
 import { bestCoupon, buyAfterPayment, couponPricePaise, fulfilPurchase, newBuyNonce, reconcilePurchase, reservePurchase } from './purchases.js';
 import { queueAlert } from './alerts.js';
-import { checkDeposit, depositGateway, openDeposit, parseAmountPaise, paymentBlock } from './deposits.js';
+import { MIN_DEPOSIT_PAISE, checkDeposit, depositGateway, openDeposit, parseAmountPaise, paymentBlock } from './deposits.js';
 import { qrPng } from './qr.js';
 import { sendRoleBanner } from './role-banner.js';
 import { istDate, parseOdds, pickPrize, referralPct, resellerFeePaise, buyReseller, spinOnce, spinOpen } from './rewards.js';
@@ -288,6 +288,7 @@ const PAY_PROBLEMS = {
   bad_key: '⚠️ Payments are not set up in this shop yet. Please contact support.',
   busy: '⏳ Too many payments for this amount are waiting right now. Try a slightly different amount, or wait a few minutes.',
   too_many: '⏳ You already have payments waiting. Finish one, or wait a few minutes for them to expire.',
+  amount: '⚠️ This amount cannot be paid by UPI here. Please add balance and pay with your wallet.',
 };
 export const depositPaidText = (amountPaise, walletPaise) => [header('✅', 'PAYMENT RECEIVED'), '', `— 💵 Amount: <b>${rupees(amountPaise)}</b>`, `— 💼 New balance: <b>${rupees(walletPaise)}</b>`, '', 'Your wallet is ready. Happy shopping!'].join('\n');
 
@@ -307,6 +308,7 @@ export function depositExpiredMessage(deposit) {
 }
 
 // Shows one payment to the customer: the UPI QR to scan, or a Pay Now link when the gateway gave no UPI link.
+// Owner's rule (2026-12-22): the button below shows only while the bot owner's "Pay by link button" switch in Payment is on.
 // Owner's rule (2026-12-21): under the QR sits one "Pay by link" button: the gateway's own payment page when it has one, else this
 // server's /pay/<payment id> page, which opens the customer's UPI app with the same payment as the QR.
 // Owner's rule (2026-12-20): no "I Have Paid" and no Cancel under a QR. The payment is checked by itself every few
@@ -329,7 +331,11 @@ async function payScreen(ctx, amountPaise, fresh, item = null) {
   const remember = sent => (sent?.message_id ? ctx.pool.query('UPDATE bot_deposits SET message_id=$2 WHERE id=$1', [made.deposit.id, sent.message_id]) : null);
   // The amount to pay can be a few paise above what was asked for (see openDeposit); all of it reaches the wallet.
   const asked = amountPaise; amountPaise = Number(made.deposit.amount_paise);
-  const exact = amountPaise === asked ? [] : [`⚠️ Pay exactly <b>${rupees(amountPaise)}</b>. The full amount is added to your wallet.`];
+  // A plan under the smallest UPI payment is paid with that smallest payment; what is over the price stays in the wallet.
+  const over = item?.pricePaise ? amountPaise - item.pricePaise : 0;
+  const exact = over > 0 && item.pricePaise < MIN_DEPOSIT_PAISE
+    ? [`⚠️ UPI payments start at ${rupees(MIN_DEPOSIT_PAISE)}, so pay exactly <b>${rupees(amountPaise)}</b>. The extra ${rupees(over)} stays in your wallet.`]
+    : amountPaise === asked ? [] : [`⚠️ Pay exactly <b>${rupees(amountPaise)}</b>. The full amount is added to your wallet.`];
   if (made.upiLink) {
     const caption = [`💸 <b>${title}</b>`, `💰 Total Amount: <b>${rupees(amountPaise)}</b>`, `🆔 Ref ID: <code>${escapeHtml(made.deposit.gateway_order_id)}</code>`, ...exact, '',
       '📲 Scan this UPI QR with Paytm, PhonePe, or any UPI app.',
@@ -337,7 +343,7 @@ async function payScreen(ctx, amountPaise, fresh, item = null) {
         : '⚡ Payment is verified automatically. The amount is added to your wallet as soon as it is received.',
       `⏰ This order will expire in ${made.minutes} minutes.`].join('\n');
     try {
-      const link = made.paymentUrl || (ctx.payBase && made.deposit.upi_link ? `${ctx.payBase}/pay/${made.deposit.id}` : '');
+      const link = ctx.settings.pay_link !== '1' ? '' : made.paymentUrl || (ctx.payBase && made.deposit.upi_link ? `${ctx.payBase}/pay/${made.deposit.id}` : '');
       await remember(await ctx.tg('sendPhoto', { chat_id: ctx.chatId, photo: await qrPng(made.upiLink), caption, parse_mode: 'HTML',
         ...(link ? { reply_markup: { inline_keyboard: [[{ text: 'Pay by link ↗', url: link, style: 'success' }]] } } : {}) }));
       return;
@@ -488,7 +494,8 @@ async function payWithUpi(ctx, planId) {
   if (!found || found.product.maintenance) return planScreen(ctx, planId);
   const guild = found.plan.guild ? guildFor(ctx, found.plan) : '';
   if (found.plan.guild && !guild) return askGuild(ctx, found);
-  return payScreen(ctx, found.plan.paise, false, { planId: found.plan.id, guildId: guild, title: `${found.product.name.toUpperCase()} (${found.plan.label})` });
+  // Owner's report (2026-12-22): a ₹0.75 plan could not be paid by UPI, because no UPI payment is under ₹1.
+  return payScreen(ctx, Math.max(found.plan.paise, MIN_DEPOSIT_PAISE), false, { planId: found.plan.id, guildId: guild, pricePaise: found.plan.paise, title: `${found.product.name.toUpperCase()} (${found.plan.label})` });
 }
 
 async function depositStatus(ctx, id) {

@@ -379,7 +379,7 @@ test('Add Balance uses the bot owner\'s own gateway key and adds the money once,
   await t.update(t.press('amt:50')).expect(200);
   assert.equal(gw.created.length, 0);
   // The owner saves their key in Manage My Shop -> Payment; the demo bot's amount screen appears.
-  await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/settings`, { values: { fampay_api_key: 'owner-panelpay-key', payment_provider: 'fampay' } }).expect(200);
+  await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/settings`, { values: { fampay_api_key: 'owner-panelpay-key', payment_provider: 'fampay', pay_link: '1' } }).expect(200);
   await t.update(t.press('addbal')).expect(200);
   assert.deepEqual(last('editMessageText').reply_markup.inline_keyboard.map(r => r.map(b => b.text)), [['₹10', '₹20'], ['₹50', '₹100'], ['₹200', '₹500'], ['Custom Amount (INR)'], ['Back']]);
   // ₹50: an order for exactly 50.00 on the owner's account, shown as a QR picture to scan (not a link).
@@ -464,7 +464,7 @@ test('when the admin switches FamGateway on for a bot, PanelPay is hidden and Ad
   assert.deepEqual((await t.pool.query('SELECT status,gateway FROM bot_deposits WHERE bot_id=$1', [t.bot.id])).rows, [{ status: 'expired', gateway: 'panelpay' }]);
   await t.update(t.press('addbal')).expect(200);
   assert.match(last('editMessageText').text, /not set up in this shop yet/);
-  await t.as.post(`${base}/ctl/settings`, { values: { famgateway_api_key: 'owner-famgateway-key' } }).expect(200);
+  await t.as.post(`${base}/ctl/settings`, { values: { famgateway_api_key: 'owner-famgateway-key', pay_link: '1' } }).expect(200);
   assert.equal((await t.as.get(`${base}/ctl/settings`).expect(200)).body.settings.famgateway_api_key, '••••••••-key');
   // ₹50 goes to famgateway.in with the owner's key, never to PanelPay; the gateway asks for ₹50.03, shown as a QR.
   fam.extraPaise = 3;
@@ -969,6 +969,29 @@ test('a UPI payment for a plan delivers its key as soon as the money arrives, on
   assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_purchases')).rows[0].n), 1);
 });
 
+test('a plan cheaper than ₹1 is paid by UPI with ₹1: the key is delivered and the extra stays in the wallet', async () => {
+  const t = await hostedBot();
+  const fam = t.fetcher.fam; fam.key = 'owner-famgateway-key';
+  const planId = t.product.plans[0].id; const base = `/api/me/hosting/bots/${t.bot.id}`;
+  await write(t.agent, 'put', '/api/admin/settings', { inr_per_usd: 0.1 }).expect(200);   // the plan costs the bot owner under the price below
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 0.75, reseller_price: 0.75 }).expect(200);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/famgateway`, { on: true }).expect(200);
+  await t.as.post(`${base}/ctl/settings`, { values: { famgateway_api_key: 'owner-famgateway-key' } }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  await t.update(t.press(`payu:${planId}`)).expect(200);
+  const deposit = (await t.pool.query('SELECT * FROM bot_deposits ORDER BY created_at DESC,id LIMIT 1')).rows[0];
+  assert.equal(Number(deposit.amount_paise), 100); assert.equal(deposit.plan_id, planId);
+  const caption = t.fetcher.of('sendPhoto').at(-1).body.caption;
+  // The Pay by link button is off until the bot owner turns it on in Payment: under this QR sits no button.
+  assert.equal((await t.as.get(`${base}/ctl/settings`).expect(200)).body.settings.pay_link, '0');
+  assert.equal(t.fetcher.of('sendPhoto').at(-1).body.reply_markup, undefined);
+  assert.match(caption, /Total Amount: <b>₹1\.00<\/b>/); assert.match(caption, /UPI payments start at ₹1\.00, so pay exactly <b>₹1\.00<\/b>\. The extra ₹0\.25 stays in your wallet\./);
+  Object.assign(fam.orders.get(deposit.gateway_order_id), { status: 'success', utr: 'UTR1', amount: '1.00', payable_amount: '1.00' });
+  await t.pool.query('UPDATE bot_deposits SET checked_at=NULL'); await t.app.locals.botRuntime.payments();
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_purchases')).rows[0].n), 1);
+  assert.equal(await walletOf(t, t.from.id), 25);
+});
+
 test('a QR payment is checked by itself: only that very QR, paid with the exact amount, delivers the key, once; an unpaid QR expires after five minutes', async () => {
   const t = await hostedBot();
   const fam = t.fetcher.fam; fam.key = 'owner-famgateway-key';
@@ -982,6 +1005,7 @@ test('a QR payment is checked by itself: only that very QR, paid with the exact 
   const keysGiven = async () => Number((await t.pool.query('SELECT count(*) AS n FROM bot_purchases')).rows[0].n);
   const sweep = async () => { await t.pool.query('UPDATE bot_deposits SET checked_at=NULL'); await t.app.locals.botRuntime.payments(); };
   const open = async () => { await t.update(t.press(`payu:${planId}`)).expect(200); return (await t.pool.query('SELECT * FROM bot_deposits ORDER BY created_at DESC,id LIMIT 1')).rows[0]; };
+  await t.as.post(`${base}/ctl/settings`, { values: { pay_link: '1' } }).expect(200);   // the owner turned the Pay by link button on
 
   // Under the QR sits only Pay by link; this gateway has no page of its own, so the link is this server's page, which opens the UPI app. It promises five minutes.
   const first = await open();
@@ -989,6 +1013,8 @@ test('a QR payment is checked by itself: only that very QR, paid with the exact 
   assert.deepEqual(qr.reply_markup.inline_keyboard, [[{ text: 'Pay by link ↗', url: `${BASE}/pay/${first.id}`, style: 'success' }]]);
   const linkPage = await t.api.get(`/pay/${first.id}`).expect(200);
   assert.ok(linkPage.text.includes(`href="${first.upi_link.replaceAll('&', '&amp;')}"`)); assert.match(linkPage.text, /Pay ₹40\.00/);
+  // Some UPI apps refuse a payment opened from a link, so the page carries the same QR to save and scan from the gallery.
+  assert.match(linkPage.text, /<img src="data:image\/png;base64,[A-Za-z0-9+/=]+" alt="UPI QR for ₹40\.00">/); assert.match(linkPage.text, /download="upi-qr\.png">Save QR</);
   await t.api.get('/pay/00000000-0000-4000-8000-000000000000').expect(404);
   await t.api.get('/pay/not-an-id').expect(404); assert.match(qr.caption, /expire in 5 minutes/); assert.match(qr.caption, /delivered here after payment confirmation/);
   assert.ok(new Date(first.expires_at) - Date.now() <= 5 * 60000 + 2000);
@@ -1183,7 +1209,7 @@ test('a bot on the Real Admin Shop API loads the real shop\'s products at the re
     if (init.headers.Authorization !== 'Bearer owner-real-token') return reply({ ok: false, error: { message: 'Invalid token' } }, 401);
     if (url.endsWith('/catalog?include=glory')) return reply({ ok: true, data: { products: [
       { product_id: 71, product_name: 'Real Panel', duration: '1 Day', price_usd: 1.5 },
-      { product_id: 72, product_name: 'Real Panel', duration: '7 Days', price_usd: 4 },
+      { product_id: 72, product_name: 'Real Panel', duration: '7 Days', price_usd: 4, default_user_price: 150, default_reseller_price: 120 },
       { product_id: 80, product_name: 'Old Panel', duration: '1 Day', price_usd: 1, disabled: true }] } });
     if (url.endsWith('/generate')) {
       if (generate === 'key') return reply({ ok: true, data: { keys: ['REAL-KEY-1'] } });
@@ -1211,7 +1237,9 @@ test('a bot on the Real Admin Shop API loads the real shop\'s products at the re
   assert.equal(asked[0].auth, 'Bearer owner-real-token');
   const products = (await t.as.get(`${base}/ctl/products`).expect(200)).body.products;
   assert.deepEqual(products.map(p => [p.name, p.disabled, p.maintenance, p.plans.map(x => [x.duration, x.price, x.cost])]),
-    [['Old Panel', true, true, [['1 Day', 25, 25]]], ['Real Panel', false, false, [['1 Day', 37.5, 37.5], ['7 Days', 100, 100]]]]);
+    [['Old Panel', true, true, [['1 Day', 25, 25]]], ['Real Panel', false, false, [['1 Day', 37.5, 37.5], ['7 Days', 150, 100]]]]);
+  // The real shop's default user and reseller price are used where it sends them; a plan without them goes on sale at cost.
+  assert.deepEqual(products[1].plans.map(x => [x.reseller_price, x.default_reseller]), [[0, 0], [120, 120]]);
   // Loading again changes nothing; a price changed by hand goes back to the real shop's price on the next Load.
   const planId = products[1].plans[0].id;
   assert.equal((await t.as.post(`${base}/ctl/products/load`).expect(200)).body.added, 0);
