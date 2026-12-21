@@ -41,12 +41,14 @@ export const UPSTREAM_PRICES = [{ id: 'price_usd', unit: 'usd' }, { id: 'price',
 
 // Sellers, API users and bot customers must never learn where products come from: they get UNAVAILABLE, the main admin gets the real reason.
 export const UNAVAILABLE = 'This service is temporarily unavailable. Please try again later.';
+// A supplier may need well over 10 seconds to generate a key; cutting it off earlier leaves a paid order waiting for a person.
+export const UPSTREAM_TIMEOUT_MS = 60000;
 export async function upstreamCall(cfg, method, path, body, fetcher = fetch) {
   if (!cfg.url || !cfg.token) throw new ApiError(409, UNAVAILABLE, 'Parent shop is not connected: add its URL and token in Sources');
   let response;
   try {
     response = await fetcher(`${cfg.url}${path}`, { method, headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-      ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
   } catch { throw new ApiError(502, UNAVAILABLE, 'Parent shop could not be reached'); }
   let json; try { json = await response.json(); } catch { throw new ApiError(502, UNAVAILABLE, 'Parent shop sent an unreadable answer'); }
   if (!response.ok || json?.ok === false) {

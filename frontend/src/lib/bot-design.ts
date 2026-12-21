@@ -5,7 +5,8 @@ import { BUTTON_COLORS } from "./purchase-notify";
 
 export type DesignColor = "none" | "red" | "green" | "blue" | "yellow";
 /** `icon` is the short number of one of the owner's own premium emojis, shown before the button's name. */
-export type DesignButton = { id: string; label: string; color: DesignColor; icon?: number | undefined };
+/** `url` is set only on a link button the owner added themselves (ids link1..link9): it opens that link and does nothing else. */
+export type DesignButton = { id: string; label: string; color: DesignColor; icon?: number | undefined; url?: string | undefined };
 /** One of the bot owner's saved premium emojis: its short number, Telegram's ID, the normal emoji that stands in for it, and its picture. */
 export type BotEmoji = { n: number; id: string; fallback: string; image: string };
 export type EmojiData = { max: number; bot_username: string; admin_tg_id: string; emojis: BotEmoji[] };
@@ -24,7 +25,10 @@ export type DesignScreen = {
   notes?: Record<string, string>; needs?: Record<string, string>; repeat?: Record<string, Record<string, string>[]>;
 };
 /** `products_full_line`: the owner's one width for every product button of the Shop (missing on a server that does not have the setting yet). */
-export type DesignData = { max_label: number; max_per_row: number; colors: string[]; screens: DesignScreen[]; products_full_line?: boolean };
+/** `button_font`: the owner's one letter style for every button name of the bot, and `button_fonts` the styles the server knows (`src/lib/bot-fonts.ts`; both missing on a server that does not have the setting yet). */
+export type DesignData = { max_label: number; max_per_row: number; colors: string[]; screens: DesignScreen[]; products_full_line?: boolean; button_font?: string; button_fonts?: string[];
+  /** How many link buttons of their own an owner may add to one screen (missing on a server that does not have them yet). */
+  max_links?: number };
 
 /** A button in the editor's list. `half` buttons that follow each other sit side by side, two on a line. */
 export type DesignItem = DesignButton & { half: boolean };
@@ -75,6 +79,20 @@ export function previewRows(s: DesignScreen, items: DesignItem[]): PreviewButton
   });
 }
 
+/** True for a button the owner added themselves: a link button (`LINK_ID` in server/src/bot/design.js). */
+export const isLinkButton = (b: { id: string }): boolean => /^link[1-9]$/.test(b.id);
+/** A link Telegram accepts on a button: it must start with https://. */
+export function linkOk(url: string): boolean {
+  try { return url.length <= 300 && new URL(url).protocol === "https:"; } catch { return false; }
+}
+/** A new, empty link button with the first free id, or null when the screen already has as many as allowed. */
+export function newLinkButton(d: ScreenDraft, max: number): DesignItem | null {
+  const used = new Set([...d.items, ...d.hidden].map((b) => b.id));
+  if (d.items.filter(isLinkButton).length >= max) return null;
+  for (let n = 1; n <= 9; n += 1) if (!used.has(`link${n}`)) return { id: `link${n}`, label: "", color: "blue", url: "", half: false };
+  return null;
+}
+
 /** A button moved from one place of the list to another. */
 export function moveItem<T>(items: T[], from: number, to: number): T[] {
   const moved = items[from];
@@ -93,6 +111,7 @@ export function screenProblem(s: DesignScreen, d: ScreenDraft, maxLabel = 40): s
   for (const b of d.items) {
     if (!b.label.trim()) return "Give every button a name";
     if (b.label.trim().length > maxLabel) return `A button name can have at most ${maxLabel} characters`;
+    if (isLinkButton(b) && !linkOk((b.url ?? "").trim())) return `Give the "${b.label.trim()}" button on the ${s.title} screen a link that starts with https://`;
     const needs = s.needs?.[b.id];
     if (needs && !b.label.includes(`{${needs}}`)) return `Keep {${needs}} in the name of the ${s.title} screen's ${needs} button, so your customers can tell them apart`;
   }
@@ -100,7 +119,7 @@ export function screenProblem(s: DesignScreen, d: ScreenDraft, maxLabel = 40): s
 }
 
 /** One screen as it is sent to the server. */
-export const screenBody = (d: ScreenDraft) => ({ text: d.text.trim(), rows: rowsOf(d.items.map((b) => ({ ...b, label: b.label.trim() }))) });
+export const screenBody = (d: ScreenDraft) => ({ text: d.text.trim(), rows: rowsOf(d.items.map((b) => ({ ...b, label: b.label.trim(), ...(b.url === undefined ? {} : { url: b.url.trim() }) }))) });
 /** True while the screen looks exactly as a reset would leave it. */
 export const isStandard = (s: DesignScreen, d: ScreenDraft): boolean => JSON.stringify(screenBody(d)) === JSON.stringify(screenBody(standardDraft(s)));
 

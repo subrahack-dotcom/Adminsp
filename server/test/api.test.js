@@ -15,8 +15,8 @@ const seller = (api, token) => ({ get: path => api.get(path).set('Authorization'
 
 test('public health exposes no private data; all admin APIs require authentication', async () => {
   const { api } = await harness();
-  const health = (await api.get('/health').expect(200)).body;   // only the release marker, so a redeploy can be confirmed
-  assert.deepEqual(Object.keys(health).sort(), ['commit', 'ok', 'version']); assert.equal(health.ok, true); assert.match(health.version, /^\d{4}-\d{2}-\d{2}\./);
+  const health = (await api.get('/health').expect(200)).body;   // only the release marker and the hosting region, so a redeploy can be confirmed
+  assert.deepEqual(Object.keys(health).sort(), ['commit', 'ok', 'region', 'version']); assert.equal(health.ok, true); assert.match(health.version, /^\d{4}-\d{2}-\d{2}\./);
   await api.get('/health/ready').expect(200);
   for (const path of ['users','products','stock/summary','deposits','sales','keys','api-monitor','logs','settings','hosting-plans','managers','sources','account','dashboard']) await api.get(`/api/admin/${path}`).expect(401);
 });

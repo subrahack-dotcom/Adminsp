@@ -13,12 +13,14 @@
     "test": "node --test --test-concurrency=2 test/*.test.js"
   },
   "dependencies": {
+    "compression": "^1.8.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "express": "^5.3.0",
     "helmet": "^9.0.0",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",
+    "undici": "6",
     "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },

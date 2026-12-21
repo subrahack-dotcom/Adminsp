@@ -9,6 +9,7 @@ import { settleOrder } from '../src/orders.js';
 import { createBotRuntime, publicUrl } from '../src/bot/runtime.js';
 import { commissionPaise, parseOdds, payReferral, pickPrize, resellerFeePaise } from '../src/bot/rewards.js';
 import { stripStyles } from '../src/bot/telegram.js';
+import { fontButtons, fontText } from '../src/bot/fonts.js';
 import { ALERT_LINE, alertText, istStamp } from '../src/bot/alerts.js';
 import { DEFAULT_TEXT, buttonUrl, cleanNotify, maskKey, noticeValues, renderNotice } from '../src/bot/notify.js';
 import { createProduct, createUser, closeAll, harness, mapUpstream, REAL, write } from './helper.js';
@@ -98,6 +99,25 @@ plain('a customer pays their own price, else the reseller price, else the normal
   assert.equal(customerPricePaise(set, { is_reseller: true }, '6500'), 6500);
   assert.equal(customerPricePaise({ price_paise: '0', reseller_price_paise: '8000' }, { is_reseller: true }, '6500'), 0);
   assert.equal(customerPricePaise(undefined, {}, undefined), 0);
+});
+plain("a button style redraws only letters and digits, in the owner's four example styles and the others", () => {
+  assert.equal(fontText('Product 1', 'bold_small_caps'), '𝐏ʀᴏᴅᴜᴄᴛ 𝟏');
+  assert.equal(fontText('Product 1', 'sans_bold_caps'), '𝗣𝗥𝗢𝗗𝗨𝗖𝗧 𝟭');
+  assert.equal(fontText('Product 1', 'bold_italic'), '𝑷𝒓𝒐𝒅𝒖𝒄𝒕 𝟏');
+  assert.equal(fontText('Product 1', 'sans_bold_italic_caps'), '𝙋𝙍𝙊𝘿𝙐𝘾𝙏 𝟭');
+  assert.equal(fontText('Product 1', 'bold'), '𝐏𝐫𝐨𝐝𝐮𝐜𝐭 𝟏');
+  assert.equal(fontText('Product 1', 'sans_bold'), '𝗣𝗿𝗼𝗱𝘂𝗰𝘁 𝟭');
+  assert.equal(fontText('Product 1', 'small_caps'), 'ᴘʀᴏᴅᴜᴄᴛ 1');
+  assert.equal(fontText('Product 1', 'mono'), '𝙿𝚛𝚘𝚍𝚞𝚌𝚝 𝟷');
+  assert.equal(fontText('Product 1', 'none'), 'Product 1'); assert.equal(fontText('Product 1', 'no-such-style'), 'Product 1');
+  // Emojis, ₹, arrows and keycap emojis stay as typed; every word starts with its own capital.
+  assert.equal(fontText('🛍️ Shop Now ↗', 'bold_small_caps'), '🛍️ 𝐒ʜᴏᴘ 𝐍ᴏᴡ ↗');
+  assert.equal(fontText('1️⃣ ₹50', 'sans_bold_caps'), '1️⃣ ₹𝟱𝟬');
+  // Only the names change: where a button leads stays untouched.
+  const body = { chat_id: 1, reply_markup: { inline_keyboard: [[{ text: 'Back', callback_data: 'menu', style: 'danger' }, { text: 'Open', url: 'https://t.me/Back' }]] } };
+  assert.deepEqual(fontButtons(body, 'sans_bold_caps').reply_markup.inline_keyboard, [[{ text: '𝗕𝗔𝗖𝗞', callback_data: 'menu', style: 'danger' }, { text: '𝗢𝗣𝗘𝗡', url: 'https://t.me/Back' }]]);
+  assert.equal(fontButtons(body, 'none'), body);
+  const noButtons = { chat_id: 1, text: 'Back' }; assert.equal(fontButtons(noButtons, 'bold'), noButtons);
 });
 plain('the public address comes from PUBLIC_URL or Railway, and must be https', () => {
   assert.equal(publicUrl({ PUBLIC_URL: 'https://a.example/' }), 'https://a.example');
@@ -226,6 +246,32 @@ test('a product this bot sells that is disabled in the main shop shows as a main
   assert.equal(markup.includes('maintenance'), true);
 });
 
+test("the owner's one button style from Design redraws every button name of the bot, and nothing else", async () => {
+  const t = await hostedBot();
+  const font = `/api/me/hosting/bots/${t.bot.id}/ctl/design/button-font`;
+  const names = () => t.fetcher.of('sendMessage').at(-1).body.reply_markup.inline_keyboard.flat();
+  await t.update(t.text('/start')).expect(200);
+  const before = names();
+  assert.equal(before[0].text, 'Shop Now');
+  const view = async () => (await t.as.get(`/api/me/hosting/bots/${t.bot.id}/ctl/design`).expect(200)).body;
+  assert.equal((await view()).button_font, 'none'); assert.equal((await view()).button_fonts.includes('sans_bold_caps'), true);
+  assert.equal((await t.as.post(font, { font: 'sans_bold_caps' }).expect(200)).body.button_font, 'sans_bold_caps');
+  assert.equal((await view()).button_font, 'sans_bold_caps');
+  await t.update(t.text('/start')).expect(200);
+  const after = names();
+  assert.equal(after[0].text, '𝗦𝗛𝗢𝗣 𝗡𝗢𝗪');
+  assert.deepEqual(after.map(b => b.callback_data ?? b.url), before.map(b => b.callback_data ?? b.url));   // every button still does its own job
+  assert.equal(t.fetcher.of('sendMessage').at(-1).body.text, t.fetcher.of('sendMessage').at(-2).body.text);   // the message itself is untouched
+  // The products of the Shop are buttons too.
+  await t.update(t.press('shop')).expect(200);
+  assert.equal(t.fetcher.of('editMessageText').at(-1).body.reply_markup.inline_keyboard.flat().every(b => !/[A-Za-z0-9]/.test(b.text)), true);
+  await t.as.post(font, { font: 'none' }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  assert.equal(names()[0].text, 'Shop Now');
+  await t.as.post(font, { font: 'comic' }).expect(400);
+  await t.as.post(font, {}).expect(400);
+});
+
 test("the owner's one Design setting puts every product on a half line or every product on a full line, maintenance ones included", async () => {
   const t = await hostedBot();
   for (const name of ['Second Key', 'Third Key', 'Fourth Key']) {
@@ -342,8 +388,8 @@ test('Add Balance uses the bot owner\'s own gateway key and adds the money once,
   const pay = last('sendPhoto');
   assert.match(pay.caption, /Total Amount: <b>₹50\.00<\/b>/); assert.match(pay.caption, /Ref ID: <code>ord_T1<\/code>/); assert.match(pay.caption, /Scan this UPI QR/);
   assert.deepEqual([...new Uint8Array(await pay.photo.arrayBuffer()).slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);   // a PNG picture
-  // Owner's rule: nothing to press under a QR, the payment is checked by itself, and the QR is good for five minutes.
-  assert.equal(pay.reply_markup, undefined); assert.match(pay.caption, /verified automatically/); assert.match(pay.caption, /expire in 5 minutes/);
+  // Owner's rule: under a QR only the Pay by link button (the gateway's own page), the payment is checked by itself, and the QR is good for five minutes.
+  assert.deepEqual(pay.reply_markup.inline_keyboard, [[{ text: 'Pay by link ↗', url: 'https://pay.example.test/ord_T1', style: 'success' }]]); assert.match(pay.caption, /verified automatically/); assert.match(pay.caption, /expire in 5 minutes/);
   const depositId = (await t.pool.query('SELECT id FROM bot_deposits ORDER BY created_at DESC LIMIT 1')).rows[0].id;
   assert.equal(gw.created[0].order_reference, depositId);
   // "I Have Paid" before the gateway has the money adds nothing.
@@ -426,8 +472,8 @@ test('when the admin switches FamGateway on for a bot, PanelPay is hidden and Ad
   assert.deepEqual(fam.created, [50]); assert.equal(gw.created.length, 1);
   const pay = last('sendPhoto');
   assert.match(pay.caption, /Total Amount: <b>₹50\.03<\/b>/); assert.match(pay.caption, /Ref ID: <code>fg_T1<\/code>/); assert.match(pay.caption, /Pay exactly <b>₹50\.03<\/b>/);
-  assert.equal(pay.reply_markup, undefined);
   const depositId = (await t.pool.query("SELECT id FROM bot_deposits WHERE gateway='famgateway'")).rows[0].id;
+  assert.deepEqual(pay.reply_markup.inline_keyboard.map(r => r.map(b => [b.text, b.url])), [[['Pay by link ↗', `${BASE}/pay/${depositId}`]]]);   // only Pay by link sits under the QR
   // Not paid yet, success without a bank reference, or a wrong amount: nothing is added.
   await t.update(t.press(`dep:${depositId}`)).expect(200);
   assert.equal(await wallet(), '0');
@@ -937,10 +983,14 @@ test('a QR payment is checked by itself: only that very QR, paid with the exact 
   const sweep = async () => { await t.pool.query('UPDATE bot_deposits SET checked_at=NULL'); await t.app.locals.botRuntime.payments(); };
   const open = async () => { await t.update(t.press(`payu:${planId}`)).expect(200); return (await t.pool.query('SELECT * FROM bot_deposits ORDER BY created_at DESC,id LIMIT 1')).rows[0]; };
 
-  // The QR has no button at all and promises five minutes.
+  // Under the QR sits only Pay by link; this gateway has no page of its own, so the link is this server's page, which opens the UPI app. It promises five minutes.
   const first = await open();
   const qr = t.fetcher.of('sendPhoto').at(-1).body;
-  assert.equal(qr.reply_markup, undefined); assert.match(qr.caption, /expire in 5 minutes/); assert.match(qr.caption, /delivered here after payment confirmation/);
+  assert.deepEqual(qr.reply_markup.inline_keyboard, [[{ text: 'Pay by link ↗', url: `${BASE}/pay/${first.id}`, style: 'success' }]]);
+  const linkPage = await t.api.get(`/pay/${first.id}`).expect(200);
+  assert.ok(linkPage.text.includes(`href="${first.upi_link.replaceAll('&', '&amp;')}"`)); assert.match(linkPage.text, /Pay ₹40\.00/);
+  await t.api.get('/pay/00000000-0000-4000-8000-000000000000').expect(404);
+  await t.api.get('/pay/not-an-id').expect(404); assert.match(qr.caption, /expire in 5 minutes/); assert.match(qr.caption, /delivered here after payment confirmation/);
   assert.ok(new Date(first.expires_at) - Date.now() <= 5 * 60000 + 2000);
   const order = fam.orders.get(first.gateway_order_id);
   // Nobody paid: nothing is given.
@@ -968,6 +1018,7 @@ test('a QR payment is checked by itself: only that very QR, paid with the exact 
   await sweep();
   assert.equal((await t.pool.query('SELECT status FROM bot_deposits WHERE id=$1', [second.id])).rows[0].status, 'expired');
   assert.match(mine().at(-1).body.text, /QR EXPIRED/); assert.equal(mine().length, before + 1);
+  assert.match((await t.api.get(`/pay/${second.id}`).expect(404)).text, /expired/);   // the link dies with its QR
   assert.equal(t.fetcher.of('deleteMessage').at(-1).body.message_id, 555);
   await sweep(); assert.equal(mine().length, before + 1);   // told only once
   assert.equal(await keysGiven(), 1);
@@ -1010,7 +1061,7 @@ test('an API order left unfinished keeps the customer\'s payment waiting; the ke
   await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
   const buy = async () => { await t.update(t.press(`payw:${planId}`)).expect(200); await t.update(t.press(confirmButton(lastEdit()))).expect(200); };
   await buy();
-  assert.match(said(t).text, /ORDER RECEIVED/);
+  assert.match(said(t).text, /ORDER PROCESSING/);
   assert.equal(await walletOf(t, t.from.id), 38000);
   await t.app.locals.botRuntime.sweep();   // still waiting: no key, no refund
   assert.equal(await walletOf(t, t.from.id), 38000);
@@ -1184,7 +1235,7 @@ test('a bot on the Real Admin Shop API loads the real shop\'s products at the re
   assert.match(said(t).text, /Out of Stock!/); assert.equal(await walletOf(t, t.from.id), 44000);
   // No clear answer: nothing is retried or refunded; it waits for the bot owner, who gives the key.
   generate = 'unclear'; await buy();
-  assert.match(said(t).text, /ORDER RECEIVED/); assert.equal(await walletOf(t, t.from.id), 38000);
+  assert.match(said(t).text, /ORDER PROCESSING/); assert.equal(await walletOf(t, t.from.id), 38000);
   const calls = asked.length;
   await t.app.locals.botRuntime.sweep();
   assert.equal(asked.length, calls); assert.equal(await walletOf(t, t.from.id), 38000);
@@ -1419,10 +1470,68 @@ plain('an alert reads like the owner\'s sample: who, what, how it was paid, the 
     ['✉️ NEW PURCHASE SUCCESS ALERT', ALERT_LINE, '👤 User Id: 5400113187', '👤 User Name: @Pinkbitcoins', '👤 Name: Anirudh Bhati', '✅ Product: DEMON X KERNEL ROOT', '⏱ Validity: 1 day', '💰 Paid: ₹23.00',
       '🚫 Paid by: Wallet', '🔑 Key Issued: 6EFEDC969421BB88A4C3CD35', '🆔 Order ID: ORD-4D5C5A391C90D9D5', '🕒 15-Dec-2026 05:24:53 PM IST', ALERT_LINE].join('\n'));
   const deposit = alertText('deposit', user, { amount_paise: 9600, reference: 'ord_T1' }, at);
-  assert.match(deposit, /^🚨 NEW DEPOSIT ALERT\n/); assert.match(deposit, /💰 Amount: ₹96\.00\n🚫 Paid by: UPI\n🆔 Reference: ord_T1\n⏳ Status: Awaiting payment verification/);
+  assert.match(deposit, /^🚨 NEW DEPOSIT ALERT\n/); assert.match(deposit, /💰 Amount: ₹96\.00\n🚫 Paid by: UPI\n🆔 Reference: ord_T1\n📝 For: Wallet top-up\n⏳ Status: Awaiting payment verification/);
   assert.match(alertText('topup', user, { amount_paise: 9600, reference: 'ord_T1' }, at), /NEW WALLET TOP-UP SUCCESS ALERT[\s\S]*🎉 Status: Payment Verified/);
   assert.match(alertText('payment', user, { price_paise: 2300, paid_by: 'upi', id: '4d5c5a39-1c90-d9d5-aaaa-000000000000' }, at), /NEW PAYMENT SUCCESS ALERT[\s\S]*Paid by: UPI\n🆔 Reference: ORD-4D5C5A391C90D9D5/);
   assert.match(alertText('new_user', { tg_user_id: 1, name: 'A' }, { total: 118 }, at), /👤 User Name: -[\s\S]*Total Bot Users: 118/);
+});
+
+plain('payment alerts say what the payment was for, and name an expired payment and a gateway problem', () => {
+  const user = { tg_user_id: 5400113187, username: 'buyer', name: 'Asha' }; const at = new Date('2026-12-13T11:27:52Z');
+  assert.match(alertText('deposit', user, { amount_paise: 4000, reference: 'ord_T1', note: 'WINDOWS KEY (1 Day)' }, at), /NEW DEPOSIT ALERT[\s\S]*📝 For: WINDOWS KEY \(1 Day\)\n⏳ Status: Awaiting payment verification/);
+  assert.match(alertText('deposit', user, { amount_paise: 4000, reference: 'ord_T1' }, at), /📝 For: Wallet top-up/);
+  assert.match(alertText('deposit_expired', user, { amount_paise: 4000, reference: 'ord_T1' }, at), /PAYMENT EXPIRED ALERT[\s\S]*💰 Amount: ₹40\.00[\s\S]*🆔 Reference: ord_T1[\s\S]*Not paid in time, nothing was charged/);
+  const failed = alertText('pay_error', user, { amount_paise: 5000, problem: 'The payment gateway rejected your API key', detail: 'answered 401' }, at);
+  assert.match(failed, /PAYMENT PROBLEM ALERT[\s\S]*👤 User Id: 5400113187[\s\S]*❌ Problem: The payment gateway rejected your API key\n🔎 Details: answered 401\n⏳ Status: Payment not started/);
+  assert.match(alertText('pay_error', user, { amount_paise: 5000, reference: 'ord_T9', problem: 'x' }, at), /🆔 Reference: ord_T9[\s\S]*Payment still open, could not be checked/);
+});
+
+test('every step of a payment reaches the bot admin at once: started, expired unpaid, a gateway error; each kind stops when its switch is off', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const ALERT_TOKEN = '987654321:BBHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
+  const gw = t.fetcher.gateway; gw.key = 'owner-panelpay-key';
+  const alerts = () => t.fetcher.calls.filter(c => c.method === 'sendMessage' && c.token === ALERT_TOKEN).map(c => c.body.text);
+  const titled = title => alerts().filter(text => text.includes(title));
+  const flush = () => t.app.locals.botRuntime.alerts();
+  const config = { on: true, token: ALERT_TOKEN, send_admin: true, extra_ids: [], events: {} };
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/alerts`, { on: true }).expect(200);
+  const saved = (await t.as.post(`${base}/ctl/alerts`, config).expect(200)).body;
+  assert.equal(saved.events.deposit_expired, true); assert.equal(saved.events.pay_error, true);   // on until the owner switches them off
+  assert.deepEqual(saved.kinds.filter(k => ['deposit_expired', 'pay_error'].includes(k.id)).map(k => k.label), ['Payment expired unpaid (QR ran out)', 'Payment problem (gateway / API error)']);
+  await t.update(t.text('/start')).expect(200);
+  // No gateway key saved: the customer is told payments are not set up, and the admin is told why.
+  await t.update(t.press('amt:50')).expect(200); await flush();
+  assert.equal(titled('PAYMENT PROBLEM ALERT').length, 1);
+  assert.match(titled('PAYMENT PROBLEM ALERT')[0], /💰 Amount: ₹50\.00[\s\S]*📝 For: Wallet top-up[\s\S]*No payment gateway key is saved[\s\S]*Payment not started/);
+  // The same customer tapping again a moment later is the same news, not a second alert.
+  await t.update(t.press('amt:50')).expect(200); await flush();
+  assert.equal(titled('PAYMENT PROBLEM ALERT').length, 1);
+  // With a key, the gateway refuses: the admin gets what it answered.
+  await t.as.post(`${base}/ctl/settings`, { values: { fampay_api_key: 'owner-panelpay-key', payment_provider: 'fampay' } }).expect(200);
+  gw.reply = { ok: false, status: 422, json: async () => ({ error: 'Connect your FamPay account first', code: 'fampay_not_connected' }) };
+  await t.update(t.press('amt:50')).expect(200); await flush();
+  assert.equal(titled('PAYMENT PROBLEM ALERT').length, 2);
+  assert.match(titled('PAYMENT PROBLEM ALERT')[1], /🔎 Details: .*fampay_not_connected/);
+  gw.reply = null;
+  // A payment that starts: the alert comes straight after the button press, without waiting for a sweep.
+  await t.update(t.press('amt:50')).expect(200); await flush();
+  assert.equal(titled('NEW DEPOSIT ALERT').length, 1);
+  // Left unpaid: when the QR runs out, the payment check itself sends the alert.
+  const first = (await t.pool.query('SELECT id FROM bot_deposits ORDER BY created_at DESC LIMIT 1')).rows[0];
+  await t.pool.query("UPDATE bot_deposits SET checked_at=NULL, expires_at=now()-interval '1 minute' WHERE id=$1", [first.id]);
+  await t.app.locals.botRuntime.payments(); await flush();
+  assert.equal(titled('PAYMENT EXPIRED ALERT').length, 1); assert.match(titled('PAYMENT EXPIRED ALERT')[0], /💰 Amount: ₹50\.00/);
+  // Switched off: these two kinds stop, the others go on.
+  await t.as.post(`${base}/ctl/alerts`, { ...config, token: '', events: { deposit_expired: false, pay_error: false } }).expect(200);
+  await t.update(t.press('amt:100')).expect(200); await flush();
+  assert.equal(titled('NEW DEPOSIT ALERT').length, 2);
+  const second = (await t.pool.query('SELECT id FROM bot_deposits ORDER BY created_at DESC LIMIT 1')).rows[0];
+  await t.pool.query("UPDATE bot_deposits SET checked_at=NULL, expires_at=now()-interval '1 minute' WHERE id=$1", [second.id]);
+  await t.app.locals.botRuntime.payments(); await flush();
+  gw.reply = { ok: false, status: 422, json: async () => ({ error: 'nope' }) };
+  await t.update(t.press('amt:200')).expect(200); await flush();
+  assert.equal(titled('PAYMENT EXPIRED ALERT').length, 1); assert.equal(titled('PAYMENT PROBLEM ALERT').length, 2);
 });
 
 test('admin alerts stay closed until the admin opens them; then deposits, top-ups, new users, payments, purchases and refunds reach only the bot admin and the IDs the owner set, through the second bot', async () => {
@@ -1497,7 +1606,7 @@ test('admin alerts stay closed until the admin opens them; then deposits, top-up
   await t.as.post(`${base}/ctl/settings`, { values: { fampay_api_key: 'owner-panelpay-key', payment_provider: 'fampay' } }).expect(200);
   await t.update(t.press('amt:50')).expect(200);
   await flush();
-  assert.match(titled('NEW DEPOSIT ALERT')[0].body.text, /Amount: ₹50\.00[\s\S]*Reference: ord_T1\n⏳ Status: Awaiting payment verification/);
+  assert.match(titled('NEW DEPOSIT ALERT')[0].body.text, /Amount: ₹50\.00[\s\S]*Reference: ord_T1\n📝 For: Wallet top-up\n⏳ Status: Awaiting payment verification/);
   gw.orders.get('ord_T1').status = 'captured';
   await t.app.locals.botRuntime.sweep(); await flush();
   assert.equal(titled('NEW WALLET TOP-UP SUCCESS ALERT').length, 2);
@@ -1722,7 +1831,7 @@ test('an API that answers out of stock or insufficient balance gives the custome
   // Any other answer: the payment is held and the order waits.
   answer = { status: 400, body: { ok: false, error: { message: 'Something else' } } };
   await buy();
-  assert.match(said(t).text, /ORDER RECEIVED/);
+  assert.match(said(t).text, /ORDER PROCESSING/);
   assert.equal(await walletOf(t, t.from.id), 38000);
   assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_orders WHERE bot_id=$1', [t.bot.id])).rows[0].n), 0);
 });

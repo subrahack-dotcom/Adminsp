@@ -307,6 +307,8 @@ export function depositExpiredMessage(deposit) {
 }
 
 // Shows one payment to the customer: the UPI QR to scan, or a Pay Now link when the gateway gave no UPI link.
+// Owner's rule (2026-12-21): under the QR sits one "Pay by link" button: the gateway's own payment page when it has one, else this
+// server's /pay/<payment id> page, which opens the customer's UPI app with the same payment as the QR.
 // Owner's rule (2026-12-20): no "I Have Paid" and no Cancel under a QR. The payment is checked by itself every few
 // seconds, the key or balance arrives by itself, and an unpaid QR is closed after five minutes.
 // `item` names the plan being paid for; without it this is a plain Add Balance.
@@ -314,7 +316,7 @@ export function depositExpiredMessage(deposit) {
 async function payScreen(ctx, amountPaise, fresh, item = null) {
   const back = item ? [red('Back', `plan:${item.planId}`)] : BACK_MENU;
   const title = item ? `PAYMENT FOR ${escapeHtml(item.title)}` : 'ADD BALANCE';
-  const made = await openDeposit(ctx.pool, ctx.fetcher, ctx.bot, ctx.user, amountPaise);
+  const made = await openDeposit(ctx.pool, ctx.fetcher, ctx.bot, ctx.user, amountPaise, item ? item.title : '');
   if (made.problem) {
     // The shop owner sees why in Manage My Shop; the customer never sees gateway details.
     if (made.problem === 'bad_key') await logEvent(ctx.pool, ctx.bot.id, 'Add Balance failed: the payment gateway rejected your API key. Check it in Payment.');
@@ -335,7 +337,9 @@ async function payScreen(ctx, amountPaise, fresh, item = null) {
         : '⚡ Payment is verified automatically. The amount is added to your wallet as soon as it is received.',
       `⏰ This order will expire in ${made.minutes} minutes.`].join('\n');
     try {
-      await remember(await ctx.tg('sendPhoto', { chat_id: ctx.chatId, photo: await qrPng(made.upiLink), caption, parse_mode: 'HTML' }));
+      const link = made.paymentUrl || (ctx.payBase && made.deposit.upi_link ? `${ctx.payBase}/pay/${made.deposit.id}` : '');
+      await remember(await ctx.tg('sendPhoto', { chat_id: ctx.chatId, photo: await qrPng(made.upiLink), caption, parse_mode: 'HTML',
+        ...(link ? { reply_markup: { inline_keyboard: [[{ text: 'Pay by link ↗', url: link, style: 'success' }]] } } : {}) }));
       return;
     } catch (error) {
       if (!made.paymentUrl) throw error;   // otherwise the link below still lets the customer pay
@@ -436,7 +440,7 @@ export function purchaseMessage(outcome, settings) {
     return { text: ['✅ Payment Successful!', `🎮 Game: ${escapeHtml(cut < 0 ? p.item : p.item.slice(0, cut))}`, ...(cut < 0 ? [] : [`⏳ Duration: ${escapeHtml(p.item.slice(cut + 3))}`]), '📦Quantity :1',
       `🔑 Key: <code>${escapeHtml(p.key_text)}</code>`, '🙏 Thank you for your purchase!'].join('\n\n'), keyboard: [[green('My Keys', 'keys')], BACK_MENU] };
   }
-  if (outcome.state === 'pending') return { text: [header('⏳', 'ORDER RECEIVED'), '', 'Your payment was received, but your order is still being processed.', '', `📦 ${escapeHtml(p.item.toUpperCase())}`, `💵 Paid: ${rupees(p.price_paise)}`,
+  if (outcome.state === 'pending') return { text: [header('⏳', 'ORDER PROCESSING / PENDING'), '', 'Your payment has been received, but the supplier is taking longer than usual to generate your key. Our team has been alerted and your key will be delivered shortly. Your funds are 100% safe.', '', `📦 ${escapeHtml(p.item.toUpperCase())}`, `💵 Paid: ${rupees(p.price_paise)}`,
     `🧾 Order ID: <code>${escapeHtml(p.id)}</code>`, '📊 Status: <b>Pending — awaiting confirmation</b>', '',
     'Your key will be sent to you here as soon as it is ready.', 'Please do not buy the same plan again while you wait. Contact admin if you need help.'].join('\n'), keyboard: [contact, BACK_MENU] };
   // A key order that was paid and could not be delivered: the customer is told it is out of stock, with the money back in the wallet.
@@ -592,7 +596,7 @@ export async function handleUpdate(pool, bot, update, tg, fetcher = fetch, optio
   const settings = bot.settings ?? {};
   const text = cb ? '' : String(msg.text ?? '').trim();
   const invited = /^\/start(?:@\w+)?\s+ref_(\d{1,15})$/.exec(text);   // a referral link: t.me/<bot>?start=ref_<id>
-  const ctx = { pool, bot, tg, fetcher, settings, spinDelay: options.spinDelay ?? 0, chatId: msg.chat.id, user: await loadUser(pool, bot, from, invited ? invited[1] : null),
+  const ctx = { pool, bot, tg, fetcher, settings, spinDelay: options.spinDelay ?? 0, payBase: options.payBase ?? '', chatId: msg.chat.id, user: await loadUser(pool, bot, from, invited ? invited[1] : null),
     shopName: String(settings.store_display_name || bot.name), ...(cb ? { messageId: msg.message_id } : {}) };
   if (await gate(ctx)) return;
   const [action = '', arg = ''] = String(cb?.data ?? '').split(/:(.*)/s);

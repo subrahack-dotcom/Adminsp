@@ -166,6 +166,55 @@ describe("Manage My Shop → Design", () => {
     fireEvent.click(group.getByRole("button", { name: "Full line" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/products-line", { body: { full: true } }));
   });
+  it("has one button style for every button of the bot, saved as soon as it is tapped and shown in the preview", async () => {
+    mocks.call.mockResolvedValue({ ok: true });
+    show({ ...data, button_font: "none" });
+    const group = within(screen.getByRole("group", { name: "Button style" }));
+    expect(group.getByRole("button", { name: "Normal" }).getAttribute("aria-pressed")).toBe("true");
+    expect(group.getByRole("button", { name: "Bold small caps" }).textContent).toBe("𝐏ʀᴏᴅᴜᴄᴛ 𝟏");
+    expect(previewNames()[0]).toBe("Shop Now");
+    fireEvent.click(group.getByRole("button", { name: "Bold capitals" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/button-font", { body: { font: "sans_bold_caps" } }));
+    cleanup();
+    show({ ...data, button_font: "sans_bold_caps" });
+    expect(previewNames()[0]).toBe("𝗦𝗛𝗢𝗣 𝗡𝗢𝗪");
+    // The names in the editor stay as the owner typed them.
+    fireEvent.click(screen.getByRole("button", { name: "Edit Shop Now" }));
+    expect(screen.getByLabelText<HTMLInputElement>("Name of shop").value).toBe("Shop Now");
+  });
+  it("hides the button style choice on a server that does not have it yet", () => {
+    show();
+    expect(screen.queryByRole("group", { name: "Button style" })).toBeNull();
+  });
+  it("lets the owner add a button of their own that opens a link, and saves it with its link", async () => {
+    mocks.call.mockResolvedValue({ ok: true });
+    show({ ...data, max_links: 2 });
+    fireEvent.click(screen.getByRole("button", { name: "➕ Add a link button" }));
+    fireEvent.change(screen.getByLabelText("Name of link1"), { target: { value: "Our channel" } });
+    // Without a proper link the design is not sent.
+    fireEvent.change(screen.getByLabelText("Link of link1"), { target: { value: "t.me/mychannel" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save design/ }));
+    expect(mocks.toast).toHaveBeenCalledWith('Give the "Our channel" button on the Start menu screen a link that starts with https://', "bad");
+    expect(mocks.call).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Our channel" }));
+    fireEvent.change(screen.getByLabelText("Link of link1"), { target: { value: " https://t.me/mychannel " } });
+    expect(previewNames().at(-1)).toBe("Our channel ↗");
+    fireEvent.click(screen.getByRole("button", { name: /Save design/ }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledTimes(1));
+    const rows: DesignButton[][] = [...menuRows, [{ id: "link1", label: "Our channel", color: "blue", url: "https://t.me/mychannel" }]];
+    expect(mocks.call.mock.calls[0]?.[2]).toEqual(expect.objectContaining({ body: expect.objectContaining({ screens: expect.objectContaining({ menu: expect.objectContaining({ rows }) }) }) }));
+    // A second one fills the allowance; removing one takes it away for good (it is not kept as a hidden button).
+    fireEvent.click(screen.getByRole("button", { name: "➕ Add a link button" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "➕ Add a link button" }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Remove this button" }));
+    expect(screen.queryByTestId("design-button-link2")).toBeNull();
+    expect(screen.queryByText("Hidden buttons")).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "➕ Add a link button" }).disabled).toBe(false);
+  });
+  it("offers no link button on a server that does not have them yet", () => {
+    show();
+    expect(screen.queryByRole("button", { name: "➕ Add a link button" })).toBeNull();
+  });
   it("puts every screen back to the standard design after asking", async () => {
     mocks.call.mockResolvedValue({ ok: true });
     vi.spyOn(window, "confirm").mockReturnValue(true);

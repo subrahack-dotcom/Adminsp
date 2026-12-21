@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { refusalKind, refusalTexts } from '../refusals.js';
-import { isDisabled, upstreamConfig, usdCents } from '../upstream.js';
+import { isDisabled, UPSTREAM_TIMEOUT_MS, upstreamConfig, usdCents } from '../upstream.js';
 
 export const DIRECT_KEY = 'real_api_key';
 /** True when the admin allowed it for this bot AND the owner saved a token. */
@@ -25,7 +25,7 @@ export async function directConfig(db, bot) {
 export async function directCall(cfg, method, path, body, fetcher = fetch) {
   if (!cfg.url || !cfg.token) return { refused: true, unsent: true, kind: '', message: 'The real admin shop API is not connected' };
   const response = await fetcher(`${cfg.url}${path}`, { method, headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-    ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(10000) });
+    ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
   if (response.status >= 500 || response.status < 200 || (response.status >= 300 && response.status < 400)) throw new Error(`real shop HTTP ${response.status}`);
   const json = await response.json();
   if (!json || typeof json !== 'object') throw new Error('real shop sent an unreadable answer');

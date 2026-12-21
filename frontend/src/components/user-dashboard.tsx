@@ -218,7 +218,7 @@ function PurchasesPage() {
   return (
     <>
       <UserPageHead page="purchases" />
-      <OrderHistory />
+      <OrderHistory collapsible />
       <p className="note">Every key you generated, newest first</p>
       <div className="stat three"><div><span>Keys</span><b>{stats.data?.totalKeys ?? "…"}</b></div><div><span><Ei n="api" /> API</span><b>{stats.data?.apiKeys ?? "…"}</b></div><div><span><Ei n="monitor" /> Dashboard</span><b>{stats.data?.dashboardKeys ?? "…"}</b></div></div>
       <div className="hist-tools"><input className="tx" aria-label="Search key or product" placeholder="Search key or product..." value={q} onChange={(e) => setQ(e.target.value)} /><button className="ib" aria-label="Clear search" onClick={() => setQ("")}><Ei n="sun" /></button><button className="ib" aria-label="Download key history" onClick={download}><Ei n="download" /></button></div>

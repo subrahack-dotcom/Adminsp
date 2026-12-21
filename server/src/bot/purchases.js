@@ -14,7 +14,7 @@ import { logEvent } from '../routes/bot-shop.js';
 import { publicSettings } from '../settings.js';
 import { SERVER_VERSION } from '../version.js';
 import { upstreamCall, upstreamConfig } from '../upstream.js';
-import { queuePurchaseAlert } from './alerts.js';
+import { PENDING_REASON, queuePurchaseAlert } from './alerts.js';
 import { findPlan } from './catalog.js';
 import { directCall, directConfig, directOn } from './direct.js';
 import { queueNotices } from './notify.js';
@@ -118,8 +118,16 @@ async function fulfilOwn(pool, bot, purchase) {
   return key ? completePurchase(pool, bot, purchase.id, null, key) : refundPurchase(pool, purchase.id, 'The key is no longer in your own stock');
 }
 
-/** Step 2 and 3. Returns { state: 'completed' | 'pending' | 'refunded', purchase, wallet }. */
+/**
+ * Step 2 and 3. Returns { state: 'completed' | 'pending' | 'refunded', purchase, wallet }; a pending one also says why (`reason`).
+ * Whenever the order is left waiting, the bot admin is alerted once (queueAlert keeps one alert per purchase), so nobody has to find it by chance.
+ */
 export async function fulfilPurchase(pool, fetcher, bot, purchase) {
+  const outcome = await fulfil(pool, fetcher, bot, purchase);
+  if (outcome.state === 'pending') await queuePurchaseAlert(pool, 'pending', outcome.purchase ?? purchase, { reason: outcome.reason ?? PENDING_REASON });
+  return outcome;
+}
+async function fulfil(pool, fetcher, bot, purchase) {
   if (purchase.own_stock) return fulfilOwn(pool, bot, purchase);
   if (purchase.direct_ref) return fulfilDirect(pool, fetcher, bot, purchase);
   const seller = (await pool.query("SELECT * FROM users WHERE id=$1 AND status='active'", [bot.user_id])).rows[0];
@@ -138,7 +146,7 @@ export async function fulfilPurchase(pool, fetcher, bot, purchase) {
       return refundPurchase(pool, purchase.id, low ? 'Your own shop wallet is too low to buy this key. Add balance to your wallet.' : error.message);
     }
     console.error(`bot_purchase_unclear ${purchase.id} ${error.message}`);   // settled later by reconcile()
-    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: 'The shop gave no clear answer / manual review required' };
   }
   if (result.status === 'completed' && result.key) return completePurchase(pool, bot, purchase.id, result.order_id, result.key);
   // The shop gave the owner's money back by itself (out of stock there): the customer gets theirs back at once too.
@@ -149,7 +157,7 @@ export async function fulfilPurchase(pool, fetcher, bot, purchase) {
     const seen = await reconcilePurchase(pool, fetcher, bot, { ...purchase, seller_order_id: result.order_id });
     if (seen.changed) return seen;
   }
-  return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+  return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: purchase.guild_id ? 'Guild Glory launch awaiting confirmation' : 'Parent shop timeout / awaiting key delivery' };
 }
 
 const LAUNCH_RECHECK_MS = 15000;
@@ -166,14 +174,14 @@ async function fulfilDirect(pool, fetcher, bot, purchase) {
     // No clear answer: the real shop may have made the key. Nothing is retried or refunded; the bot owner decides in Manage My Shop.
     console.error(`bot_direct_unclear ${purchase.id} ${error.message}`);
     await logEvent(pool, bot.id, `The real admin shop gave no clear answer for ${purchase.item} (user ${purchase.tg_user_id}). Check it in Products → Waiting orders.`);
-    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: 'Parent shop timeout / no clear answer' };
   }
   // Owner's rule (2026-12-20): money goes back by itself only when the real shop says out of stock or insufficient balance (or nothing was sent at all).
   if (answer.refused && (answer.unsent || answer.kind)) return refundPurchase(pool, purchase.id, `Real admin shop: ${answer.message}`);
   if (answer.refused) {
     // Any other refusal waits for the bot owner, like an unclear answer.
     await logEvent(pool, bot.id, `The real admin shop refused ${purchase.item} (user ${purchase.tg_user_id}): ${answer.message}. The customer's money is held; check it in Products → Waiting orders.`);
-    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: `Supplier refused: ${answer.message}` };
   }
   const data = answer.data;
   const key = !purchase.guild_id && Array.isArray(data?.keys) && typeof data.keys[0] === 'string' ? data.keys[0] : null;
@@ -183,8 +191,10 @@ async function fulfilDirect(pool, fetcher, bot, purchase) {
     await pool.query("UPDATE bot_purchases SET launch=$2,checked_at=now() WHERE id=$1 AND status='pending'", [purchase.id, JSON.stringify(launch)]);
     const seen = await reconcileDirect(pool, fetcher, bot, { ...purchase, launch, checked_at: new Date() });
     if (seen.changed) return seen;
-  } else await logEvent(pool, bot.id, `The real admin shop answered without a key for ${purchase.item} (user ${purchase.tg_user_id}). Check it in Products → Waiting orders.`);
-  return { state: 'pending', purchase, wallet: await walletOf(pool, purchase) };
+    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: 'Guild Glory launch awaiting confirmation' };
+  }
+  await logEvent(pool, bot.id, `The real admin shop answered without a key for ${purchase.item} (user ${purchase.tg_user_id}). Check it in Products → Waiting orders.`);
+  return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: 'Supplier answered without a key / awaiting key delivery' };
 }
 /** A direct order still pending. Only a Glory launch moves by itself, on the real shop's clear word; a key order waits for the bot owner. */
 async function reconcileDirect(pool, fetcher, bot, purchase) {

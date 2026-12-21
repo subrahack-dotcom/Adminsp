@@ -42,6 +42,25 @@ plain('no new button, no button twice, no more than two on a line, and never wit
   // Back cannot be removed from a screen behind the menu: the customer would be stuck there.
   refused({ screens: { profile: { text: 'Me', rows: [[{ id: 'keys', label: 'Keys', color: 'green' }]] } } }, /Back button cannot be removed/);
 });
+plain("an owner can add link buttons of their own: a name, a colour and an https link, at most five on a screen, and they only open that link", () => {
+  const refused = (design, message) => assert.throws(() => cleanDesign(design), error => error.status === 400 && message.test(error.message));
+  const link = (n, extra = {}) => ({ id: `link${n}`, label: `Channel ${n}`, color: 'blue', url: `https://t.me/mychannel${n}`, ...extra });
+  const saved = cleanDesign(withMenu(m => ({ ...m, rows: [...m.rows, [link(1, { label: ' Our channel ' }), link(2, { color: 'none' })]] })));
+  const look = menuOf({ design: saved });
+  assert.deepEqual(screenKeyboard(look).at(-1), [{ text: 'Our channel', style: 'primary', url: 'https://t.me/mychannel1' }, { text: 'Channel 2', url: 'https://t.me/mychannel2' }]);
+  assert.equal(screenKeyboard(look)[0][0].callback_data, 'shop');   // the bot's own buttons still do their job
+  refused(withMenu(m => ({ ...m, rows: [...m.rows, [link(1, { url: 'http://example.com' })]] })), /must start with https:\/\//);
+  refused(withMenu(m => ({ ...m, rows: [...m.rows, [link(1, { url: 'javascript:alert(1)' })]] })), /must start with https:\/\//);
+  refused(withMenu(m => ({ ...m, rows: [...m.rows, [link(1, { url: 'tg://resolve?domain=x' })]] })), /must start with https:\/\//);
+  refused(withMenu(m => ({ ...m, rows: [...m.rows, [{ id: 'link1', label: 'No link', color: 'red' }]] })), /must start with https:\/\//);
+  refused(withMenu(m => ({ ...m, rows: [...m.rows, [link(1, { label: ' ' })]] })), /Give every button a name/);
+  refused(withMenu(m => ({ ...m, rows: [...m.rows, [link(1)], [link(1)]] })), /twice/);
+  refused(withMenu(m => ({ ...m, rows: [...m.rows, ...[1, 2, 3, 4, 5, 6].map(n => [link(n)])] })), /at most 5 link buttons/);
+  refused(withMenu(m => ({ ...m, rows: [...m.rows, [{ ...link(1), id: 'mylink' }]] })), /New buttons cannot be added/);
+  // A link typed onto one of the bot's own buttons is dropped: that button keeps doing its own job.
+  const own = cleanDesign(withMenu(m => ({ ...m, rows: [[{ id: 'shop', label: 'Shop', color: 'red', url: 'https://evil.example' }]] })));
+  assert.deepEqual(screenKeyboard(menuOf({ design: own })), [[{ text: 'Shop', style: 'danger', callback_data: 'shop' }]]);
+});
 plain("nothing an owner types can make Telegram refuse the message: only closed <b> <i> <u> <s> <code> format text", () => {
   assert.equal(designHtml('<b>Sale</b> 5 < 6 & more'), '<b>Sale</b> 5 &lt; 6 &amp; more');
   assert.equal(designHtml('<b>open'), '<b>open</b>');

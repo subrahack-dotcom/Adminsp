@@ -19,6 +19,9 @@ export const LATE_MINUTES = 30;
 const WALLET_MAX = 99999999999;
 const BUSY_TRIES = 15;                       // amounts tried when the gateway already has an unpaid order for one
 
+/** True for a UPI payment link a phone's UPI app opens. */
+export const isUpiLink = link => typeof link === 'string' && link.length <= 2000 && /^upi:\/\/pay\?/i.test(link);
+
 /** A typed rupee amount in paise, or null when it is not an amount this bot accepts. */
 export function parseAmountPaise(text) {
   const t = String(text ?? '').trim().replace(/^₹/, '');
@@ -49,11 +52,28 @@ export function paymentBlock(settings, gateway = 'panelpay') {
   return settings.fampay_api_key ? '' : 'no_key';
 }
 
-/** Opens one payment with the bot owner's gateway. Returns { deposit, paymentUrl, upiLink } or { problem }. */
-export async function openDeposit(pool, fetcher, bot, user, amountPaise) {
+// Why a payment could not start, as the bot admin's alert says it. Problems that are the customer's own (a wrong amount, too many
+// open payments) and the owner's own maintenance switch are not news, so they have no line here and make no alert.
+const PROBLEM_LINES = {
+  no_key: 'No payment gateway key is saved in Manage My Shop → Payment',
+  unsupported: 'Paytm is selected in Payment, but it is not supported',
+  bad_key: 'The payment gateway rejected your API key',
+  unreachable: 'The payment gateway could not be reached',
+  bad_reply: 'The payment gateway sent a reply that could not be read',
+  busy: 'The payment gateway has too many unpaid orders for this amount',
+};
+// The same customer hitting the same problem again within five minutes is one alert, not one per tap.
+const problemAlert = (pool, bot, user, amountPaise, problem, detail, note) => (PROBLEM_LINES[problem]
+  ? queueAlert(pool, bot.id, 'pay_error', `${user.tg_user_id}:${problem}:${Math.floor(Date.now() / 300000)}`, user.tg_user_id, { amount_paise: amountPaise, problem: PROBLEM_LINES[problem], detail, note }) : 0);
+
+/**
+ * Opens one payment with the bot owner's gateway. Returns { deposit, paymentUrl, upiLink } or { problem }.
+ * `note` says what the payment is for (the plan's name; empty for Add Balance); the bot admin's alerts carry it.
+ */
+export async function openDeposit(pool, fetcher, bot, user, amountPaise, note = '') {
   const kind = depositGateway(bot);
   const block = paymentBlock(bot.settings ?? {}, kind);
-  if (block) return { problem: block };
+  if (block) { await problemAlert(pool, bot, user, amountPaise, block, '', note); return { problem: block }; }
   if (!(amountPaise >= MIN_DEPOSIT_PAISE && amountPaise <= MAX_DEPOSIT_PAISE)) return { problem: 'amount' };
   const open = await pool.query("SELECT count(*) AS n FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 AND status='pending'", [bot.id, user.tg_user_id]);
   if (Number(open.rows[0].n) >= OPEN_LIMIT) return { problem: 'too_many' };
@@ -70,14 +90,22 @@ export async function openDeposit(pool, fetcher, bot, user, amountPaise) {
         paise += 1;
       }
     }
-  } catch (error) { return error instanceof PanelPayError ? { problem: error.code, detail: error.detail } : { problem: 'unreachable', detail: '' }; }
+  } catch (error) {
+    const failed = error instanceof PanelPayError ? { problem: error.code, detail: error.detail } : { problem: 'unreachable', detail: '' };
+    await problemAlert(pool, bot, user, amountPaise, failed.problem, failed.detail, note);
+    return failed;
+  }
   // famgateway.in names the exact amount to pay itself; that amount is what gets credited.
   if (made.amountPaise) paise = made.amountPaise;
-  if (!(paise >= MIN_DEPOSIT_PAISE && paise <= MAX_DEPOSIT_PAISE)) return { problem: 'bad_reply', detail: 'the gateway asked for an amount this shop does not accept' };
+  if (!(paise >= MIN_DEPOSIT_PAISE && paise <= MAX_DEPOSIT_PAISE)) {
+    const detail = 'the gateway asked for an amount this shop does not accept';
+    await problemAlert(pool, bot, user, amountPaise, 'bad_reply', detail, note);
+    return { problem: 'bad_reply', detail };
+  }
   const minutes = Math.max(1, Math.min(PAY_MINUTES, made.minutes ?? ORDER_MINUTES));
-  const deposit = (await pool.query(`INSERT INTO bot_deposits(id,bot_id,tg_user_id,amount_paise,gateway_order_id,expires_at,gateway)
-    VALUES ($1,$2,$3,$4,$5,now()+make_interval(mins => $6),$7) RETURNING *`, [id, bot.id, user.tg_user_id, paise, made.orderId, minutes, kind])).rows[0];
-  await queueAlert(pool, bot.id, 'deposit', deposit.id, deposit.tg_user_id, { amount_paise: deposit.amount_paise, reference: deposit.gateway_order_id });
+  const deposit = (await pool.query(`INSERT INTO bot_deposits(id,bot_id,tg_user_id,amount_paise,gateway_order_id,expires_at,gateway,upi_link)
+    VALUES ($1,$2,$3,$4,$5,now()+make_interval(mins => $6),$7,$8) RETURNING *`, [id, bot.id, user.tg_user_id, paise, made.orderId, minutes, kind, isUpiLink(made.upiLink) ? made.upiLink : null])).rows[0];
+  await queueAlert(pool, bot.id, 'deposit', deposit.id, deposit.tg_user_id, { amount_paise: deposit.amount_paise, reference: deposit.gateway_order_id, note });
   return { deposit, paymentUrl: made.paymentUrl, upiLink: made.upiLink, note: made.note, minutes };
 }
 
@@ -107,8 +135,10 @@ export async function checkDeposit(pool, fetcher, bot, deposit) {
   const kind = deposit.gateway === 'famgateway' ? 'famgateway' : 'panelpay';
   const late = Date.now() - new Date(deposit.expires_at).getTime();
   const waiting = deposit.status === 'pending';
+  const about = { amount_paise: deposit.amount_paise, reference: deposit.gateway_order_id };
   const close = async () => {
     const done = await pool.query("UPDATE bot_deposits SET status='expired',checked_at=now() WHERE id=$1 AND status='pending' RETURNING id", [deposit.id]);
+    if (done.rowCount) await queueAlert(pool, deposit.bot_id, 'deposit_expired', deposit.id, deposit.tg_user_id, { ...about, note: deposit.plan_id ? 'Plan purchase' : '' });
     return { state: 'expired', credited: false, closed: done.rowCount > 0 };
   };
   // A payment of the gateway that is hidden now is closed, never asked about: that gateway does not work here any more.
@@ -117,6 +147,8 @@ export async function checkDeposit(pool, fetcher, bot, deposit) {
   const key = gatewayKey(bot.settings, kind);
   let seen = 'pending';
   if (key) { try { seen = await gatewayFor(kind, key, fetcher).check(deposit.gateway_order_id, deposit.amount_paise); } catch { seen = 'unknown'; } }
+  // The gateway did not answer about a payment that is still waiting: the bot admin is told once for that payment.
+  if (seen === 'unknown' && waiting) await queueAlert(pool, deposit.bot_id, 'pay_error', `check:${deposit.id}`, deposit.tg_user_id, { ...about, problem: 'The payment gateway did not answer when this payment was checked', note: deposit.plan_id ? 'Plan purchase' : '' });
   if (seen === 'paid') { const done = await creditDeposit(pool, deposit.id); return { state: 'paid', credited: done.credited, wallet: done.wallet }; }
   // An unanswered check does not close a payment for a full day: the customer may have paid.
   if (waiting && (seen === 'expired' || (seen === 'pending' && late > CLOSE_AFTER_MS) || late > 24 * 3600000)) return close();

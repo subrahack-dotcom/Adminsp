@@ -6,6 +6,8 @@ import { pricing } from './pricing.js';
 import { upstreamCall, upstreamConfig } from './upstream.js';
 import { BANTI, bantiBuy, bantiConfig, bantiConnected } from './banti.js';
 import { audit, balanceAfter, idSchema, one } from './validation.js';
+import { systemNotice } from './notices.js';
+import { drainPush } from './push.js';
 
 export const orderInput = z.object({
   planId: idSchema.optional(),
@@ -19,6 +21,17 @@ export const orderInput = z.object({
 // What the buyer may read stays neutral; the real reason is in upstream_state for the main admin (no_funds = top up the supplier account).
 export const NO_STOCK = 'no_stock', NO_FUNDS = 'no_funds';
 const AUTO_REFUND = { stock: { state: NO_STOCK, note: 'Refunded automatically: out of stock' }, balance: { state: NO_FUNDS, note: 'Refunded automatically: could not be delivered' } };
+
+/** Why an order is still waiting, in words the main admin can act on. Raw supplier errors are never stored, so they are never shown. */
+export function pendingReason(row) {
+  if (row.status !== 'pending') return '';
+  const state = String(row.upstream_state ?? '');
+  if (state === 'delivered') return 'Key received from the supplier, but finishing the order failed. Complete it with the saved key.';
+  if (state === 'uncertain') return 'Supplier timeout or unclear answer (no clear reply within 60s). Check the supplier account before settling.';
+  if (row.guild_id && row.upstream_launch_id) return `Glory launch awaiting confirmation (supplier state: ${state || 'unknown'})`;
+  if (!state) return Date.now() - new Date(row.created_at).getTime() < 90000 ? 'The request to the supplier is still in flight.' : 'No answer was recorded from the supplier. Awaiting manual key assignment.';
+  return `Supplier state: ${state}. Awaiting manual key assignment.`;
+}
 
 export function orderResult(row, balance) {
   const delivery = row.delivery ?? {};
@@ -116,7 +129,34 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
 
 // Only explicit owner actions refund. Locks make repeat reviews safe; settled rows are immutable.
 export async function settleOrder(pool, id, input, req) {
-  return transaction(pool, db => settleOrderInTransaction(db, id, input, req));
+  const row = await transaction(pool, db => settleOrderInTransaction(db, id, input, req));
+  // The buyer's notification was saved with the settlement; ring their browsers now instead of at the next timer round. Never awaited, never fatal.
+  if (req && input.action !== 'pending') drainPush(pool).catch(error => console.error(`order_push_failed ${id} ${error.message}`));
+  return row;
+}
+
+// The website wallet is kept in dollars (cents).
+const dollars = cents => `$${(Number(cents ?? 0) / 100).toFixed(2)}`;
+/** What the buyer is told when the admin settles their waiting order. */
+export function settledNotice(row) {
+  const what = `${row.product_name} (${row.plan_label})`;
+  if (row.status === 'refunded') return { title: `Order Refunded — ${row.product_name}`, body: `Your pending order for ${what} was refunded. ${dollars(row.price_cents)} has been returned to your wallet.` };
+  const key = typeof row.delivery?.key === 'string' ? row.delivery.key : '';
+  return { title: `Key Delivered — ${row.product_name}`, body: `Your pending order for ${what} is complete!${key ? ` Key: ${key}` : ''}` };
+}
+/**
+ * Puts that notification under the buyer's bell (the push follows from user_notices). It is written inside the settlement, behind
+ * a savepoint: a notification that cannot be saved is logged and dropped, and never undoes the money or the key.
+ */
+async function tellBuyer(db, row) {
+  try {
+    await db.query('SAVEPOINT order_notice');
+    await systemNotice(db, { userId: row.user_id, ...settledNotice(row) });
+    await db.query('RELEASE SAVEPOINT order_notice');
+  } catch (error) {
+    await db.query('ROLLBACK TO SAVEPOINT order_notice').catch(() => {});
+    console.error(`order_notice_failed ${row.id} ${error.message}`);
+  }
 }
 
 // Local inventory consumption, wallet debit and settlement share the same transaction.
@@ -153,5 +193,7 @@ async function settleOrderInTransaction(db, id, input, req) {
     const updated = one(await db.query(`UPDATE purchase_orders SET status=$2,delivery=$3,review_note=$4,updated_at=now() WHERE id=$1 RETURNING *`,
       [id, input.action === 'refund' ? 'refunded' : 'completed', JSON.stringify(input.key ? { key: input.key.trim() } : row.delivery), input.note ?? '']));
     if (req) await audit(db, req, `order_${input.action}`, 'order', id, { note: input.note });
+    // Only an order a person settled is announced: one that finished by itself was answered to the buyer directly.
+    if (req) await tellBuyer(db, updated);
     return updated;
 }

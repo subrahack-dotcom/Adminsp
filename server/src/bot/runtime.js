@@ -7,6 +7,7 @@ import { ALERT_MAX_AGE_MS, alertMessage, alertRecipients, savedAlerts, takeFresh
 import { checkDeposit, LATE_MINUTES } from './deposits.js';
 import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
+import { fontButtons } from './fonts.js';
 import { depositExpiredMessage, depositPaidText, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage } from './screens.js';
 import { tg, TelegramError } from './telegram.js';
 
@@ -23,7 +24,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   const spinDelay = Number(env.SPIN_DELAY_MS ?? 2000) || 0;   // how long "Spinning...." stays on screen
   const base = publicUrl(env);
   const urlFor = bot => (base ? `${base}/api/telegram/${bot.id}` : '');
-  const call = (bot, method, body) => tg(fetcher, bot.bot_token, method, body);
+  // Every message of a bot goes through here, so its owner's button style (Design) reaches every button the bot shows.
+  const call = (bot, method, body) => tg(fetcher, bot.bot_token, method, fontButtons(body, bot.button_font));
   const sending = new Set();
 
   const fail = async (bot, text, tokenProblem) => {
@@ -247,7 +249,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
 
   // One pass at a time: the quick payment timer and the sweep share it.
   let paying = null;
-  const payments = () => (paying ??= deposits().finally(() => { paying = null; }));
+  // An alert made by a payment check (expired, gateway silent, money received) goes out at once, not on the next sweep.
+  const payments = () => (paying ??= deposits().finally(() => { paying = null; if (takeFreshAlert()) kickAlerts(); }));
 
   // Runs at startup and every few seconds: starts, restarts and stops bots, then sends waiting broadcasts.
   async function sweep() {
@@ -274,7 +277,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     if (!bot || !bot.webhook_secret || typeof given !== 'string' || !safeEqual(given, bot.webhook_secret)) return res.status(401).json({ error: 'Unauthorized' });
     if (!bot.stopped && new Date(bot.expires_at) > new Date()) {
       // Answer 200 even on failure: Telegram would otherwise resend the same update for hours.
-      try { await handleUpdate(pool, bot, req.body, (method, body) => call(bot, method, body), fetcher, { spinDelay }); }
+      try { await handleUpdate(pool, bot, req.body, (method, body) => call(bot, method, body), fetcher, { spinDelay, payBase: base }); }
       catch (error) { console.error(`bot_update_failed ${bot.id} ${error.message}`); }
       if (takeFresh()) kickNotices();   // a key was just delivered: announce it now
       if (takeFreshAlert()) kickAlerts();

@@ -1,6 +1,8 @@
 import express from 'express';
 import { SERVER_VERSION } from './version.js';
+import { payPage } from './pay-page.js';
 import helmet from 'helmet';
+import compression from 'compression';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import { randomUUID } from 'node:crypto';
@@ -33,6 +35,8 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.set('trust proxy', config.trustProxyHops);
   app.use((req, res, next) => { req.requestId = randomUUID(); res.set('X-Request-Id',req.requestId); next(); });
   app.use(helmet());
+  // Long lists (products, orders, users) travel several times smaller; tiny answers are left as they are.
+  app.use(compression({ threshold: 1024 }));
   app.use(cors((req, callback) => {
     const origin = req.get('Origin');
     const trusted = !origin || config.origins.includes(origin);
@@ -49,11 +53,15 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.use(express.json({ limit: '64kb', strict: true }));
   app.use(cookieParser());
   // version changes with every server release so a redeploy can be confirmed from outside; commit comes from Railway when it builds from GitHub.
-  app.get('/health', (req, res) => res.json({ ok: true, version: SERVER_VERSION, commit: String(env.RAILWAY_GIT_COMMIT_SHA ?? '').slice(0, 7) }));
+  app.get('/health', (req, res) => res.json({ ok: true, version: SERVER_VERSION, commit: String(env.RAILWAY_GIT_COMMIT_SHA ?? '').slice(0, 7),
+    // Where Railway runs this server (not a secret): the closer to Telegram (Europe), the faster every bot answers.
+    region: String(env.RAILWAY_REPLICA_REGION ?? '').slice(0, 40) }));
   // Hosted Telegram bots: Telegram calls this address for each bot; the handler checks that bot's own secret.
   const bots = createBotRuntime({ pool, fetcher, env });
   app.locals.botRuntime = bots;
   app.post('/api/telegram/:botId', bots.webhook);
+  // The "Pay by link" button under a bot's payment QR.
+  app.get('/pay/:id', (req, res, next) => payPage(pool)(req, res).catch(next));
   app.get('/health/ready', async (req, res) => {
     try {
       await pool.query('SELECT name FROM schema_migrations WHERE name=$1', ['002_shop.sql']).then(r => { if (!r.rows[0]) throw new Error('Not migrated'); });

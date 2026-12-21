@@ -9,6 +9,7 @@ import { publicSettings } from '../settings.js';
 import { audit, idSchema, one } from '../validation.js';
 import { ALERT_KINDS, MAX_ALERT_IDS, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
 import { SCREENS, cleanDesign, defaultDesign, designView } from '../bot/design.js';
+import { BUTTON_FONTS, BUTTON_FONT_IDS } from '../bot/fonts.js';
 import { emojiView } from '../bot/emojis.js';
 import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.js';
 import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '../bot/default-categories.js';
@@ -538,6 +539,13 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     await pool.query('UPDATE hosted_bots SET products_full_line=$2 WHERE id=$1', [req.bot.id, full]);
     await logEvent(pool, req.bot.id, `Product buttons are now shown on a ${full ? 'full' : 'half'} line`);
     res.json({ ok: true, products_full_line: full });
+  });
+  // One letter style for the name of every button the bot shows (fonts.js). Saved at once.
+  router.post('/ctl/design/button-font', async (req, res) => {
+    const { font } = z.object({ font: z.enum(BUTTON_FONT_IDS) }).strict().parse(req.body);
+    await pool.query('UPDATE hosted_bots SET button_font=$2 WHERE id=$1', [req.bot.id, font]);
+    await logEvent(pool, req.bot.id, `Button style changed to ${BUTTON_FONTS.find(f => f.id === font).label}`);
+    res.json({ ok: true, button_font: font });
   });
 
   // ---- The owner's own premium emojis: sent to the bot in Telegram by the bot admin, listed and removed here. Only this bot's. ----

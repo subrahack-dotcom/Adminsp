@@ -66,9 +66,10 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
   };
   router.get('/orders', async (req,res) => {
     const p=pagination(req.query);
-    const count=await pool.query('SELECT count(*) AS total FROM purchase_orders WHERE user_id=$1',[req.user.id]);
+    const count=await pool.query("SELECT count(*) AS total,count(*) FILTER (WHERE status='pending') AS pending FROM purchase_orders WHERE user_id=$1",[req.user.id]);
     const rows=await pool.query('SELECT * FROM purchase_orders WHERE user_id=$1 ORDER BY created_at DESC,id LIMIT $2 OFFSET $3',[req.user.id,p.limit,p.offset]);
-    res.json(paged(rows.rows.map(row=>({...orderResult(row, req.user.balance_cents),created_at:row.created_at,guild_id:row.guild_id})),count,p));
+    // `pending` is how many of the user's orders still wait, for the closed "Your orders" header on Key History.
+    res.json({...paged(rows.rows.map(row=>({...orderResult(row, req.user.balance_cents),created_at:row.created_at,guild_id:row.guild_id})),count,p),pending:Number(count.rows[0].pending)});
   });
   router.get('/glory', async (req,res) => {
     const guild=z.string().regex(/^\d{1,30}$/).optional().parse(req.query.guild_id);

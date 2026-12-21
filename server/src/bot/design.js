@@ -1,19 +1,25 @@
 // The bot owner's own look for their bot. Each screen listed here has a standard text and standard buttons (the owner's demo bot);
 // a bot owner may rewrite the text and rename, recolour, move or hide the buttons from Manage My Shop → Design.
-// Owner's rules: design only. A button keeps doing what it always did, no button can be invented, and every screen that was never
-// redesigned looks exactly as the standard one.
+// Owner's rules: design only. A button keeps doing what it always did, and every screen that was never redesigned looks exactly as
+// the standard one. Owner's rule (2026-12-21): the one kind of button an owner may add is a link button (ids link1..link9, at most
+// MAX_LINKS on a screen), which only opens the https:// link its owner gave it.
 import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { DIVIDER, escapeHtml } from './format.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
 import { emojiHtml, emojiIcon } from './emojis.js';
 import { readSettings, writeSetting } from '../settings.js';
+import { BUTTON_FONT_IDS } from './fonts.js';
 
 /** 'none' is a button as Telegram draws it by itself. */
 export const DESIGN_COLORS = ['none', ...BUTTON_COLORS];
 export const MAX_LABEL = 40;
 export const MAX_PER_ROW = 2;
 const MAX_TEXT = 1500;
+export const MAX_LINKS = 5;
+const MAX_URL = 300;
+const LINK_ID = /^link[1-9]$/;
+const isLink = value => { try { return value.length <= MAX_URL && new URL(value).protocol === 'https:'; } catch { return false; } };
 
 const head = (emoji, title) => `${emoji} <b>${title}</b>\n${DIVIDER}`;
 // `data` is what the button sends when pressed (its action in screens.js); `opens` names the screen of this list it leads to.
@@ -104,7 +110,7 @@ const maxText = s => s.max ?? MAX_TEXT;
 const standardRows = s => s.rows.map(row => row.map(id => { const b = s.buttons.find(x => x.id === id); return { id, label: b.label, color: b.color }; }));
 const standard = s => ({ text: s.text, rows: standardRows(s) });
 
-const shape = z.object({ text: z.string().max(5000), rows: z.array(z.array(z.object({ id: z.string().max(20), label: z.string().max(200), color: z.enum(DESIGN_COLORS), icon: z.number().int().min(1).max(999999).optional() }).strict()).max(10)).max(30) }).strict();
+const shape = z.object({ text: z.string().max(5000), rows: z.array(z.array(z.object({ id: z.string().max(20), label: z.string().max(200), color: z.enum(DESIGN_COLORS), icon: z.number().int().min(1).max(999999).optional(), url: z.string().max(2000).optional() }).strict()).max(10)).max(30) }).strict();
 
 /** Checks one screen as the bot owner made it and returns it ready to save. Throws a 400 that says what to fix. */
 function checkScreen(s, input) {
@@ -113,11 +119,22 @@ function checkScreen(s, input) {
   const text = parsed.data.text.replace(/\r\n?/g, '\n').trim();
   if (!text) throw new ApiError(400, `Write the message for the ${s.title} screen`);
   if (text.length > maxText(s)) throw new ApiError(400, `The ${s.title} message can have at most ${maxText(s)} characters`);
-  const seen = new Set();
+  const seen = new Set(); let links = 0;
   const rows = parsed.data.rows.filter(row => row.length).map(row => {
     if (row.length > MAX_PER_ROW) throw new ApiError(400, `A line can hold at most ${MAX_PER_ROW} buttons`);
     return row.map(b => {
       const known = s.buttons.find(x => x.id === b.id);
+      if (!known && LINK_ID.test(b.id)) {
+        // The owner's own link button: a name, a colour and an https:// link, nothing else.
+        if (seen.has(b.id)) throw new ApiError(400, `A link button is on the ${s.title} screen twice. Reload the page and try again.`);
+        seen.add(b.id);
+        if (++links > MAX_LINKS) throw new ApiError(400, `A screen can have at most ${MAX_LINKS} link buttons`);
+        const label = b.label.trim(); const url = String(b.url ?? '').trim();
+        if (!label) throw new ApiError(400, 'Give every button a name');
+        if (label.length > MAX_LABEL) throw new ApiError(400, `A button name can have at most ${MAX_LABEL} characters`);
+        if (!isLink(url)) throw new ApiError(400, `The link of "${label}" on the ${s.title} screen must start with https://`);
+        return { id: b.id, label, color: b.color, ...(b.icon ? { icon: b.icon } : {}), url };
+      }
       if (!known) throw new ApiError(400, `The ${s.title} screen has no button "${b.id}". New buttons cannot be added.`);
       if (seen.has(b.id)) throw new ApiError(400, `"${known.label}" is on the ${s.title} screen twice`);
       seen.add(b.id);
@@ -167,7 +184,7 @@ export async function defaultDesign(db) {
 }
 // The Design page for the default: the same screens, shown for a made-up bot, without the per-bot product width.
 function defaultView(design) {
-  const { products_full_line: _width, ...view } = designView({ name: 'My Shop', settings: {}, design });
+  const { products_full_line: _width, button_font: _font, button_fonts: _fonts, ...view } = designView({ name: 'My Shop', settings: {}, design });
   return view;
 }
 /** Admin → Bot Hosting → Default design. The addresses end like a bot's own (/ctl/design), so the website uses one Design page for both. */
@@ -231,6 +248,8 @@ export function screenKeyboard(look, special = {}, book = null, values = {}, rep
   return look.rows.flatMap(row => {
     const made = row.flatMap(b => {
       const known = s.buttons.find(x => x.id === b.id);
+      // The owner's own link button only opens its link.
+      if (!known) return b.url ? [draw(b, { url: b.url }, values)] : [];
       // A repeated button (a product's plans): one copy for each entry of `repeat`, with its own values and target. None given, no button.
       if (known.repeat) return (repeat[b.id] ?? []).map(copy => draw(b, copy.target, { ...values, ...copy.values }));
       const target = Object.hasOwn(special, b.id) ? special[b.id] : { callback_data: known.data };
@@ -251,6 +270,9 @@ export function screenKeyboard(look, special = {}, book = null, values = {}, rep
 export function designView(bot, base = null) {
   const full = Boolean(bot.products_full_line);   // the owner's one width for every product button
   return { max_label: MAX_LABEL, max_per_row: MAX_PER_ROW, colors: DESIGN_COLORS, products_full_line: full,
+    // The owner's one letter style for every button name of the bot, and the styles on offer.
+    max_links: MAX_LINKS,
+    button_font: BUTTON_FONT_IDS.includes(bot.button_font) ? bot.button_font : 'none', button_fonts: BUTTON_FONT_IDS,
     screens: SCREENS.map(s => {
       const look = screenLook(bot, s.id);
       const reset = screenLook({ design: base }, s.id);

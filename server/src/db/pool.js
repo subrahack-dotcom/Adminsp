@@ -2,7 +2,8 @@ import pg from 'pg';
 
 export function createPool(config) {
   const pool = new pg.Pool({ connectionString: config.databaseUrl, ssl: config.ssl,
-    max: 10, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000,
+    // min: a few connections stay open while the server is quiet, so the first requests after a pause do not each wait for a new one.
+    max: 10, min: 4, keepAlive: true, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000,
     statement_timeout: 10000, application_name: 'adminshops-server',
     // Keeps this app's tables apart when the database is shared with another app.
     ...(config.schema ? { options: `-c search_path=${config.schema}` } : {}) });

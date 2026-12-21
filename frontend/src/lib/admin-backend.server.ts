@@ -4,6 +4,8 @@ import { isRecord, jsonRecord } from "./json";
 // `body` is the server's raw refusal, for the few callers that need more than its message; never show it as-is.
 export type BackendResult = { ok: true; status: number; json: string } | { ok: false; status: number; error: string; body?: string };
 
+export const BACKEND_TIMEOUT_MS = 65000;
+
 export function backendUrl(): string | null {
   const value = process.env["BACKEND_URL"];
   return value ? value.replace(/\/+$/, "") : null;
@@ -25,7 +27,8 @@ export async function backendFetch(
       method: options.method,
       headers,
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-      signal: AbortSignal.timeout(options.timeoutMs ?? 15000),
+      // A purchase waits up to 60 seconds for the supplier on the server (UPSTREAM_TIMEOUT_MS); the website must outlast it.
+      signal: AbortSignal.timeout(options.timeoutMs ?? BACKEND_TIMEOUT_MS),
     });
   } catch {
     return { ok: false, status: 0, error: "The server could not be reached. Try again." };

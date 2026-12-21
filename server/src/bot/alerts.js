@@ -14,6 +14,9 @@ export const ALERT_KINDS = [
   { id: 'payment', label: 'Payment for an order' },
   { id: 'purchase', label: 'Purchase delivered (with the key)' },
   { id: 'refund', label: 'Order failed and refunded' },
+  { id: 'pending', label: 'Order pending (awaiting key / delayed)' },
+  { id: 'deposit_expired', label: 'Payment expired unpaid (QR ran out)' },
+  { id: 'pay_error', label: 'Payment problem (gateway / API error)' },
 ];
 const KIND_IDS = ALERT_KINDS.map(k => k.id);
 export const MAX_ALERT_IDS = 5;
@@ -68,26 +71,36 @@ export function istStamp(date = new Date()) {
 /** The order number shown in alerts, short enough to read out: ORD-4D5C5A391C90D9D5. */
 export const orderRef = id => `ORD-${String(id).replaceAll('-', '').slice(0, 16).toUpperCase()}`;
 const PAID_BY = { wallet: 'Wallet', upi: 'UPI' };
+/** Why an order waits, when nothing more exact is known. */
+export const PENDING_REASON = 'Supplier delayed / manual review required';
 
 /**
  * The text of one alert. `d` holds what happened:
- * deposit/topup { amount_paise, reference } · new_user { total } · payment/purchase/refund { item, price_paise, paid_by, id, key, guild_id } · payment also { note } for a payment that is not a plan.
+ * deposit/topup/deposit_expired { amount_paise, reference, note } · pay_error { amount_paise, problem, detail, reference, note } · new_user { total } · payment/purchase/refund/pending { item, price_paise, paid_by, id, key, guild_id } · refund/pending also { reason } · payment also { note } for a payment that is not a plan.
  */
 export function alertText(kind, user, d = {}, at = new Date()) {
   const who = [`👤 User Id: ${user?.tg_user_id ?? '-'}`, `👤 User Name: ${user?.username ? `@${user.username}` : '-'}`, `👤 Name: ${String(user?.name || '-').slice(0, 80)}`];
   const item = String(d.item ?? ''); const cut = item.lastIndexOf(' — ');
   const product = (cut < 0 ? item : item.slice(0, cut)).slice(0, 200); const plan = cut < 0 ? '' : item.slice(cut + 3).slice(0, 80);
   const paidBy = `🚫 Paid by: ${PAID_BY[d.paid_by] ?? 'Wallet'}`;
+  // What a UPI payment is for: the plan being bought, or the customer's wallet.
+  const what = `📝 For: ${String(d.note || 'Wallet top-up').slice(0, 120)}`;
   const wrap = (title, lines) => [title, ALERT_LINE, ...who, ...lines, `🕒 ${istStamp(at)}`, ALERT_LINE].join('\n').slice(0, 2000);
   switch (kind) {
-    case 'deposit': return wrap('🚨 NEW DEPOSIT ALERT', [`💰 Amount: ${rupees(d.amount_paise)}`, '🚫 Paid by: UPI', `🆔 Reference: ${d.reference ?? '-'}`, '⏳ Status: Awaiting payment verification']);
-    case 'topup': return wrap('🚨 NEW WALLET TOP-UP SUCCESS ALERT', [`💰 Amount: ${rupees(d.amount_paise)}`, '🚫 Paid by: UPI', `🆔 Reference: ${d.reference ?? '-'}`, '🎉 Status: Payment Verified']);
+    case 'deposit': return wrap('🚨 NEW DEPOSIT ALERT', [`💰 Amount: ${rupees(d.amount_paise)}`, '🚫 Paid by: UPI', `🆔 Reference: ${d.reference ?? '-'}`, what, '⏳ Status: Awaiting payment verification']);
+    case 'topup': return wrap('🚨 NEW WALLET TOP-UP SUCCESS ALERT', [`💰 Amount: ${rupees(d.amount_paise)}`, '🚫 Paid by: UPI', `🆔 Reference: ${d.reference ?? '-'}`, what, '🎉 Status: Payment Verified']);
+    case 'deposit_expired': return wrap('⌛ PAYMENT EXPIRED ALERT', [`💰 Amount: ${rupees(d.amount_paise)}`, '🚫 Paid by: UPI', `🆔 Reference: ${d.reference ?? '-'}`, what, '❌ Status: Not paid in time, nothing was charged']);
+    case 'pay_error': return wrap('⚠️ PAYMENT PROBLEM ALERT', [`💰 Amount: ${rupees(d.amount_paise)}`, ...(d.reference ? [`🆔 Reference: ${d.reference}`] : []), what,
+      `❌ Problem: ${String(d.problem || 'The payment could not be started').slice(0, 200)}`, ...(d.detail ? [`🔎 Details: ${String(d.detail).slice(0, 300)}`] : []),
+      `⏳ Status: ${d.reference ? 'Payment still open, could not be checked' : 'Payment not started'}`]);
     case 'new_user': return wrap('🚨 NEW USER ALERT', ['', `✏️ Total Bot Users: ${Number(d.total ?? 0)}`]);
     case 'payment': return wrap('🚨 NEW PAYMENT SUCCESS ALERT', [`💰 Amount: ${rupees(d.price_paise)}`, paidBy, `🆔 Reference: ${orderRef(d.id)}`, ...(d.note ? [`📝 For: ${String(d.note).slice(0, 80)}`] : []), '🎉 Status: Payment Verified']);
     case 'purchase': return wrap('✉️ NEW PURCHASE SUCCESS ALERT', [`✅ Product: ${product.toUpperCase()}`, ...(plan ? [`⏱ Validity: ${plan}`] : []), `💰 Paid: ${rupees(d.price_paise)}`, paidBy,
       ...(d.guild_id ? [`🛡 Guild ID: ${d.guild_id}`] : [`🔑 Key Issued: ${String(d.key ?? '').slice(0, 600)}`]), `🆔 Order ID: ${orderRef(d.id)}`]);
     case 'refund': return wrap('⚠️ ORDER REFUNDED ALERT', [`❌ Product: ${product.toUpperCase()}`, ...(plan ? [`⏱ Validity: ${plan}`] : []), `💰 Refunded: ${rupees(d.price_paise)}`, '↩️ Returned to: Wallet',
       `🆔 Order ID: ${orderRef(d.id)}`, ...(d.reason ? [`📝 Reason: ${String(d.reason).slice(0, 200)}`] : [])]);
+    case 'pending': return wrap('⏳ ORDER PENDING ALERT', [`📦 Product: ${product.toUpperCase()}`, ...(plan ? [`⏱ Validity: ${plan}`] : []), `💰 Paid: ${rupees(d.price_paise)}`, paidBy,
+      ...(d.guild_id ? [`🛡 Guild ID: ${d.guild_id}`] : []), `🆔 Order ID: ${orderRef(d.id)}`, `⚠️ Pending Reason: ${String(d.reason || PENDING_REASON).slice(0, 200)}`]);
     default: return '';
   }
 }

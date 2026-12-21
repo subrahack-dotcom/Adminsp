@@ -5,8 +5,9 @@ import { useRef, useState, type CSSProperties } from "react";
 import { useAdmin, useAdminQuery } from "@/components/admin/core";
 import {
   DESIGN_COLORS, QUICK_EMOJI, designLabel, draftOf, isStandard, moveItem, previewParts, previewRows, screenBody, screenProblem, standardDraft, withEmoji,
-  emojiToken, type BotEmoji, type DesignColor, type DesignData, type DesignItem, type DesignScreen, type ScreenDraft,
+  emojiToken, isLinkButton, newLinkButton, type BotEmoji, type DesignColor, type DesignData, type DesignItem, type DesignScreen, type ScreenDraft,
 } from "@/lib/bot-design";
+import { BUTTON_FONTS, fontText } from "@/lib/bot-fonts";
 import { EmojiGrid, EmojiPic, EmojisCard, useBotEmojis } from "./bot-emojis";
 import { Busy, LoadError, Loading, useShopAction } from "./shared";
 
@@ -20,7 +21,7 @@ const pill = (label: string, color: DesignColor, key: string, extra: { onClick?:
       style={{ flex: "1 1 0", minWidth: 0, border: 0, borderRadius: 8, padding: "9px 6px", background: shadeOf(color), color: "#fff", fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
         opacity: extra.dim ? 0.55 : 1, cursor: extra.onClick ? "pointer" : "default" }}>{extra.icon ? <><EmojiPic emoji={extra.icon} size={16} />{" "}</> : null}{label}{extra.onClick ? " ›" : ""}</button>);
 /** The screen as it will look in Telegram. Tapping a button that leads to another screen of the list opens that screen here. */
-function Preview({ screen, draft, emojis, known, onOpen }: { screen: DesignScreen; draft: ScreenDraft; emojis: BotEmoji[]; known: (id: string) => boolean; onOpen: (id: string) => void }) {
+function Preview({ screen, draft, emojis, font, known, onOpen }: { screen: DesignScreen; draft: ScreenDraft; emojis: BotEmoji[]; font: string | undefined; known: (id: string) => boolean; onOpen: (id: string) => void }) {
   const emojiOf = (n: number | undefined) => (n ? emojis.find((e) => e.n === n) : undefined);
   return <div data-testid="design-preview" style={{ background: "#0e1621", borderRadius: 14, padding: 10 }}>
     <div data-testid="design-preview-text" style={{ background: "#182533", color: "#fff", borderRadius: 12, padding: "9px 11px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 13.5, lineHeight: 1.4 }}>
@@ -31,22 +32,24 @@ function Preview({ screen, draft, emojis, known, onOpen }: { screen: DesignScree
     {screen.sample_rows.map((row, r) => <div key={`s${r}`} style={{ display: "flex", gap: 4, marginTop: 4 }}>{row.map((b, i) => {
       // An example product can be tapped when the server offers its screen for design.
       const target = b.opens && known(b.opens) ? b.opens : "";
-      return pill(b.label, b.color, `s${r}-${i}`, target ? { onClick: () => onOpen(target) } : { dim: true });
+      return pill(fontText(b.label, font), b.color, `s${r}-${i}`, target ? { onClick: () => onOpen(target) } : { dim: true });
     })}</div>)}
     {previewRows(screen, draft.items).map((row, r) => <div key={r} style={{ display: "flex", gap: 4, marginTop: 4 }}>{row.map((b) => {
       const target = screen.opens[b.id];
-      return pill(designLabel(b).replace(/\{(\w+)\}/g, (all, key: string) => b.values[key] ?? screen.fields.find((f) => f.key === key)?.sample ?? all), b.color, b.key, { id: b.id, icon: emojiOf(b.icon), ...(target ? { onClick: () => onOpen(target) } : {}) });
+      return pill(fontText(designLabel(b).replace(/\{(\w+)\}/g, (all, key: string) => b.values[key] ?? screen.fields.find((f) => f.key === key)?.sample ?? all), font) + (isLinkButton(b) ? " ↗" : ""), b.color, b.key, { id: b.id, icon: emojiOf(b.icon), ...(target ? { onClick: () => onOpen(target) } : {}) });
     })}</div>)}
   </div>;
 }
 
 /** One button in the list: drag it by its handle (or use the arrows), tap Edit to change its name, emoji, colour and width. */
 function ButtonRow({ item, index, count, open, locked, note, maxLabel, emojis, onToggle, onChange, onMove, onHide }: {
+  // A link button is the owner's own: it has a link to set, and it is removed for good instead of hidden.
   item: DesignItem; index: number; count: number; open: boolean; locked: boolean; note: string | undefined; maxLabel: number; emojis: BotEmoji[];
   onToggle: () => void; onChange: (patch: Partial<DesignItem>) => void; onMove: (to: number) => void; onHide: () => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id });
   const name = item.label.trim() || "Button";
+  const link = isLinkButton(item);
   return <div ref={setNodeRef} className="card" data-testid={`design-button-${item.id}`}
     style={{ margin: "0 0 8px", padding: 10, transform: CSS.Translate.toString(transform), transition: transition ?? "none", ...(isDragging ? { opacity: 0.85, zIndex: 5, position: "relative", boxShadow: "0 8px 24px rgba(0,0,0,.45)" } : {}) }}>
     <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0,1fr) auto", gap: 8, alignItems: "center" }}>
@@ -56,7 +59,7 @@ function ButtonRow({ item, index, count, open, locked, note, maxLabel, emojis, o
           <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, flex: "none", background: DESIGN_COLORS.find((c) => c.id === item.color)?.shade }} />
           <b style={{ fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</b>
         </div>
-        <div className="note">{item.half ? "Half line" : "Full line"}</div>
+        <div className="note">{link ? "Link button · " : ""}{item.half ? "Half line" : "Full line"}</div>
       </div>
       <div style={{ display: "flex", gap: 4 }}>
         <button type="button" className="ib" style={small} aria-label={`Move ${name} up`} disabled={index === 0} onClick={() => onMove(index - 1)}>↑</button>
@@ -68,6 +71,11 @@ function ButtonRow({ item, index, count, open, locked, note, maxLabel, emojis, o
       <span className="lbl">Button name</span>
       <input className="tx" aria-label={`Name of ${item.id}`} maxLength={maxLabel} value={item.label} placeholder="Button name" onChange={(e) => onChange({ label: e.target.value })} />
       {note ? <div className="note" data-testid={`design-note-${item.id}`} style={{ marginTop: 4 }}>{note}</div> : null}
+      {link ? <>
+        <span className="lbl">Link</span>
+        <input className="tx" aria-label={`Link of ${item.id}`} autoCapitalize="off" autoComplete="off" inputMode="url" maxLength={300} placeholder="https://t.me/yourchannel" value={item.url ?? ""} onChange={(e) => onChange({ url: e.target.value })} />
+        <div className="note" style={{ marginTop: 4 }}>Where this button takes your customer: your channel, group, website or any page. It must start with https://</div>
+      </> : null}
       <span className="lbl">Emoji before the name</span>
       <div role="group" aria-label="Emoji" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{QUICK_EMOJI.map((e) =>
         <button type="button" key={e} className="ib" aria-label={`Use ${e}`} style={{ ...small, padding: "0 8px", fontSize: 17 }} onClick={() => onChange({ label: withEmoji(item.label, e, maxLabel) })}>{e}</button>)}</div>
@@ -93,7 +101,7 @@ function ButtonRow({ item, index, count, open, locked, note, maxLabel, emojis, o
       </div>
       <div className="note" style={{ marginTop: 6 }}>Two half-line buttons one after the other sit side by side on the same line.</div>
       {locked ? <div className="note" style={{ marginTop: 10 }}>{note ? "This button always stays, so your customers can buy." : "This button always stays, so your customers can go back."}</div>
-        : <button type="button" className="ib r" style={{ ...small, marginTop: 10 }} onClick={onHide}>Hide this button</button>}
+        : <button type="button" className="ib r" style={{ ...small, marginTop: 10 }} onClick={onHide}>{link ? "Remove this button" : "Hide this button"}</button>}
     </div> : null}
   </div>;
 }
@@ -131,7 +139,8 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
   const hide = (id: string) => {
     const gone = draft.items.find((b) => b.id === id); if (!gone) return;
     const { half: _half, ...button } = gone;
-    set({ items: draft.items.filter((b) => b.id !== id), hidden: [...draft.hidden, button] }); setOpenId(null);
+    // The owner's own link button is removed for good; one of the bot's buttons is only switched off.
+    set({ items: draft.items.filter((b) => b.id !== id), hidden: isLinkButton(gone) ? draft.hidden : [...draft.hidden, button] }); setOpenId(null);
   };
   const unhide = (id: string) => {
     const back = draft.hidden.find((b) => b.id === id); if (!back) return;
@@ -175,10 +184,20 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
       <div className="note" style={{ marginTop: 6 }}>{data.products_full_line ? "Full line: each product has a whole row to itself." : "Half line: two products sit side by side on each row."}</div>
     </div>}
 
+    {data.button_font === undefined ? null : <div className="card"><h3>🔤 Button style</h3>
+      <div className="note" style={{ marginBottom: 8 }}>One letter style for the name of every button in your bot: products, plans and menus. It is saved as soon as you tap it, and your button names stay as you typed them.</div>
+      <div role="group" aria-label="Button style" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+        {BUTTON_FONTS.filter((f) => !data.button_fonts || data.button_fonts.includes(f.id)).map((f) => { const picked = data.button_font === f.id;
+          return <button type="button" key={f.id} className="chip" aria-pressed={picked} aria-label={f.label} title={f.label} disabled={busy !== null || picked} style={choice(picked)}
+            onClick={() => void act("font", () => call("POST", `${base}/ctl/design/button-font`, { body: { font: f.id } }), f.id === "none" ? "Your bot's buttons are back to normal letters" : "Every button of your bot now uses this style")}>{picked ? "✓ " : ""}{fontText("Product 1", f.id)}</button>; })}
+      </div>
+      <div className="note" style={{ marginTop: 6 }}>Only English letters and numbers change. Emojis, ₹ and other languages stay as they are.</div>
+    </div>}
+
     {shared ? null : <EmojisCard base={base} />}
 
     <div className="card"><h3>📱 How it looks: {screen.title}</h3>
-      <Preview screen={screen} draft={draft} emojis={emojis} known={(id) => data.screens.some((s) => s.id === id)} onOpen={go} />
+      <Preview screen={screen} draft={draft} emojis={emojis} font={data.button_font} known={(id) => data.screens.some((s) => s.id === id)} onOpen={go} />
       <div className="note" style={{ marginTop: 8 }}>Buttons with › open another screen you can design: tap one to go there.{screen.sample_rows.length ? " The faded buttons are examples of what your bot adds by itself." : ""}</div>
     </div>
 
@@ -209,6 +228,11 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
       {draft.hidden.length ? <><span className="lbl">Hidden buttons</span>
         {draft.hidden.map((b) => <div className="sw" key={b.id}><div style={{ minWidth: 0 }}><b style={{ opacity: 0.7 }}>{b.label}</b><div className="note">Not shown in your bot</div></div>
           <button type="button" className="ib" style={small} aria-label={`Show ${b.label}`} onClick={() => unhide(b.id)}>Show again</button></div>)}</> : null}
+      {data.max_links === undefined ? null : <div style={{ marginTop: 10 }}>
+        <button type="button" className="ib" style={small} disabled={!newLinkButton(draft, data.max_links)}
+          onClick={() => { const made = newLinkButton(draft, data.max_links ?? 0); if (made) { set({ items: [...draft.items, made] }); setOpenId(made.id); } }}>➕ Add a link button</button>
+        <div className="note" style={{ marginTop: 4 }}>Add your own button that opens a link (your channel, group or website). Up to {data.max_links} on each screen.</div>
+      </div>}
       <button type="button" className="ib" style={{ ...small, marginTop: 10 }} disabled={isStandard(screen, draft)} onClick={() => { set(standardDraft(screen)); setOpenId(null); }}>Put this screen back to {plain}</button>
     </div>
 

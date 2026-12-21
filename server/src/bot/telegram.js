@@ -1,4 +1,5 @@
 // Telegram Bot API calls for one hosted bot. Errors never contain the bot token.
+import { telegramDispatcher } from '../net.js';
 export class TelegramError extends Error {
   constructor(method, status, description) { super(`Telegram ${method} failed: ${description || status || 'no answer'}`); this.status = status; this.description = description ?? ''; }
 }
@@ -32,7 +33,9 @@ function payload(body) {
 async function call(fetcher, token, method, body) {
   let response;
   try {
-    response = await fetcher(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', ...payload(body), signal: AbortSignal.timeout(10000) });
+    // Node's own fetch gets the long-lived Telegram connection; a stand-in fetcher (tests) is called as before.
+    const dispatcher = fetcher === globalThis.fetch ? telegramDispatcher() : null;
+    response = await fetcher(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', ...payload(body), signal: AbortSignal.timeout(10000), ...(dispatcher ? { dispatcher } : {}) });
   } catch { throw new TelegramError(method, 0, 'could not reach Telegram'); }
   const data = await response.json().catch(() => null);
   return { ok: Boolean(data?.ok), status: Number(data?.error_code ?? response.status ?? 0), description: String(data?.description ?? ''), result: data?.result ?? null };

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { ApiError } from '../errors.js';
-import { settleOrder } from '../orders.js';
+import { pendingReason, settleOrder } from '../orders.js';
 import { idSchema, one, paged, pagination } from '../validation.js';
 import { upstreamCall, upstreamConfig } from '../upstream.js';
 
@@ -14,8 +14,14 @@ export function adminOrdersRouter(pool, fetcher = fetch) {
     const values = [status,p.q.toLowerCase()];
     const filter = "WHERE ($1='all' OR o.status=$1) AND strpos(lower(o.product_name||' '||u.username||' '||o.id::text),$2)>0";
     const count = await pool.query(`SELECT count(*) AS total FROM purchase_orders o JOIN users u ON u.id=o.user_id ${filter}`,values);
-    const rows = await pool.query(`SELECT o.*,u.username FROM purchase_orders o JOIN users u ON u.id=o.user_id ${filter} ORDER BY o.created_at DESC,o.id LIMIT $3 OFFSET $4`,[...values,p.limit,p.offset]);
-    res.json(paged(rows.rows,count,p));
+    // Who, where, why: the buyer and their seller, the channel (a hosted bot's order is placed under 'bot-<purchase id>'), and the reason it waits.
+    const rows = await pool.query(`SELECT o.*,u.username,u.username AS buyer_username,u.name AS buyer_name,par.username AS parent_reseller_username,
+      CASE WHEN bp.id IS NOT NULL THEN 'bot' ELSE o.via END AS source,b.bot_username,b.name AS bot_name,bp.tg_user_id AS bot_customer_id
+      FROM purchase_orders o JOIN users u ON u.id=o.user_id LEFT JOIN users par ON par.id=u.parent_id
+      LEFT JOIN bot_purchases bp ON bp.id=CASE WHEN o.idempotency_key ~ '^bot-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN substr(o.idempotency_key,5)::uuid END
+      LEFT JOIN hosted_bots b ON b.id=bp.bot_id AND b.user_id=o.user_id
+      ${filter} ORDER BY o.created_at DESC,o.id LIMIT $3 OFFSET $4`,[...values,p.limit,p.offset]);
+    res.json(paged(rows.rows.map(row => ({ ...row, bot_customer_id: row.bot_customer_id == null ? null : String(row.bot_customer_id), pending_reason: pendingReason(row) })),count,p));
   });
   router.post('/:id/review',async(req,res) => {
     const input=z.object({action:z.enum(['complete','refund','pending']),key:z.string().trim().max(10000).optional(),note:z.string().trim().min(1).max(1000)}).strict().parse(req.body);
