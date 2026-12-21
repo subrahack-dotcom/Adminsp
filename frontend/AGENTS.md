@@ -29,8 +29,8 @@ use the editor.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
 ## Project architecture
-- The website (TanStack Start) sits at the project root; the API server (plain Node + Express + PostgreSQL, with the Telegram bot runtime) sits in `server/` and is deployed outside Lovable. Why: the server needs a long-running process; Lovable builds and publishes only the root.
+- The website (TanStack Start) sits at the project root; the API server (plain Node + Express + PostgreSQL, with the Telegram bot runtime) sits in `server/` and is deployed outside Lovable (Railway). Why: the server needs a long-running process; Lovable builds and publishes only the root.
 - The website reaches the API server only from server functions via `BACKEND_URL` (`src/lib/admin-backend.server.ts`); the browser session is an encrypted HTTP-only cookie keyed by `SESSION_SECRET`. Why: backend tokens must never reach browser code.
 - Never edit a committed file in `server/src/db/migrations/`; add a new numbered file. Why: the server checks each file's checksum at start.
 - Lint with Oxlint (`oxlint.config.ts`); `server/**` is excluded and has its own tests (`node --test` in `server/`, needs a real Postgres).
-- Many website rules mirror a server rule ("change both together"); the detailed notes carried over from the source project are in `docs/handoff/source-architecture-notes.md` and `server/docs/source-server-notes.md` (unverified; read before changing money, pricing, bot or supplier logic).
+- Many website rules mirror a server rule (change both together); notes carried over from the source project are in `docs/handoff/` and `server/docs/source-server-notes.md` (unverified; read before changing money, pricing, bot or supplier logic).

@@ -3,7 +3,7 @@ import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
 import { useEffect, useState, type ReactNode } from "react";
 import { ListState, Pager, SaveSwitches, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, useSwitches, type Paged } from "@/components/admin/core";
 import { takeBackLimit } from "@/lib/sub-payment";
-import { PRESET_NAME_MAX, fillPrices, presetName, presetPrices, type Preset, type SavedPrice } from "@/lib/price-presets";
+import { PRESET_NAME_MAX, changedFromPreset, fillPrices, lowPlans, lowWarning, matchesPlan, presetName, presetPrices, type Preset, type SavedPrice } from "@/lib/price-presets";
 import { SubPaymentCard } from "./user-sub-funds";
 
 export type SubSeller = {
@@ -40,7 +40,7 @@ export function changedPrices(rows: PriceRow[], typed: Record<string, string>): 
 }
 
 /** One list of plans with a price box each; used for the default prices and for one sub-seller's special prices. */
-function PricesModal({ title, intro, path, others = [] }: { title: string; intro: string; path: string; others?: Pick<SubSeller, "id" | "username">[] }) {
+export function PricesModal({ title, intro, path, others = [] }: { title: string; intro: string; path: string; others?: Pick<SubSeller, "id" | "username">[] }) {
   const { call, closeModal, toast } = useAdmin();
   const { run, busy } = useAction();
   const prices = useAdminQuery<{ data: PriceRow[] }>(path);
@@ -50,16 +50,25 @@ function PricesModal({ title, intro, path, others = [] }: { title: string; intro
   const [picked, setPicked] = useState("");
   const [name, setName] = useState("");
   const [loading, setLoading] = useState(false);
+  const [search, setSearch] = useState("");
+  // The preset whose prices are in the boxes now, with exactly what it filled in.
+  const [used, setUsed] = useState<{ name: string; filled: Record<string, string> } | null>(null);
+  // Set by a blocked SAVE ALL: from then on every price below the seller's own is marked, and the mark goes as it is raised.
+  const [blocked, setBlocked] = useState(false);
+  // After a save: offer to store the adjusted prices in the preset they came from.
+  const [ask, setAsk] = useState<{ name: string; prices: { planId: string; price: string }[] } | null>(null);
   const saved = presets.data?.data ?? [];
-  /** Puts saved prices into the boxes; nothing changes for anyone until SAVE ALL. */
-  async function fill(load: () => Promise<SavedPrice[]>, from: string) {
+  const low = new Set(blocked && rows && typed ? lowPlans(rows, typed) : []);
+  /** Puts saved prices into the boxes at once; nothing is checked or changed for anyone until SAVE ALL. */
+  async function fill(load: () => Promise<SavedPrice[]>, from: string, preset: string | null) {
     if (!rows) return;
     setLoading(true);
     try {
       const next = fillPrices(rows, await load());
       if (!next.filled) return toast(`${from} has no prices for these plans`, "bad");
-      setTyped(next.typed);
-      toast(next.low ? `${from} filled in. ${next.low} price${next.low === 1 ? " is" : "s are"} below your price now: raise ${next.low === 1 ? "it" : "them"}, then press SAVE ALL` : `${from} filled in. Press SAVE ALL to use it`, next.low ? "bad" : "ok");
+      setTyped(next.typed); setBlocked(false); setSearch("");
+      setUsed(preset ? { name: preset, filled: next.typed } : null);
+      toast(`${from} filled in. Press SAVE ALL to use it`, "ok");
     } catch (error) {
       toast(error instanceof Error ? error.message : "Something went wrong", "bad");
     } finally { setLoading(false); }
@@ -67,11 +76,11 @@ function PricesModal({ title, intro, path, others = [] }: { title: string; intro
   function applyPreset(id: string) {
     setPicked(id);
     const preset = saved.find((item) => item.id === id);
-    if (preset) void fill(async () => (await call<{ prices: SavedPrice[] }>("GET", `/sub-sellers/presets/${id}`)).prices, `Preset “${preset.name}”`);
+    if (preset) void fill(async () => (await call<{ prices: SavedPrice[] }>("GET", `/sub-sellers/presets/${id}`)).prices, `Preset “${preset.name}”`, preset.name);
   }
   function copyFrom(id: string) {
     const sub = others.find((item) => item.id === id);
-    if (sub) void fill(async () => (await call<{ data: PriceRow[] }>("GET", `/sub-sellers/${id}/prices`)).data, sub.username);
+    if (sub) void fill(async () => (await call<{ data: PriceRow[] }>("GET", `/sub-sellers/${id}/prices`)).data, sub.username, null);
   }
   async function savePreset() {
     if (!rows || !typed) return;
@@ -80,23 +89,42 @@ function PricesModal({ title, intro, path, others = [] }: { title: string; intro
     const list = presetPrices(rows, typed);
     if (typeof list === "string") return toast(list, "bad");
     const done = await run(() => call<Preset>("POST", "/sub-sellers/presets", { body: { name: named.name, prices: list } }), `Preset “${named.name}” saved`);
-    if (done) { setName(""); setPicked(done.id); }
+    if (done) { setName(""); setPicked(done.id); setUsed({ name: named.name, filled: typed }); }
   }
   async function removePreset() {
     const preset = saved.find((item) => item.id === picked);
     if (!preset) return;
-    if (await run(async () => { await call("DELETE", `/sub-sellers/presets/${preset.id}`); return true; }, `Preset “${preset.name}” deleted`)) setPicked("");
+    if (await run(async () => { await call("DELETE", `/sub-sellers/presets/${preset.id}`); return true; }, `Preset “${preset.name}” deleted`)) { setPicked(""); setUsed(null); }
   }
   useEffect(() => {
     if (rows && !typed) setTyped(Object.fromEntries(rows.map((row) => [row.plan_id, row.price_cents === null ? "" : shortPrice(row.price_cents)])));
   }, [rows, typed]);
   async function save() {
     if (!rows || !typed) return;
+    // Any price below the seller's own price blocks the save: the warning shows and each such plan gets its red dot.
+    if (lowPlans(rows, typed).length) { setBlocked(true); setSearch(""); return; }
     const changed = changedPrices(rows, typed);
     if (typeof changed === "string") return toast(changed, "bad");
-    if (!changed.length) return closeModal();
-    if (await run(() => call("PUT", path, { body: { prices: changed } }), "Prices saved")) closeModal();
+    if (changed.length && !(await run(() => call("PUT", path, { body: { prices: changed } }), "Prices saved"))) return;
+    // The prices were adjusted after the preset filled them in: offer to keep the preset in step.
+    const list = used && changedFromPreset(used.filled, typed) ? presetPrices(rows, typed) : null;
+    if (used && Array.isArray(list)) return setAsk({ name: used.name, prices: list });
+    closeModal();
   }
+  async function updatePreset() {
+    if (!ask) return;
+    if (await run(() => call<Preset>("POST", "/sub-sellers/presets", { body: { name: ask.name, prices: ask.prices } }), `Preset “${ask.name}” updated`)) closeModal();
+  }
+  if (ask) {
+    return (
+      <div className="ss-modal" data-testid="preset-update-prompt">
+        <h3>Update preset?</h3>
+        <p className="ss-intro">Prices saved. Do you also want to update the preset “{ask.name}” with these new prices?</p>
+        <div className="ss-foot"><button type="button" className="ss-line" disabled={busy} onClick={closeModal}>NO</button><button type="button" className="btn" disabled={busy} onClick={() => void updatePreset()}>YES, UPDATE</button></div>
+      </div>
+    );
+  }
+  const shown = (rows ?? []).filter((row) => matchesPlan(row, search));
   return (
     <div className="ss-modal">
       <h3>{title}</h3>
@@ -125,14 +153,19 @@ function PricesModal({ title, intro, path, others = [] }: { title: string; intro
         </div>
       ) : null}
       {rows?.length && typed ? (
-        <div className="ss-prices">
-          {rows.map((row) => (
-            <label className="ss-price" key={row.plan_id}>
-              <span><b>{row.product}</b><small>{row.label} · your price {money(row.own_cents)}</small></span>
-              <input className="tx" inputMode="decimal" aria-label={`${row.product} ${row.label}`} placeholder={shortPrice(row.own_cents)} value={typed[row.plan_id] ?? ""} onChange={(event) => setTyped({ ...typed, [row.plan_id]: event.target.value })} />
-            </label>
-          ))}
-        </div>
+        <>
+          <input className="tx ss-search" type="search" aria-label="Search products and plans" placeholder="Search product or plan…" value={search} onChange={(event) => setSearch(event.target.value)} />
+          {low.size ? <div className="ss-warn" role="alert" data-testid="low-price-warning">{lowWarning(low.size, used?.name)}</div> : null}
+          <div className="ss-prices">
+            {shown.map((row) => (
+              <label className={low.has(row.plan_id) ? "ss-price low" : "ss-price"} key={row.plan_id} data-testid={low.has(row.plan_id) ? "low-price" : undefined}>
+                <span><b>{low.has(row.plan_id) ? <span role="img" aria-label="Below your price">🔴 </span> : null}{row.product}</b><small>{row.label} · your price {money(row.own_cents)}</small></span>
+                <input className="tx" inputMode="decimal" aria-label={`${row.product} ${row.label}`} placeholder={shortPrice(row.own_cents)} value={typed[row.plan_id] ?? ""} onChange={(event) => setTyped({ ...typed, [row.plan_id]: event.target.value })} />
+              </label>
+            ))}
+            {shown.length ? null : <p className="ss-intro" style={{ margin: "12px 0" }}>No product or plan matches “{search.trim()}”.</p>}
+          </div>
+        </>
       ) : null}
       <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>CLOSE</button><button type="button" className="btn" disabled={busy || !rows?.length} onClick={() => void save()}>SAVE ALL</button></div>
     </div>

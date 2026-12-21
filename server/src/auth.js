@@ -9,6 +9,18 @@ import { readSettings, writeSetting } from './settings.js';
 
 const COOKIE = 'adminshops_admin';
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+// Secure Access: the admin's one-time ticket lives a minute; the session it opens lasts an hour and is never shown to the user.
+export const ACCESS_TOKEN_MS = 60 * 1000;
+export const ACCESS_SESSION_MS = 60 * 60 * 1000;
+const SEEN_EVERY_MS = 5 * 60 * 1000;
+const clip = (value, max) => { const text = typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : ''; return text || null; };
+/** Where a sign-in came from, for the user's "Logged-in devices" list. The website signs in server-to-server, so it passes the
+ *  visitor's own browser, address and place in X-Client-* headers; a direct caller is described by its own request. */
+export function deviceOf(req, bearerMode) {
+  const own = name => (bearerMode ? req.get(name) : undefined);
+  return { userAgent: clip(own('X-Client-UA') ?? req.get('User-Agent'), 400), ip: clip(own('X-Client-IP') ?? req.ip, 100),
+    city: clip(own('X-Client-City'), 100), country: clip(own('X-Client-Country'), 100) };
+}
 export const PERMISSIONS = ['dashboard','users','balances','products','sales','deposits','settings','logs','api'];
 export const tokenHash = token => createHash('sha256').update(token).digest('hex');
 export const credentialDigest = password => scryptSync(password, 'adminshops-shared-admin-v1', 32);
@@ -58,10 +70,14 @@ export function createAuth(pool, config) {
     const bearer = header?.startsWith('Bearer ') ? header.slice(7) : undefined;
     const token = bearer ?? req.cookies[COOKIE];
     if (!token || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw new ApiError(401, 'Sign in required');
-    const session = (await pool.query('SELECT actor,credential_version FROM admin_sessions WHERE token_hash=$1 AND expires_at>now()', [tokenHash(token)])).rows[0];
+    const session = (await pool.query('SELECT actor,credential_version,via_admin,last_seen_at FROM admin_sessions WHERE token_hash=$1 AND expires_at>now()', [tokenHash(token)])).rows[0];
     const actor = session && await loadSessionActor(pool, session.actor);
     if (!actor || actor.version !== session.credential_version) throw new ApiError(401, 'Sign in required');
-    req.admin = { ...actor, tokenHash: tokenHash(token), bearer: Boolean(bearer) };
+    req.admin = { ...actor, tokenHash: tokenHash(token), bearer: Boolean(bearer), viaAdmin: Boolean(session.via_admin) };
+    // "Last active" in the devices list: written at most once every few minutes per session.
+    if (!session.last_seen_at || Date.now() - new Date(session.last_seen_at).getTime() > SEEN_EVERY_MS) {
+      await pool.query('UPDATE admin_sessions SET last_seen_at=now() WHERE token_hash=$1', [tokenHash(token)]);
+    }
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !bearer && !config.origins.includes(req.get('Origin'))) {
       throw new ApiError(403, 'Untrusted request origin');
     }
@@ -114,12 +130,37 @@ export function createAuth(pool, config) {
       await client.query('DELETE FROM admin_sessions WHERE expires_at <= now()');
       const old = req.cookies[COOKIE];
       if (typeof old === 'string') await client.query('DELETE FROM admin_sessions WHERE token_hash=$1', [tokenHash(old)]);
-      await client.query('INSERT INTO admin_sessions(token_hash,credential_version,expires_at,actor) VALUES ($1,$2,$3,$4)', [tokenHash(token), actor.version, expiresAt, sessionActor]);
+      const device = deviceOf(req, bearerMode);
+      await client.query('INSERT INTO admin_sessions(token_hash,credential_version,expires_at,actor,user_agent,ip,city,country,last_seen_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())',
+        [tokenHash(token), actor.version, expiresAt, sessionActor, device.userAgent, device.ip, device.city, device.country]);
       if (actor.role === 'manager') await client.query('UPDATE managers SET last_login_at=now() WHERE id=$1', [actor.id]);
       await audit(client, req, actor.role === 'user' ? 'user_login' : 'admin_login', actor.role === 'user' ? 'user' : 'admin', actor.role === 'user' ? actor.id : actor.username);
     });
     if (!bearerMode) res.cookie(COOKIE, token, { ...cookieOptions, maxAge: SESSION_MS });
     res.json({ ok: true, username: actor.username, role: actor.role, permissions: actor.permissions, expiresAt, ...(bearerMode ? { token } : {}) });
+  });
+  // Secure Access: swaps the main admin's one-time ticket (users.js POST /:id/secure-access) for a short session on that
+  // user's dashboard. The ticket is deleted as it is read, so it works once. The session is marked via_admin: the user never
+  // sees it among their devices, and their password, 2FA and other sessions are untouched. Server-to-server only.
+  router.post('/access', async (req, res) => {
+    if (req.get('X-Session-Mode') !== 'bearer') throw new ApiError(403, 'Untrusted request origin');
+    const { token: ticket } = z.object({ token: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(req.body);
+    const tries = await hitLimit(pool, 'access', req.ip ?? 'unknown', 30, 15 * 60 * 1000);
+    if (tries.limited) { res.set('Retry-After', String(tries.retryAfter)); throw new ApiError(429, 'Too many requests; try again later'); }
+    const token = randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + ACCESS_SESSION_MS);
+    const actor = await transaction(pool, async client => {
+      const used = (await client.query('DELETE FROM access_tokens WHERE token_hash=$1 AND expires_at>now() RETURNING user_id,created_by', [tokenHash(ticket)])).rows[0];
+      if (!used) throw new ApiError(401, 'This access link has expired or was already used');
+      const user = userActor((await client.query("SELECT * FROM users WHERE id=$1 AND status='active'", [used.user_id])).rows[0]);
+      if (!user) throw new ApiError(409, 'This account cannot be opened');
+      await client.query('INSERT INTO admin_sessions(token_hash,credential_version,expires_at,actor,via_admin,last_seen_at) VALUES ($1,$2,$3,$4,true,now())',
+        [tokenHash(token), user.version, expiresAt, `user:${user.id}`]);
+      req.admin = { username: used.created_by };
+      await audit(client, req, 'secure_access_open', 'user', user.id, { username: user.username });
+      return user;
+    });
+    res.json({ ok: true, username: actor.username, role: actor.role, expiresAt, token });
   });
   const identity = req => ({ username: req.admin.username, role: req.admin.role, permissions: req.admin.permissions, twoFactor: Boolean(req.admin.totp?.enabled) });
   router.get('/session', authenticate, (req, res) => res.json(identity(req)));

@@ -1,5 +1,7 @@
-// Served from public/media so it loads on any host (Lovable or Vercel).
-const WELCOME_AUDIO_URL = "/media/welcome.mp3";
+import welcomeAudio from "@/assets/welcome.mp3.asset.json";
+
+// The welcome sound is a hosted asset, not a file in the repository.
+const WELCOME_AUDIO_URL = welcomeAudio.url;
 
 type GreetingAudio = Pick<HTMLAudioElement, "pause" | "play" | "currentTime">;
 

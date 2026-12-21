@@ -6,7 +6,7 @@ import capturedCSS from "../../.site-import/captured.css?raw";
 import { lockAdmin } from "@/lib/admin-auth.functions";
 import { AdminProvider, PageHead, type PageId } from "@/components/admin/core";
 import { UsersPage } from "@/components/admin/users";
-import { AccountPage, ApiMonitorPage, DepositsPage, HomeStats, HostingPage, LogsPage, ManagersPage, SalesPage, SettingsPage } from "@/components/admin/more";
+import { AccountPage, ApiMonitorPage, AutoLoadHomeCard, DepositsPage, HomeStats, HostingPage, LogsPage, ManagersPage, SalesPage, SettingsPage } from "@/components/admin/more";
 import { CustomPricesPage, ProductsPage, ResetPage, SourcesPage } from "@/components/admin/products";
 import { AdminComplaintsPage, ComplaintsHomeCard, useUnreadComplaints } from "@/components/admin/complaints";
 import { AdminNotificationsPage, NotificationsHomeCard } from "@/components/admin/notifications";
@@ -24,6 +24,7 @@ function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: st
         <div className="sec">CONTROL CENTER</div>
         <ComplaintsHomeCard />
         <NotificationsHomeCard />
+        <AutoLoadHomeCard />
         <HomeStats />
         <OrderHistory admin />
         <div dangerouslySetInnerHTML={{ __html: tiles }} />

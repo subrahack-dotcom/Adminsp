@@ -73,6 +73,14 @@ export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) 
     });
     res.json({ ok: true });
   });
+  // Logged-in devices: this user's own sign-ins that are still open. A session the admin opened with Secure Access
+  // (via_admin) is never listed, counted or hinted at. The id is a short piece of the session's hash, useless on its own.
+  router.get('/sessions', async (req, res) => {
+    const rows = (await pool.query(`SELECT token_hash,user_agent,ip,city,country,created_at,last_seen_at FROM admin_sessions
+      WHERE actor=$1 AND NOT via_admin AND expires_at>now() ORDER BY COALESCE(last_seen_at,created_at) DESC,created_at DESC LIMIT 30`, [`user:${req.admin.id}`])).rows;
+    res.json({ data: rows.map(r => ({ id: r.token_hash.slice(0, 12), user_agent: r.user_agent, ip: r.ip, city: r.city, country: r.country,
+      created_at: r.created_at, last_seen_at: r.last_seen_at ?? r.created_at, current: r.token_hash === req.admin.tokenHash })) });
+  });
   // Two-step sign-in for the signed-in user only; the secret is shown once during setup and never read back.
   const saveTotp = (db, id, secret, enabled) => db.query('UPDATE users SET totp_secret=$2,totp_enabled=$3,updated_at=now() WHERE id=$1', [id, secret, enabled]);
   router.post('/2fa/setup', async (req, res) => {

@@ -6,7 +6,7 @@ This project was built with [Lovable](https://lovable.dev).
 
 ## Build with Lovable
 
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/ec9ac33e-3f4e-4ebc-bae8-9fe7c3c5cfb1).
+Continue developing this project in the [Lovable editor](https://lovable.dev/projects/235a2ae0-5d13-4fd4-831a-7af8439d9042).
 
 - **Ship faster**: describe what you want to build and Lovable handles the code.
 - **Stay in sync**: every change made in Lovable is committed straight to this repository.

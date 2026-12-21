@@ -4,7 +4,7 @@ import { BANTI, bantiConfig, bantiConnected, bantiSync } from './banti.js';
 import { reapplyActivePreset } from './master-presets.js';
 import { keepExceptions } from './price-exceptions.js';
 import { NOTICE, systemNotice } from './notices.js';
-import { publicSettings } from './settings.js';
+import { publicSettings, readSettings } from './settings.js';
 import { costRupees, logEvent, shopCatalog, toPaise } from './routes/bot-shop.js';
 import { directOn, loadDirect } from './bot/direct.js';
 
@@ -124,8 +124,11 @@ export async function runAutoLoad(pool, fetcher = fetch) {
   return `${moved} supplier price(s) changed, ${bots} bot(s) told, ${failed} problem(s)`;
 }
 
-/** Called often by the server's timer; does the round only when AUTO_LOAD_MINUTES passed since the last one, on one server copy. */
+/** Called often by the server's timer; does the round only when AUTO_LOAD_MINUTES passed since the last one, on one server copy,
+ *  and never while the admin has switched the automatic Load off. */
 export async function autoLoadTick(pool, fetcher = fetch) {
+  // The admin's switch (settings.auto_load_on): while it is off no round is claimed, so turning it on runs one within a minute.
+  if ((await readSettings(pool, ['auto_load_on'])).auto_load_on === false) return null;
   const claimed = await pool.query('UPDATE auto_load_state SET last_run=now() WHERE last_run IS NULL OR last_run <= now() - make_interval(mins => $1) RETURNING only_row', [AUTO_LOAD_MINUTES]);
   if (!claimed.rowCount) return null;
   const note = await runAutoLoad(pool, fetcher);

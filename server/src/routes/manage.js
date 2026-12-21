@@ -31,9 +31,11 @@ export function settingsRouter(pool) {
     const input = z.object(settingSchema).partial().strict().refine(v => Object.keys(v).length > 0).parse(req.body);
     // These decide how much balance a payment buys, so only the main admin changes them.
     if (req.admin.role !== 'admin' && ['inr_per_usd', 'pro_inr_per_usd', 'usdt_to_inr', 'add_funds_map', 'subseller_start_balance'].some(key => key in input)) throw new ApiError(403, 'Only the main admin can change money rates');
+    if (req.admin.role !== 'admin' && 'auto_load_on' in input) throw new ApiError(403, 'Only the main admin can switch the automatic load');
     await transaction(pool, async client => {
       for (const [key, value] of Object.entries(input)) await writeSetting(client, key, value === null ? undefined : value);
-      const action = 'maintenance_on' in input ? (input.maintenance_on ? 'maintenance_on' : 'maintenance_off') : 'settings_update';
+      const action = 'maintenance_on' in input ? (input.maintenance_on ? 'maintenance_on' : 'maintenance_off')
+        : 'auto_load_on' in input ? (input.auto_load_on ? 'auto_load_on' : 'auto_load_off') : 'settings_update';
       await audit(client, req, action, 'settings', null, { keys: Object.keys(input) });
     });
     res.json(await publicSettings(pool));

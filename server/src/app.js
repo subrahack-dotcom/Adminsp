@@ -44,6 +44,8 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
       allowedHeaders: ['Content-Type','Authorization','X-Session-Mode'] });
   }));
   app.post('/api/webhooks/famgateway', ...paymentWebhook(pool, env));
+  // The one request that carries a file: an old bot's backup, read by the main admin only (checked in its route).
+  app.use(/^\/api\/admin\/hosted-bots\/[0-9a-f-]{36}\/import-file$/, express.json({ limit: '12mb', strict: true }));
   app.use(express.json({ limit: '64kb', strict: true }));
   app.use(cookieParser());
   // version changes with every server release so a redeploy can be confirmed from outside; commit comes from Railway when it builds from GitHub.

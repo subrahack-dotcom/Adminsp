@@ -4,6 +4,7 @@ import { setResponseHeader, useSession as openSession } from "@tanstack/react-st
 import { z } from "zod";
 import { backendFetch, backendUrl } from "./admin-backend.server";
 import { readBan } from "./ban";
+import { clientDevice } from "./client-device.server";
 import { jsonRecord } from "./json";
 import {
   originalAdminBottomNavigation,
@@ -15,7 +16,9 @@ import {
 } from "./admin-original-ui.server";
 
 // token is the owner's API server session; it stays inside the encrypted cookie and never reaches browser code.
-type AdminSession = { unlocked?: boolean; token?: string; username?: string; role?: string };
+// admin: set only while the main admin looks at one user's dashboard through Secure Access; it keeps the admin's own
+// session aside so "Return to admin" (or the end of the short access session) brings it back.
+type AdminSession = { unlocked?: boolean; token?: string; username?: string; role?: string; admin?: { token: string; username: string } | null };
 
 /** How long a sign-in lasts without pressing Logout. The API server keeps its own session for the same 7 days (SESSION_MS in server/src/auth.js). */
 export const SESSION_DAYS = 7;
@@ -29,6 +32,15 @@ function getSessionConfig() {
   };
 }
 const adminSession = () => openSession<AdminSession>(getSessionConfig());
+// Written out instead of `typeof adminSession`: a type that names the function keeps its server-only import in the browser bundle.
+type OpenSession = { data: AdminSession; update: (data: AdminSession) => Promise<unknown> };
+/** Ends a Secure Access view: the cookie holds the admin's own session again. False when there was none to go back to. */
+async function backToAdmin(session: OpenSession): Promise<boolean> {
+  const own = session.data.admin;
+  if (!own) return false;
+  await session.update({ unlocked: true, token: own.token, username: own.username, role: "admin", admin: null });
+  return true;
+}
 
 // banned: the right password of a banned account; `reason` is what the admin (or the seller, for a sub-seller) wrote.
 type UnlockResult = { ok: true } | { ok: false; twoFactor?: true; maintenance?: true; banned?: true; reason?: string; error?: string };
@@ -75,6 +87,7 @@ export const unlockAdmin = createServerFn({ method: "POST" })
       const result = await backendFetch("/api/auth/login", {
         method: "POST",
         bearerLogin: true,
+        headers: clientDevice(),
         body: { username: data.username.trim(), password: data.password, ...(data.code ? { code: data.code.trim() } : {}), ...(data.maintenance ? { maintenance: true } : {}) },
       });
       if (!result.ok) {
@@ -94,7 +107,7 @@ export const unlockAdmin = createServerFn({ method: "POST" })
       if (body["twoFactorRequired"]) return { ok: false, twoFactor: true };
       if (!body["ok"] || typeof token !== "string" || !token) return { ok: false };
       const session = await adminSession();
-      await session.update({ unlocked: true, token, username: typeof username === "string" ? username : "admin", role: typeof role === "string" ? role : "admin" });
+      await session.update({ unlocked: true, token, username: typeof username === "string" ? username : "admin", role: typeof role === "string" ? role : "admin", admin: null });
       return { ok: true };
     }
 
@@ -105,9 +118,46 @@ export const unlockAdmin = createServerFn({ method: "POST" })
 export const lockAdmin = createServerFn({ method: "POST" }).handler(async () => {
   setResponseHeader("Cache-Control", "private, no-store");
   const session = await adminSession();
-  const token = session.data.token;
+  const tokens = [session.data.token, session.data.admin?.token].filter((token): token is string => Boolean(token));
   // Clear the cookie first so Logout feels instant; the Railway session is ended with a short cap, never blocking the user for long.
+  // Logout during Secure Access ends both: the short access session and the admin's own.
   await session.clear();
+  await Promise.all(tokens.map((token) => backendFetch("/api/auth/logout", { method: "POST", token, body: {}, timeoutMs: 3000 })));
+  return { ok: true as const };
+});
+
+// Secure Access: the main admin opens one user's dashboard without that user's password and without changing it.
+// The API server makes a one-time ticket (good for a minute) and this function swaps it at once for a short session,
+// so neither the ticket nor any session token ever reaches browser code. The user never sees this session among their devices.
+export const openSecureAccess = createServerFn({ method: "POST" })
+  .inputValidator((data) => z.object({ userId: z.string().uuid() }).parse(data))
+  .handler(async ({ data }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    setResponseHeader("Cache-Control", "private, no-store");
+    const session = await adminSession();
+    const own = session.data;
+    if (!own.unlocked || !own.token || own.role !== "admin" || own.admin) return { ok: false, error: "Only the main admin can use Secure Access." };
+    const ticket = await backendFetch(`/api/admin/users/${data.userId}/secure-access`, { method: "POST", token: own.token, body: {} });
+    if (!ticket.ok) {
+      if (ticket.status === 401) await session.clear();
+      return { ok: false, error: ticket.status === 404 ? "Secure Access starts working after the server folder is redeployed on Railway." : ticket.error };
+    }
+    const code = jsonRecord(ticket.json)["token"];
+    if (typeof code !== "string" || !code) return { ok: false, error: "The server did not open the account. Try again." };
+    const opened = await backendFetch("/api/auth/access", { method: "POST", bearerLogin: true, body: { token: code } });
+    if (!opened.ok) return { ok: false, error: opened.error };
+    const body = jsonRecord(opened.json);
+    const token = body["token"], username = body["username"];
+    if (typeof token !== "string" || !token || typeof username !== "string") return { ok: false, error: "The server did not open the account. Try again." };
+    await session.update({ unlocked: true, token, username, role: "user", admin: { token: own.token, username: own.username ?? "admin" } });
+    return { ok: true };
+  });
+
+/** "Return to admin": ends the access session on the API server and puts the admin's own session back. */
+export const closeSecureAccess = createServerFn({ method: "POST" }).handler(async () => {
+  setResponseHeader("Cache-Control", "private, no-store");
+  const session = await adminSession();
+  const token = session.data.token;
+  if (!(await backToAdmin(session))) return { ok: false as const };
   if (token) await backendFetch("/api/auth/logout", { method: "POST", token, body: {}, timeoutMs: 3000 });
   return { ok: true as const };
 });
@@ -121,7 +171,7 @@ export const getAdminDashboardData = createServerFn({ method: "GET" }).handler(a
   const user = role === "user";
   // Shop users and managers are signed out while maintenance is on; only the main admin stays.
   if (role !== "admin" && session.data.token && (await readLoginStatus()).maintenance) {
-    await session.clear();
+    if (!(await backToAdmin(session))) await session.clear();
     throw redirect({ to: "/" });
   }
   // The watermark artwork carries the signed-in name. Admin navigation/markup is never sent to a shop user.
@@ -134,6 +184,8 @@ export const getAdminDashboardData = createServerFn({ method: "GET" }).handler(a
     wmMain: mark(originalAdminLayout.wmMain),
     wmPrice: mark(originalAdminLayout.wmPrice),
     connected: Boolean(session.data.token),
+    // True while the main admin looks at this user's dashboard through Secure Access.
+    secureAccess: Boolean(session.data.admin),
     // Public seller API address for the user's API documentation; not a secret.
     apiBase: `${(process.env["BACKEND_URL"] ?? "").replace(/\/+$/, "")}/api/v1`,
     icons: originalAdminIcons,
@@ -196,6 +248,7 @@ export const portalApi = createServerFn({ method: "POST" })
       ...(data.method === "GET" ? {} : { body: data.body ?? {} }),
     });
     if (result.ok) return { ok: true, json: result.json };
-    if (result.status === 401) await session.clear();
+    // A Secure Access session lasts an hour; when it ends the admin's own session comes back instead of a sign-out.
+    if (result.status === 401 && !(await backToAdmin(session))) await session.clear();
     return { ok: false, status: result.status, error: result.error };
   });

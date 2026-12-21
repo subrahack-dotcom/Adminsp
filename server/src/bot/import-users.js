@@ -18,11 +18,13 @@ const tgId = value => { const n = Number(value); return Number.isSafeInteger(n) 
 export function mapOldUser(row) {
   const id = tgId(row.user_id) ?? tgId(row.telegram_id);
   if (!id) return null;
-  const raw = row.wallet_balance != null ? Math.round(Number(row.wallet_balance) * 100) : Number(row.wallet_paise ?? 0);
+  // A bot that keeps its data in a file names these columns `balance`, `first_name` and `joined_date`, and writes yes/no as 1/0.
+  const money = row.wallet_balance ?? row.balance, on = value => value === true || value === 1 || value === '1';
+  const raw = money != null ? Math.round(Number(money) * 100) : Number(row.wallet_paise ?? 0);
   const trusted = Number.isSafeInteger(raw) && raw >= 0 && raw <= MAX_PAISE;
-  const referrer = tgId(row.referred_by), created = new Date(row.created_at ?? NaN);
-  return { tg_user_id: id, name: String(row.full_name ?? '').slice(0, 200), username: String(row.username ?? '').replace(/^@/, '').slice(0, 64),
-    phone: String(row.phone ?? '').replace(/[^\d+]/g, '').slice(0, 30), wallet_paise: trusted ? raw : 0, balance_unclear: !trusted, is_reseller: row.is_reseller === true, is_banned: row.is_banned === true,
+  const referrer = tgId(row.referred_by), created = new Date(row.created_at ?? row.joined_date ?? NaN);
+  return { tg_user_id: id, name: String(row.full_name ?? row.first_name ?? '').slice(0, 200), username: String(row.username ?? '').replace(/^@/, '').slice(0, 64),
+    phone: String(row.phone ?? '').replace(/[^\d+]/g, '').slice(0, 30), wallet_paise: trusted ? raw : 0, balance_unclear: !trusted, is_reseller: on(row.is_reseller), is_banned: on(row.is_banned),
     created_at: Number.isNaN(created.getTime()) ? new Date() : created, referred_by: referrer && referrer !== id ? referrer : null };
 }
 
@@ -108,19 +110,21 @@ export function oldDetails(row) {
   const date = (key, value) => { if (value == null || value === '') return; const d = when(value); out[key] = d.toISOString(); };
   text('gateway_ref', row.famgateway_order_id ?? row.gateway_order_id); text('request_token', row.request_token); text('adminshops_ref', row.adminshops_request_key);
   text('status', row.status); text('payment_method', row.payment_method); text('duration', row.duration);
+  text('source', row.source); text('supplier_ref', row.api_order_id);
   if (Number(row.quantity) > 1) out.quantity = Number(row.quantity);
   date('created_at', row.created_at); date('paid_at', row.paid_at); date('expires_at', row.expires_at);
   return out;
 }
 
 // What the old bot's admin did to one customer by hand. Lines about products, stock and broadcasts are not brought.
-const USER_ACTIONS = /^(WALLET_(CREDIT|DEBIT)|RESELLER_TOGGLE|ADMINSHOPS_(REFUND|MANUAL_DELIVERY)|USER_\w+|BAN\w*|UNBAN\w*)$/;
+// The second half are the lines a file-based old bot keeps about a customer's account (never its page views).
+const USER_ACTIONS = /^(WALLET_(CREDIT|DEBIT)|RESELLER_TOGGLE|ADMINSHOPS_(REFUND|MANUAL_DELIVERY)|USER_\w+|BAN\w*|UNBAN\w*|UPGRADED_RESELLER|PERSONAL_DISCOUNT_SET|PROMO_REDEEMED|DEPOSIT_SUCCESS|MANUAL_\w+|REFERRAL_JOINED)$/;
 // `owners` maps an old order number to its customer, for lines that name only the order.
 export function mapOldAdminLog(row, owners = new Map()) {
   const key = String(row.id ?? '').trim(), action = String(row.action ?? '').trim().toUpperCase(), details = String(row.details ?? '').trim();
   if (!key || !USER_ACTIONS.test(action)) return null;
-  const named = /(?:^|[\s,])user=(\d+)/.exec(details) ?? /^(\d+)\s*=/.exec(details);
-  return { key, tg_user_id: (named ? tgId(named[1]) : null) ?? owners.get(details) ?? null, admin_id: tgId(row.admin_id), action: action.slice(0, 80), details: details.slice(0, 500),
+  const named = /(?:^|[\s,])user[= ](\d+)/.exec(details) ?? /^(\d+)\s*=/.exec(details);
+  return { key, tg_user_id: (named ? tgId(named[1]) : null) ?? owners.get(details) ?? tgId(row.user_id), admin_id: tgId(row.admin_id), action: action.slice(0, 80), details: details.slice(0, 500),
     created_at: when(row.created_at, row.timestamp) };
 }
 

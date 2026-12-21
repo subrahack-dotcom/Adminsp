@@ -6,12 +6,17 @@ import { ApiError } from './errors.js';
 import { audit, idSchema, one, paged, pagination } from './validation.js';
 import { pushRoutes } from './push.js';
 
-// Notifications from the main admin to shop users (owner's rules, 2026-12-21): sent to everyone or to one user; each
+// Notifications from the main admin to shop users (owner's rules, 2026-12-21): sent to everyone, to one kind of account or to one user; each
 // user gets their own copy, sees it once as a pop-up, keeps it under the bell, may delete it, and a copy is removed
 // KEEP_DAYS after it was read. src/lib/notifications.ts mirrors NOTICE and the send schema; change both together.
 export const NOTICE = { titleMax: 80, bodyMax: 1000, keepDays: 2, listMax: 100 };
+// Who a notification goes to: every account, one kind of account, or one user (userId). Users, resellers and pro resellers
+// are the admin's own accounts of that type; a sub-seller belongs to a seller and is reached only by 'sub' (or 'all').
+export const AUDIENCES = { all: 'TRUE', user: "parent_id IS NULL AND tier='user'", reseller: "parent_id IS NULL AND tier='reseller'",
+  pro: "parent_id IS NULL AND tier='pro'", sub: 'parent_id IS NOT NULL' };
 const sendSchema = z.object({ title: z.string().trim().max(NOTICE.titleMax).default(''), body: z.string().trim().min(1).max(NOTICE.bodyMax),
-  userId: idSchema.optional() }).strict();
+  userId: idSchema.optional(), audience: z.enum(Object.keys(AUDIENCES)).optional() }).strict()
+  .refine(v => !(v.userId && v.audience), 'Choose one user or one group, not both');
 const copyId = z.string().regex(/^[1-9]\d{0,17}$/);
 const EXPIRED = `read_at IS NOT NULL AND read_at < now() - make_interval(days => ${NOTICE.keepDays})`;
 
@@ -59,6 +64,8 @@ export function noticesRouter(pool, { admin = false } = {}) {
   // Closing the pop-up is reading it: from then on the two days run. A second call changes nothing.
   router.post('/:id/read', async (req, res) => {
     const id = copyId.parse(req.params.id);
+    // The admin looking through Secure Access must not use up the user's pop-up: it stays unread for the user.
+    if (req.admin.viaAdmin) return res.json({ ok: true });
     await transaction(pool, async client => {
       const row = one(await client.query(`SELECT notice_id,read_at FROM user_notices WHERE id=$2 AND ${MINE} FOR UPDATE`, [me(req), id]));
       if (row.read_at) return;
@@ -84,7 +91,7 @@ export function adminNoticesRouter(pool) {
   router.get('/', async (req, res) => {
     const p = pagination(req.query);
     const count = await pool.query('SELECT count(*) AS total FROM notices WHERE NOT auto');
-    const result = await pool.query(`SELECT id,title,body,to_all,to_username,recipients,read_count,created_at FROM notices WHERE NOT auto
+    const result = await pool.query(`SELECT id,title,body,to_all,to_username,audience,recipients,read_count,created_at FROM notices WHERE NOT auto
       ORDER BY created_at DESC,id LIMIT $1 OFFSET $2`, [p.limit, p.offset]);
     res.json(paged(result.rows, count, p));
   });
@@ -93,12 +100,15 @@ export function adminNoticesRouter(pool) {
     const id = randomUUID();
     const sent = await transaction(pool, async client => {
       const one_ = input.userId ? one(await client.query('SELECT id,username FROM users WHERE id=$1', [input.userId])) : null;
-      await client.query('INSERT INTO notices(id,title,body,to_all,to_username,created_by) VALUES ($1,$2,$3,$4,$5,$6)',
-        [id, input.title, input.body, !one_, one_?.username ?? null, req.admin?.username ?? 'admin']);
-      const made = await client.query('INSERT INTO user_notices(notice_id,user_id) SELECT $1,id FROM users WHERE $2::uuid IS NULL OR id=$2', [id, one_?.id ?? null]);
-      if (!made.rowCount) throw new ApiError(409, 'There are no users to send this to yet');
+      const audience = one_ ? 'one' : input.audience ?? 'all';
+      await client.query('INSERT INTO notices(id,title,body,to_all,to_username,created_by,audience) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [id, input.title, input.body, audience === 'all', one_?.username ?? null, req.admin?.username ?? 'admin', audience]);
+      // The group is a fixed piece of SQL picked from AUDIENCES by a validated name; nothing typed by anyone reaches the query text.
+      const made = one_ ? await client.query('INSERT INTO user_notices(notice_id,user_id) VALUES ($1,$2)', [id, one_.id])
+        : await client.query(`INSERT INTO user_notices(notice_id,user_id) SELECT $1,id FROM users WHERE ${AUDIENCES[audience]}`, [id]);
+      if (!made.rowCount) throw new ApiError(409, audience === 'all' ? 'There are no users to send this to yet' : 'There is nobody in that group yet');
       await client.query('UPDATE notices SET recipients=$2 WHERE id=$1', [id, made.rowCount]);
-      await audit(client, req, 'notice_send', 'notice', id, { to: one_?.username ?? 'all', recipients: made.rowCount });
+      await audit(client, req, 'notice_send', 'notice', id, { to: one_?.username ?? audience, recipients: made.rowCount });
       return made.rowCount;
     });
     res.status(201).json({ id, recipients: sent });

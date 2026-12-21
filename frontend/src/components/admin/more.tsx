@@ -125,7 +125,9 @@ export function DepositsPage() {
 }
 
 type Settings = { shop_name: string; subseller_start_balance: number | null; inr_per_usd: number | null; usdt_to_inr: number | null; pro_inr_per_usd: number | null; add_funds_map: string;
-  maintenance_on: boolean; maintenance_message: string; hosting_enabled: boolean; hosting_max_bots: number; hosting_markup_user: number | null; hosting_markup_reseller: number | null; api_default_limit: number };
+  maintenance_on: boolean; maintenance_message: string; hosting_enabled: boolean; hosting_max_bots: number; hosting_markup_user: number | null; hosting_markup_reseller: number | null; api_default_limit: number;
+  /** Missing on a server that does not know the switch yet. */
+  auto_load_on?: boolean };
 function useSettings() { return useAdminQuery<Settings>("/settings"); }
 function NumField({ label, value, onSave, integer }: { label: string; value: number | null; onSave: (v: number | null) => void; integer?: boolean }) {
   const { toast } = useAdmin();
@@ -138,6 +140,28 @@ function NumField({ label, value, onSave, integer }: { label: string; value: num
     onSave(n);
   }
   return (<><span className="lbl">{label}</span><div className="row"><input className="tx" inputMode="decimal" aria-label={label} value={v} onChange={(e) => setV(e.target.value)} /><button className="ib g" style={{ flex: "none" }} onClick={save}>Save</button></div></>);
+}
+
+/**
+ * Owner's rule: the main admin can stop the 30-minute automatic Load and start it again from the home screen.
+ * Mirrors settings.auto_load_on in server/src/settings.js and the check in server/src/auto-load.js; change both together.
+ */
+export function AutoLoadHomeCard() {
+  const { call, role } = useAdmin();
+  const { run, busy } = useAction();
+  const s = useAdminQuery<Settings>("/settings", undefined, role === "admin").data;
+  if (role !== "admin" || typeof s?.auto_load_on !== "boolean") return null;
+  const on = s.auto_load_on;
+  return (
+    <div className="card" data-testid="auto-load-home">
+      <div className="h2"><h3>🔄 Auto load (every 30 min)</h3><span className={on ? "tag g" : "tag r"}>{on ? "ON" : "OFF"}</span></div>
+      <div className="note">{on ? "Product prices are refreshed from your suppliers every 30 minutes." : "Stopped. Prices change only when you press Load yourself."}</div>
+      <button className={on ? "btn sm ghost" : "btn sm"} style={{ marginTop: 8 }} disabled={busy}
+        onClick={() => void run(() => call("PUT", "/settings", { body: { auto_load_on: !on } }), on ? "Auto load turned off" : "Auto load turned on")}>
+        {busy ? "SAVING…" : on ? "TURN OFF AUTO LOAD" : "TURN ON AUTO LOAD"}
+      </button>
+    </div>
+  );
 }
 
 export function SettingsPage() {

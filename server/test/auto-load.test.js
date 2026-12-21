@@ -173,3 +173,17 @@ test('the round runs once per 30 minutes however often the timer asks', async ()
   await pool.query("UPDATE auto_load_state SET last_run=now() - interval '31 minutes'");
   assert.match(await autoLoadTick(pool, fetcher), /problem/);
 });
+
+test('the admin can switch the automatic load off and on; only the main admin may', async () => {
+  const { fetcher } = world();
+  const { pool, agent } = await harness({ fetcher });
+  assert.equal((await agent.get('/api/admin/settings').expect(200)).body.auto_load_on, true);
+  assert.equal((await write(agent, 'put', '/api/admin/settings', { auto_load_on: false }).expect(200)).body.auto_load_on, false);
+  // Off: the timer may ask as often as it likes, no round runs and none is claimed.
+  assert.equal(await autoLoadTick(pool, fetcher), null);
+  assert.equal((await pool.query('SELECT last_run FROM auto_load_state')).rows[0].last_run, null);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM admin_logs WHERE action='auto_load_off'")).rows[0].n, 1);
+  // On again: the next ask runs a round.
+  await write(agent, 'put', '/api/admin/settings', { auto_load_on: true }).expect(200);
+  assert.match(await autoLoadTick(pool, fetcher), /problem/);
+});

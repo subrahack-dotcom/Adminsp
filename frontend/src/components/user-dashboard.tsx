@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { getRouteApi, useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useRef, useState } from "react";
 
@@ -15,7 +15,8 @@ import { NotificationBell, NotificationPopups } from "./user-notifications";
 import { PushCard } from "./push-card";
 import { AuthenticatorSetup } from "./authenticator-setup";
 import { OrderHistory } from "./order-history";
-import { lockAdmin } from "@/lib/admin-auth.functions";
+import { closeSecureAccess, lockAdmin } from "@/lib/admin-auth.functions";
+import { DevicesCard } from "./user-devices";
 import {
   AdminProvider,
   ApiError,
@@ -429,6 +430,7 @@ function AccountPage() {
         <div className="note acct-note">Other devices will be logged out. This one stays signed in.</div>
       </div>
       <TwoFactorCard on={Boolean(overview.data?.two_factor)} />
+      <DevicesCard />
       <PushCard />
     </>
   );
@@ -532,6 +534,21 @@ export function UserDashboard() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const lock = useServerFn(lockAdmin);
+  const leave = useServerFn(closeSecureAccess);
+  const router = useRouter();
+  const [leaving, setLeaving] = useState(false);
+  /** Secure Access: back to the admin's own dashboard; nothing read as this user may stay on screen. */
+  async function returnToAdmin() {
+    setLeaving(true);
+    try {
+      await leave();
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      await router.invalidate();
+    } catch {
+      setSignOutError("Unable to return to admin. Check your connection and try again.");
+    } finally { setLeaving(false); }
+  }
 
   useEffect(() => {
     document.body.classList.add("sa", "user-portal-body");
@@ -573,6 +590,12 @@ export function UserDashboard() {
       <div className="user-portal">
       <AdminProvider portal connected={data.connected} role={data.role} icons={data.icons} titles={{}} go={go}>
         <div id="app">
+          {data.secureAccess ? (
+            <div role="status" data-testid="secure-access-bar" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "8px 12px", background: "#7c2d12", color: "#ffedd5", fontSize: 12.5, lineHeight: 1.25 }}>
+              <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>🔐 Secure Access: you are viewing <b>{data.name}</b>’s dashboard. This visit is not shown in their devices.{signOutError ? ` ${signOutError}` : ""}</span>
+              <button type="button" className="btn sm" style={{ width: "auto", margin: 0 }} disabled={leaving} onClick={() => void returnToAdmin()}>{leaving ? "RETURNING…" : "RETURN TO ADMIN"}</button>
+            </div>
+          ) : null}
           <header className="top">
             <div className="crown"><span className="ei p"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z" /></svg></span></div>
             <div className="ttl">Admin Shops</div>

@@ -32,6 +32,8 @@ function ProductEditor({ product }: { product?: Product }) {
   const [sourceRef, setSourceRef] = useState(product?.source_ref ?? "");
   const [plans, setPlans] = useState<DraftPlan[]>(product?.plans.map((p) => ({ id: p.id, label: p.label, price: dollars(p.price_cents), resellerPrice: dollars(p.reseller_price_cents), proPrice: dollars(p.pro_price_cents ?? null), sourcePlanId: p.source_plan_id }))
     ?? [{ label: "", price: "", resellerPrice: "", proPrice: "", sourcePlanId: "" }]);
+  // A choice for this save only: the changed prices are not announced to anyone.
+  const [silent, setSilent] = useState(false);
   const setPlan = (index: number, patch: Partial<DraftPlan>) => setPlans((list) => list.map((p, i) => (i === index ? { ...p, ...patch } : p)));
   async function save() {
     if (!name.trim()) return toast("Enter a product name", "bad");
@@ -47,7 +49,7 @@ function ProductEditor({ product }: { product?: Product }) {
       body.push({ ...(plan.id ? { id: plan.id } : {}), label: plan.label.trim(), price, resellerPrice: reseller, proPrice: pro, sourcePlanId: plan.sourcePlanId.trim() });
     }
     const payload = { name: name.trim(), badge: badge.trim(), source, sourceRef: sourceRef.trim(), plans: body };
-    const done = await run(() => (product ? call("PATCH", `/products/${product.id}`, { body: payload }) : call("POST", "/products", { body: payload })), product ? "Product saved" : "Product created");
+    const done = await run(() => (product ? call("PATCH", `/products/${product.id}`, { body: silent ? { ...payload, silent: true } : payload }) : call("POST", "/products", { body: payload })), product ? (silent ? "Product saved silently" : "Product saved") : "Product created");
     if (done) closeModal();
   }
   return (
@@ -84,6 +86,7 @@ function ProductEditor({ product }: { product?: Product }) {
       ))}
       <div className="note">Price is what a user pays. Leave 👑 or ⭐ empty and that role pays the price before it.</div>
       {product ? <div className="note">Removing a plan also removes its unsold stock keys.</div> : null}
+      {product ? <div className="sw" style={{ marginTop: 8 }}><span><b style={{ fontSize: 13 }}>Silent update (Do not send notification)</b><div className="note">{silent ? "Nobody is told about the prices you save now." : "Each account whose own price changes is told: users for the user price, resellers for 👑, pro resellers for ⭐. Sub-sellers are never told by the shop."}</div></span><Toggle label="Silent update (Do not send notification)" on={silent} disabled={busy} onChange={setSilent} /></div> : null}
       <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setPlans((list) => [...list, { label: "", price: "", resellerPrice: "", proPrice: "", sourcePlanId: "" }])}>+ Add plan</button>
       <button className="btn" style={{ marginTop: 12 }} disabled={busy} onClick={() => void save()}><Ei n="save" /> SAVE PRODUCT</button>
     </Modal>

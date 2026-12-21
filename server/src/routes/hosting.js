@@ -11,6 +11,7 @@ import { defaultDesign, defaultDesignRoutes } from '../bot/design.js';
 import { dropHiddenGateway } from '../bot/deposits.js';
 import { redeemCreditCode } from '../bot-credit.js';
 import { importHistory, importUsers, oldDatabaseUrl, readOldBot } from '../bot/import-users.js';
+import { readOldFile } from '../bot/import-file.js';
 
 export const botTokenSchema = z.string().trim().regex(/^\d{5,15}:[A-Za-z0-9_-]{30,64}$/, 'Paste the bot token exactly as @BotFather sent it');
 const keySchema = z.string().regex(/^[A-Za-z0-9_-]{8,100}$/);
@@ -204,20 +205,28 @@ export function adminHostedBotsRouter(pool, { readOld = readOldBot } = {}) {
   });
   // Brings the customers of the owner's older, separately built bot into this hosted bot. The old database is only read and its
   // address is never saved or logged; a customer this bot already has is left untouched, so a second run adds nothing twice.
-  router.post('/:id/import-users', async (req, res) => {
-    const id = idSchema.parse(req.params.id);
-    const { databaseUrl } = z.object({ databaseUrl: oldDatabaseUrl }).strict().parse(req.body);
+  const bring = async (req, id, read, source) => {
     if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can change this');
     one(await pool.query('SELECT id FROM hosted_bots WHERE id=$1', [id]));
-    const old = await readOld(databaseUrl);
-    const result = await transaction(pool, async client => {
+    const old = await read();
+    return transaction(pool, async client => {
       one(await client.query('SELECT id FROM hosted_bots WHERE id=$1 FOR UPDATE', [id]));
       const done = { ...await importUsers(client, id, old.users), ...await importHistory(client, id, old) };
       await logEvent(client, id, `The admin brought in ${done.added} users, ${done.orders_added} orders, ${done.payments_added} payments and ${done.wallet_lines_added} wallet lines from your old bot`);
-      await audit(client, req, 'hosted_bot_import_users', 'hosted_bot', id, { found: done.found, added: done.added, already: done.already, skipped: done.skipped, balance_paise: done.balance_paise, orders_added: done.orders_added, refunds_added: done.refunds_added, payments_added: done.payments_added, wallet_lines_added: done.wallet_lines_added });
+      await audit(client, req, 'hosted_bot_import_users', 'hosted_bot', id, { source, found: done.found, added: done.added, already: done.already, skipped: done.skipped, balance_paise: done.balance_paise, orders_added: done.orders_added, refunds_added: done.refunds_added, payments_added: done.payments_added, wallet_lines_added: done.wallet_lines_added });
       return done;
     });
-    res.json(result);
+  };
+  router.post('/:id/import-users', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const { databaseUrl } = z.object({ databaseUrl: oldDatabaseUrl }).strict().parse(req.body);
+    res.json(await bring(req, id, () => readOld(databaseUrl), 'database'));
+  });
+  // The same, from the old bot's backup file (.db) instead of a live database. The file is read once and never kept.
+  router.post('/:id/import-file', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const { file } = z.object({ file: z.string().min(100).max(11500000).regex(/^[A-Za-z0-9+/]+={0,2}$/, 'Choose the backup file (.db) of the old bot') }).strict().parse(req.body);
+    res.json(await bring(req, id, () => readOldFile(Buffer.from(file, 'base64')), 'file'));
   });
   // The admin's own switch for the payment gateway of one bot: on = famgateway.in (PanelPay hidden), off = PanelPay.
   // The gateway that becomes hidden stops working at once: its saved details are erased and its unpaid payments closed.

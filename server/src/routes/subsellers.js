@@ -5,6 +5,7 @@ import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
 import { relinkPresetPrices } from '../master-presets.js';
+import { ownPrices, tellPriceChange } from '../shop-news.js';
 import { hashPassword } from '../security.js';
 import { subPaymentSettingsRoutes, takeBackLimit } from '../sub-funds.js';
 import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, paged, pagination, passwordSchema, toCents } from '../validation.js';
@@ -53,6 +54,16 @@ export function subSellersRouter(pool) {
     }
   }
 
+  // A sub-seller is told about a price only when their own seller changed it (owner's rule): `work` is that change, and
+  // each of `subs` whose price is different afterwards gets their own "Price update". It shows the sub-seller's own old and
+  // new price and nothing else, so the seller's buying price is never given away.
+  async function tellSubs(client, subs, planIds, work) {
+    const before = new Map();
+    for (const sub of subs) before.set(sub.id, await ownPrices(client, sub, planIds));
+    const result = await work();
+    for (const sub of subs) await tellPriceChange(client, sub, before.get(sub.id), await ownPrices(client, sub, planIds));
+    return result;
+  }
   router.get('/', async (req, res) => {
     const p = pagination(req.query); const me = req.me.id;
     const count = await pool.query('SELECT count(*) AS total FROM users WHERE parent_id=$1', [me]);
@@ -71,7 +82,8 @@ export function subSellersRouter(pool) {
   router.put('/default-prices', async (req, res) => {
     const { prices } = pricesSchema.parse(req.body);
     await transaction(pool, async client => {
-      await savePrices(client, req.me, 'sub_default_prices', req.me.id, prices);
+      const subs = (await client.query('SELECT * FROM users WHERE parent_id=$1 ORDER BY id FOR UPDATE', [req.me.id])).rows;
+      await tellSubs(client, subs, prices.map(item => item.planId), () => savePrices(client, req.me, 'sub_default_prices', req.me.id, prices));
       await audit(client, req, 'sub_default_prices', 'user', req.me.id, { count: prices.length });
     });
     res.json({ data: await listPrices(pool, req.me, 'sub_default_prices', req.me.id) });
@@ -139,7 +151,7 @@ export function subSellersRouter(pool) {
     const { prices } = pricesSchema.parse(req.body);
     const id = await transaction(pool, async client => {
       const sub = await subOf(client, req, 'FOR UPDATE');
-      await savePrices(client, req.me, 'custom_prices', sub.id, prices);
+      await tellSubs(client, [sub], prices.map(item => item.planId), () => savePrices(client, req.me, 'custom_prices', sub.id, prices));
       await audit(client, req, 'sub_seller_prices', 'user', sub.id, { username: sub.username, count: prices.length });
       return sub.id;
     });
@@ -150,8 +162,14 @@ export function subSellersRouter(pool) {
       .partial().strict().refine(value => Object.keys(value).length > 0).parse(req.body);
     await transaction(pool, async client => {
       const sub = await subOf(client, req, 'FOR UPDATE');
-      await client.query('UPDATE users SET status=$2,api_enabled=$3,can_add_funds=$4,use_parent_price=$5,ban_reason=$6,updated_at=now() WHERE id=$1',
+      const save = () => client.query('UPDATE users SET status=$2,api_enabled=$3,can_add_funds=$4,use_parent_price=$5,ban_reason=$6,updated_at=now() WHERE id=$1',
         [sub.id, input.status ?? sub.status, input.apiEnabled ?? sub.api_enabled, input.canAddFunds ?? sub.can_add_funds, input.useParentPrice ?? sub.use_parent_price, nextBanReason(input, sub)]);
+      // Switching "Your price" changes what this sub-seller pays, so they are told like after any price their seller sets.
+      if (input.useParentPrice !== undefined && input.useParentPrice !== sub.use_parent_price) {
+        const before = await ownPrices(client, sub);
+        await save();
+        await tellPriceChange(client, sub, before, await ownPrices(client, { ...sub, use_parent_price: input.useParentPrice }));
+      } else await save();
       await audit(client, req, 'sub_seller_update', 'user', sub.id, { username: sub.username, ...input });
     });
     res.json({ ok: true });

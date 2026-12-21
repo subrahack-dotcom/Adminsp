@@ -5,6 +5,7 @@ import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { audit, idSchema, money, one, paged, pagination, text, toCents } from '../validation.js';
 import { readSettings, writeSetting } from '../settings.js';
+import { markTold } from '../shop-news.js';
 
 export const SOURCE_IDS = ['stock','upstream','bantibhaiya','haxxcker','license','apex','seller','elitehaxx','dolphin'];
 // The Products list and its "delete all" share one match: the search text ($1) and, when given, one key source ($2).
@@ -81,15 +82,17 @@ export function productsRouter(pool) {
   });
   router.patch('/:id', async (req, res) => {
     const id = idSchema.parse(req.params.id);
-    const input = z.object(fields).partial().strict().refine(v => Object.keys(v).length > 0).parse(req.body);
+    // silent: the admin's "Silent update" switch; the prices saved here are not announced to anyone (shop-news.js).
+    const { silent, ...input } = z.object({ ...fields, silent: z.boolean() }).partial().strict().refine(v => Object.keys(v).some(k => k !== 'silent')).parse(req.body);
     await transaction(pool, async client => {
       const old = one(await client.query('SELECT * FROM products WHERE id=$1 FOR UPDATE', [id]));
       await client.query('UPDATE products SET name=$2,badge=$3,source=$4,source_ref=$5,active=$6,reset_enabled=$7,updated_at=now() WHERE id=$1',
         [id, input.name ?? old.name, input.badge ?? old.badge, input.source ?? old.source, input.sourceRef ?? old.source_ref, input.active ?? old.active, input.resetEnabled ?? old.reset_enabled]);
       if (input.plans) await savePlans(client, id, input.plans);
+      if (silent && input.plans) await markTold(client, (await client.query('SELECT id FROM product_plans WHERE product_id=$1', [id])).rows.map(r => r.id));
       const action = input.active !== undefined && Object.keys(input).length === 1 ? (input.active ? 'product_enable' : 'product_disable')
         : input.resetEnabled !== undefined && Object.keys(input).length === 1 ? 'reset_control' : 'product_update';
-      await audit(client, req, action, 'product', id, { name: input.name ?? old.name });
+      await audit(client, req, action, 'product', id, { name: input.name ?? old.name, ...(silent ? { silent: true } : {}) });
     });
     res.json(await getProduct(id));
   });

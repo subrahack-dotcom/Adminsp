@@ -1,6 +1,11 @@
 import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readOldFile } from '../src/bot/import-file.js';
 import { mapOldAdminLog, mapOldOrder, mapOldPayment, mapOldUser, mapOldWalletLine, oldDetails } from '../src/bot/import-users.js';
 import { createUser, closeAll, harness, REAL, write } from './helper.js';
 
@@ -121,4 +126,47 @@ test('the main admin brings old users into a bot once; a second run and existing
   const logs = await pool.query("SELECT details::text AS d FROM admin_logs WHERE action='hosted_bot_import_users'");
   assert.equal(logs.rows.length, 2); assert.ok(!logs.rows.some(r => r.d.includes('old.example')));
   await write(agent, 'post', path, { databaseUrl: 'https://not-a-database' }).expect(400);
+});
+
+// A backup file shaped like a file-based old bot: its own column names, 1/0 flags and dates as UTC text.
+async function backupFile() {
+  const path = join(tmpdir(), `test-old-${process.pid}-${Date.now()}.db`), db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE users (user_id INTEGER PRIMARY KEY, phone TEXT, first_name TEXT, username TEXT, balance REAL, joined_date TEXT, is_reseller INTEGER, is_banned INTEGER, referred_by INTEGER DEFAULT 0);
+    CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, product_name TEXT, price_paid REAL, delivered_key TEXT, purchase_date TEXT, source TEXT, api_order_id TEXT);
+    CREATE TABLE transactions (order_id TEXT PRIMARY KEY, user_id INTEGER, amount_inr REAL, status TEXT, timestamp INTEGER);
+    CREATE TABLE activity_logs (id INTEGER PRIMARY KEY, user_id INTEGER, action TEXT, details TEXT, timestamp TEXT);
+    INSERT INTO users VALUES (5888807628,'919814318536','Karan','Karanahir00',288.0,'2026-11-17 11:42:22',1,0,0),(9159975488,NULL,'Sahil','',26.079999999999984,'2026-11-21 12:01:27',0,1,5888807628);
+    INSERT INTO orders VALUES (103,5888807628,'IPHONE PANEL (1 day)',99.0,'VINTAGE-C6EXZE','2026-12-21 10:25:16','API','SUP-9');
+    INSERT INTO transactions VALUES ('N1',5888807628,50.0,'paid',1796570929),('N2',5888807628,20.0,'cancelled',1796570930);
+    INSERT INTO activity_logs VALUES (1,5888807628,'VIEW_SHOP','','2026-12-21 10:00:00'),(2,9159975488,'PROMO_REDEEMED','Code: BATTH15, Amount: 15.0','2026-11-28 13:08:36'),(3,5888807628,'PERSONAL_DISCOUNT_SET','user 9159975488: 7%','2026-12-17 14:51:02');`);
+  db.close();
+  const bytes = await readFile(path); await rm(path);
+  return bytes;
+}
+plain('a backup file is read with its own column names: balance in rupees, 1/0 flags, dates as UTC, and only account lines of its activity log', async () => {
+  const old = await readOldFile(await backupFile());
+  const [karan, sahil] = old.users.map(mapOldUser);
+  assert.deepEqual([karan.name, karan.wallet_paise, karan.is_reseller, karan.is_banned, karan.phone, karan.created_at.toISOString()], ['Karan', 28800, true, false, '919814318536', '2026-11-17T11:42:22.000Z']);
+  assert.deepEqual([sahil.wallet_paise, sahil.is_reseller, sahil.is_banned, sahil.referred_by], [2608, false, true, 5888807628]);
+  const order = mapOldOrder(old.orders[0]);
+  assert.deepEqual([order.ref, order.price_paise, order.key_text, order.status, order.created_at.toISOString(), order.details], ['103', 9900, 'VINTAGE-C6EXZE', 'completed', '2026-12-21T10:25:16.000Z', { source: 'API', supplier_ref: 'SUP-9' }]);
+  assert.deepEqual(old.payments.map(mapOldPayment).map(p => [p.ref, p.amount_paise, p.paid]), [['old-N1', 5000, true], ['old-N2', 2000, false]]);
+  assert.deepEqual(old.log.map(row => mapOldAdminLog(row)).filter(Boolean).map(a => [a.action, a.tg_user_id]), [['PROMO_REDEEMED', 9159975488], ['PERSONAL_DISCOUNT_SET', 9159975488]]);
+  await assert.rejects(readOldFile(Buffer.from('x'.repeat(500))), /not a backup file/);
+});
+
+test('the main admin brings a backup file into a bot; a second run adds nothing and nothing the bot had is changed', async () => {
+  const { agent, pool } = await harness();
+  const seller = await createUser(agent, 'file_bot_owner');
+  const bot = (await pool.query(`INSERT INTO hosted_bots(id,user_id,name,bot_token,admin_telegram_id,expires_at)
+    VALUES (gen_random_uuid(),$1,'File shop','123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaX',1,now()+interval '5 days') RETURNING id`, [seller.id])).rows[0];
+  await pool.query("INSERT INTO bot_users(bot_id,tg_user_id,name,wallet_paise) VALUES ($1,9159975488,'Already here',700)", [bot.id]);
+  const path = `/api/admin/hosted-bots/${bot.id}/import-file`, body = { file: (await backupFile()).toString('base64') };
+  const first = (await write(agent, 'post', path, body).expect(200)).body;
+  assert.deepEqual([first.found, first.added, first.already, first.balance_paise, first.orders_added, first.payments_added, first.admin_lines_added], [2, 1, 1, '28800', 1, 2, 2]);
+  const second = (await write(agent, 'post', path, body).expect(200)).body;
+  assert.deepEqual([second.added, second.orders_added, second.payments_added, second.admin_lines_added], [0, 0, 0, 0]);
+  const saved = (await pool.query('SELECT tg_user_id,name,wallet_paise,is_reseller FROM bot_users WHERE bot_id=$1 ORDER BY tg_user_id', [bot.id])).rows;
+  assert.deepEqual(saved.map(r => [String(r.tg_user_id), r.name, String(r.wallet_paise), r.is_reseller]), [['5888807628', 'Karan', '28800', true], ['9159975488', 'Already here', '700', false]]);
+  await write(agent, 'post', path, { file: Buffer.from('not a database file'.repeat(20)).toString('base64') }).expect(400);
 });

@@ -1,4 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
 import { useRef, useState, type ReactNode } from "react";
+import { openSecureAccess } from "@/lib/admin-auth.functions";
 import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
 import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, newKey, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, when, type Paged } from "./core";
 
@@ -111,7 +115,7 @@ function AccessModal({ user }: { user: User }) {
         ))}
       </div>
       <div className="note" style={{ margin: "8px 0" }}>Resellers and Pro Resellers pay the 👑 price of a plan when it has one.</div>
-      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Original price</b><div className="note">{state.atCost ? "Pays the price loaded from the supplier, with no margin" : "Pays the price of their account type"}. Special prices are not used while this is on. Own-stock products keep their normal price.</div></span><Toggle label="Original price" {...switches.bind("atCost", state.atCost)} /></div>}
+      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Original price</b><div className="note">{state.atCost ? "Pays the price loaded from the supplier, with no margin" : "Pays the price of their account type"}. A special price you set for a plan is still used. Own-stock products keep their normal price.</div></span><Toggle label="Original price" {...switches.bind("atCost", state.atCost)} /></div>}
       <div className="sw"><b style={{ fontSize: 13 }}>Add Funds</b><Toggle label="Add Funds" {...switches.bind("canAddFunds", state.canAddFunds)} /></div>
       <div className="sw"><b style={{ fontSize: 13 }}>Sub-Sellers</b><Toggle label="Sub-Sellers" {...switches.bind("canSubSellers", state.canSubSellers)} /></div>
       {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller FamGateway</b><div className="note">{state.subFamgateway ? "FamGateway only" : "PanelPay only"} for this seller's sub-seller payments. Switching erases the other gateway's saved key.</div></span><Toggle label="Sub-seller FamGateway" {...switches.bind("subFamgateway", state.subFamgateway)} /></div>}
@@ -128,16 +132,19 @@ export function PricesModal({ user }: { user: Pick<User, "id" | "username"> }) {
   const { run, busy } = useAction();
   const prices = useAdminQuery<{ data: PriceRow[] }>(`/users/${user.id}/prices`);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  // A choice for the next Save, not a setting: nothing is sent when it is flipped.
+  const [silent, setSilent] = useState(false);
   async function save(row: PriceRow) {
     const raw = (draft[row.plan_id] ?? "").trim();
     const price = raw === "" ? null : amountInput(raw);
     if (raw !== "" && price === null) return toast("Enter a price like 4 or 4.50", "bad");
-    await run(() => call("PUT", `/users/${user.id}/prices`, { body: { planId: row.plan_id, price } }), price === null ? "Special price removed" : "Special price saved");
+    await run(() => call("PUT", `/users/${user.id}/prices`, { body: { planId: row.plan_id, price, ...(silent ? { silent: true } : {}) } }), price === null ? "Special price removed" : "Special price saved");
   }
   const rows = prices.data?.data ?? [];
   return (
     <Modal title={<>Prices · {user.username}</>}>
-      <div className="note" style={{ marginBottom: 8 }}>Set a special price for this user. Leave a box empty and save to go back to the normal price.</div>
+      <div className="note" style={{ marginBottom: 8 }}>Set a special price for this user. It is used on every account type, also while Original price is on. Leave a box empty and save to go back to the normal price.</div>
+      <div className="sw" style={{ marginBottom: 8 }}><span><b style={{ fontSize: 13 }}>Silent update (Do not send notification)</b><div className="note">{silent ? "Nobody is told about the prices you save now." : "Only this user is told, as a normal price update."}</div></span><Toggle label="Silent update (Do not send notification)" on={silent} disabled={busy} onChange={setSilent} /></div>
       {prices.isLoading ? <div className="note">Loading…</div> : null}
       {!prices.isLoading && !rows.length ? <div className="note">No products yet. Add one in Products first.</div> : null}
       {rows.map((row, index) => (
@@ -276,9 +283,32 @@ function SubsModal({ user }: { user: User }) {
   );
 }
 
+/** Secure Access: the main admin opens this account's dashboard without its password; the server makes a one-time, short-lived session for it. */
+function SecureAccessButton({ user }: { user: User }) {
+  const { toast } = useAdmin();
+  const open = useServerFn(openSecureAccess);
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  async function enter() {
+    setBusy(true);
+    try {
+      const result = await open({ data: { userId: user.id } });
+      if (!result.ok) return toast(result.error, "bad");
+      // The session now belongs to that account: nothing read as the admin may stay on screen.
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      await router.invalidate();
+    } catch {
+      toast("The account could not be opened. Try again.", "bad");
+    } finally { setBusy(false); }
+  }
+  return <button className="ib g" disabled={busy} onClick={() => void enter()}>🔐 {busy ? "Opening…" : "Secure Access"}</button>;
+}
+
 const flag = (on: boolean, label: string) => <span><Ei n={on ? "check" : "cross"} /> {label}</span>;
 function UserCard({ user }: { user: User }) {
-  const { call, openModal } = useAdmin();
+  const { call, openModal, role } = useAdmin();
   const { run } = useAction();
   const banned = user.status === "banned";
   return (
@@ -303,6 +333,7 @@ function UserCard({ user }: { user: User }) {
       <div className="acts">
         <button className="ib g" onClick={() => openModal(<BalanceModal user={user} />)}><Ei n="coins" /> Balance</button>
         {user.bot_credit_cents !== undefined ? <button className="ib g" onClick={() => openModal(<BalanceModal user={user} bot />)}>🤖 Bot Credit</button> : null}
+        {role === "admin" ? <SecureAccessButton user={user} /> : null}
         <button className="ib" onClick={() => openModal(<AccessModal user={user} />)}><Ei n="gear" /> Access</button>
         <button className="ib" onClick={() => openModal(<PricesModal user={user} />)}><Ei n="price" /> Prices</button>
         <button className="ib" onClick={() => openModal(<VisibilityModal user={user} />)}><Ei n="box" /> Products</button>

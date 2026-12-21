@@ -32,10 +32,11 @@ test('seller price: special price, then reseller price for reseller tiers, then 
   assert.equal(priceFor({ tier: 'reseller' }, { price_cents: 1000, reseller_price_cents: null }, null), 1000);
   assert.equal(priceFor({ tier: 'pro' }, plan, '0'), 0);
 });
-test('original price: a seller of any account type pays what the supplier charged, where the plan has such a price', () => {
+test('original price: a seller of any account type pays what the supplier charged, where the plan has such a price; a special price still wins', () => {
   const plan = { price_cents: '1000', reseller_price_cents: '800', pro_price_cents: '700', cost_cents: '600' };
   for (const tier of ['user', 'reseller', 'pro']) assert.equal(priceFor({ tier, at_cost: true }, plan, null), 600);
-  assert.equal(priceFor({ tier: 'user', at_cost: true }, plan, 900), 600);
+  // Owner's rule 2026-12-21: a special price is used on every account type, also while Original price is on.
+  for (const tier of ['user', 'reseller', 'pro']) { assert.equal(priceFor({ tier, at_cost: true }, plan, 900), 900); assert.equal(priceFor({ tier, at_cost: false }, plan, 450), 450); }
   assert.equal(priceFor({ tier: 'user', at_cost: false }, plan, null), 1000);
   // Own-stock plans have no supplier price: the normal rules stay.
   assert.equal(priceFor({ tier: 'reseller', at_cost: true }, { ...plan, cost_cents: null }, null), 800);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/admin-auth.functions", () => ({ portalApi: vi.fn(), adminApi: vi.fn(), lockAdmin: vi.fn() }));
+vi.mock("@/lib/admin-auth.functions", () => ({ portalApi: vi.fn(), adminApi: vi.fn(), lockAdmin: vi.fn(), openSecureAccess: vi.fn(), closeSecureAccess: vi.fn() }));
 import { balanceLimit, changedPrices, pricingLabel, type PriceRow } from "@/components/user-subsellers";
 
 const rows: PriceRow[] = [

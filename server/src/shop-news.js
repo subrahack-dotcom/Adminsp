@@ -6,7 +6,14 @@ import { changeLines, fitBody } from './auto-load.js';
 
 // Shop news for every shop user (owner's rule, 2026-12-21): whatever moved a price (automatic Load, Load by hand, a preset,
 // an edit by the admin), each user is told when the price THEY pay for a plan went up or down, and everyone is told when a
-// product is new in the shop. Nothing is changed here; it only compares the shop with what was told last (plan_told_prices,
+// product is new in the shop.
+// Who is told about a price (owner's rules, 2026-12-21, second set):
+// - only the accounts whose own price moved: a user-price change reaches users, a reseller-price change resellers, a pro
+//   price change pro resellers (a role with no price of its own pays the next one down, so it moves with that one);
+// - a sub-seller is NEVER told by the shop: their price comes from their seller, and a shop notification would give the
+//   seller's buying price away. They are told only when their seller changes their price (tellPriceChange, subsellers.js);
+// - a special price set for one user is told to that user alone, worded like any other price update;
+// - an edit saved with "Silent update" tells nobody (markTold). Nothing is changed here; it only compares the shop with what was told last (plan_told_prices,
 // products.announced_at) and writes notifications. Only what a user can see in their shop is told: the sources of the
 // user catalogue, switched on, not disabled, not hidden from that user.
 const SHOWN = "p.active AND NOT p.disabled AND p.source IN ('upstream','stock','bantibhaiya')";
@@ -54,6 +61,7 @@ export async function announceShop(pool) {
     // plan, a sub-seller, an "at cost" user or one with a hidden product gets their own, worked out the way the shop charges them.
     const own = u => u.at_cost || u.parent_id || special.has(u.id) || hidden.has(u.id);
     const plain = users.filter(u => !own(u));
+    const sub = u => Boolean(u.parent_id);
     if (moved.length) {
       for (const tier of TIERS) {
         const ids = plain.filter(u => u.tier === tier).map(u => u.id);
@@ -64,7 +72,7 @@ export async function announceShop(pool) {
     if (fresh.length) await groupNotice(client, { title: 'New products', body: freshBody(fresh.map(p => p.name)), userIds: plain.map(u => u.id) });
     for (const u of users.filter(own)) {
       const shown = id => !hidden.get(u.id)?.has(id);
-      const mine = moved.filter(m => shown(m.product_id));
+      const mine = sub(u) ? [] : moved.filter(m => shown(m.product_id));
       if (mine.length) {
         const { quote } = await pricing(client, u);
         const lines = priceLines(mine, plan => quote(plan).price);
@@ -75,4 +83,36 @@ export async function announceShop(pool) {
     }
     return { moved: moved.length, fresh: fresh.length };
   });
+}
+
+/** Silent update: the plans' prices of this moment count as told, so the next look finds nothing to announce for them. */
+export async function markTold(db, planIds) {
+  if (!planIds.length) return;
+  await db.query(`INSERT INTO plan_told_prices(plan_id,price_cents,reseller_price_cents,pro_price_cents,cost_cents)
+    SELECT pl.id,pl.price_cents,pl.reseller_price_cents,pl.pro_price_cents,pl.cost_cents FROM product_plans pl WHERE pl.id = ANY($1::uuid[])
+    ON CONFLICT (plan_id) DO UPDATE SET price_cents=EXCLUDED.price_cents,reseller_price_cents=EXCLUDED.reseller_price_cents,
+      pro_price_cents=EXCLUDED.pro_price_cents,cost_cents=EXCLUDED.cost_cents`, [planIds]);
+}
+
+/** What one account pays right now for the plans they can see in their shop (all of them, or only `planIds`). */
+export async function ownPrices(db, user, planIds = null) {
+  const hidden = new Set((await db.query('SELECT product_id FROM hidden_products WHERE user_id=$1', [user.id])).rows.map(r => r.product_id));
+  const { quote } = await pricing(db, user);
+  const plans = (await db.query(`SELECT pl.*,p.name FROM product_plans pl JOIN products p ON p.id=pl.product_id
+    WHERE ${SHOWN} AND NOT pl.disabled AND ($1::uuid[] IS NULL OR pl.id = ANY($1::uuid[])) ORDER BY p.name,pl.position,pl.created_at`, [planIds])).rows;
+  return plans.filter(pl => !hidden.has(pl.product_id)).map(pl => ({ id: pl.id, name: pl.name, label: pl.label, cents: quote(pl).price }));
+}
+
+/**
+ * Tells ONE account that the price they pay changed, after someone changed it for them on purpose (the admin's special
+ * price, or a seller's price for their sub-seller). `before` and `after` come from ownPrices. Only that account gets it,
+ * it reads like every other price update, and it never says why the price is what it is. Returns how many plans were told.
+ */
+export async function tellPriceChange(db, user, before, after) {
+  if (user.status !== 'active') return 0;
+  const was = new Map(before.map(p => [p.id, p.cents]));
+  const lines = changeLines(after.filter(p => was.has(p.id) && was.get(p.id) !== p.cents).map(p => ({ name: p.name, label: p.label, from: was.get(p.id), to: p.cents })), usd);
+  if (!lines.length) return 0;
+  await groupNotice(db, { title: 'Price update', body: priceBody(lines), userIds: [user.id] });
+  return lines.length;
 }

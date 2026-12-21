@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/admin-auth.functions", () => ({ portalApi: vi.fn(), adminApi: vi.fn(), lockAdmin: vi.fn() }));
+vi.mock("@/lib/admin-auth.functions", () => ({ portalApi: vi.fn(), adminApi: vi.fn(), lockAdmin: vi.fn(), openSecureAccess: vi.fn(), closeSecureAccess: vi.fn() }));
 import { balanceLimit } from "@/components/user-subsellers";
 import { rateInUse, rateProblem, subCreditCents, subGateway, takeBackLimit } from "@/lib/sub-payment";
 

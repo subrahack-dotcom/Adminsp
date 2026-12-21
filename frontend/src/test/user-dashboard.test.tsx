@@ -5,10 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ send: vi.fn(), navigate: vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
+  useRouter: () => ({ invalidate: vi.fn() }),
    getRouteApi: () => ({ useLoaderData: () => ({ name: "Test seller", avatar: "T", role: "user", connected: true, wmMain: "none", wmPrice: "none", icons: {}, apiBase: "https://railway.example.test/api/v1" }) }),
 }));
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
-vi.mock("@/lib/admin-auth.functions", () => ({ portalApi: mocks.send, adminApi: mocks.send, lockAdmin: vi.fn() }));
+vi.mock("@/lib/admin-auth.functions", () => ({ portalApi: mocks.send, adminApi: mocks.send, lockAdmin: vi.fn(), openSecureAccess: vi.fn(), closeSecureAccess: vi.fn() }));
 import { UserDashboard } from "@/components/user-dashboard";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });

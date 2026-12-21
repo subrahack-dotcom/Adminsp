@@ -30,13 +30,14 @@ export async function audit(client, req, action, entityType, entityId, details =
     [action, entityType, entityId, JSON.stringify(details), req.ip, req.admin?.username ?? 'admin']);
 }
 export function paged(rows, count, p) { return { data: rows, total: Number(count.rows[0].total), page: p.page, limit: p.limit }; }
-// What a seller pays for a plan: the original (supplier) price when the admin switched "Original price" on for them and
-// the plan has one, else their own special price, else the price of their role. A pro reseller pays the pro price,
+// What a seller pays for a plan: their own special price when the admin set one (owner's rule 2026-12-21: on every
+// account type, also while "Original price" is on), else the original (supplier) price when the admin switched
+// "Original price" on for them and the plan has one, else the price of their role. A pro reseller pays the pro price,
 // else the reseller price; a reseller pays the reseller price; anything not set falls back to the normal (user) price.
 export function priceFor(user, plan, customCents) {
   const set = v => v !== null && v !== undefined;
-  if (user.at_cost && Number(plan.cost_cents) > 0) return Number(plan.cost_cents);
   if (set(customCents)) return Number(customCents);
+  if (user.at_cost && Number(plan.cost_cents) > 0) return Number(plan.cost_cents);
   if (user.tier === 'pro' && set(plan.pro_price_cents)) return Number(plan.pro_price_cents);
   if (user.tier !== 'user' && set(plan.reseller_price_cents)) return Number(plan.reseller_price_cents);
   return Number(plan.price_cents);

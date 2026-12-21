@@ -11,11 +11,11 @@ export function backendUrl(): string | null {
 
 export async function backendFetch(
   path: string,
-  options: { method: string; token?: string; body?: unknown; bearerLogin?: boolean; timeoutMs?: number },
+  options: { method: string; token?: string; body?: unknown; bearerLogin?: boolean; timeoutMs?: number; headers?: Record<string, string> },
 ): Promise<BackendResult> {
   const base = backendUrl();
   if (!base) return { ok: false, status: 503, error: "The server is not connected yet." };
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const headers: Record<string, string> = { ...options.headers, Accept: "application/json" };
   if (options.token) headers["Authorization"] = `Bearer ${options.token}`;
   if (options.bearerLogin) headers["X-Session-Mode"] = "bearer";
   if (options.body !== undefined) headers["Content-Type"] = "application/json";

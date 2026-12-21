@@ -41,3 +41,30 @@ export function fillPrices(rows: PresetRow[], saved: SavedPrice[]): { typed: Rec
   }
   return { typed, filled, low };
 }
+
+/** Plans whose typed price is a real price below the seller's own price: SAVE ALL is blocked until each is raised. */
+export function lowPlans(rows: PresetRow[], typed: Record<string, string>): string[] {
+  return rows.filter((row) => {
+    const text = (typed[row.plan_id] ?? "").trim().replace(",", ".");
+    return PRICE.test(text) && Math.round(Number(text) * 100) < row.own_cents;
+  }).map((row) => row.plan_id);
+}
+
+/** The warning shown when SAVE ALL is blocked; it names the preset the prices came from, if any. */
+export function lowWarning(count: number, preset?: string | null): string {
+  const what = count === 1 ? "1 price is below your price now: raise it" : `${count} prices are below your price now: raise them`;
+  return `${preset ? `Preset "${preset}" filled in. ` : ""}${what}, then press SAVE ALL`;
+}
+
+/** Quick search over the price list: every typed word must be in the product or plan name. */
+export function matchesPlan(row: Pick<PresetRow, "product" | "label">, search: string): boolean {
+  const text = `${row.product} ${row.label}`.toLowerCase();
+  return search.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+}
+
+const typedCents = (text: string | undefined) => { const t = (text ?? "").trim().replace(",", "."); return t === "" ? null : Math.round(Number(t) * 100); };
+/** True when the price boxes no longer hold exactly what the preset filled in, so saving may be worth offering for the preset too. */
+export function changedFromPreset(filled: Record<string, string>, typed: Record<string, string>): boolean {
+  const keys = new Set([...Object.keys(filled), ...Object.keys(typed)]);
+  return [...keys].some((key) => typedCents(filled[key]) !== typedCents(typed[key]));
+}

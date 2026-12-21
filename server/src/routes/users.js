@@ -1,10 +1,12 @@
 import { Router } from 'express';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { hashPassword } from '../security.js';
 import { dropHiddenSubGateway, dropOwnSubRate } from '../sub-funds.js';
+import { ownPrices, tellPriceChange } from '../shop-news.js';
+import { ACCESS_TOKEN_MS, tokenHash } from '../auth.js';
 import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, paged, pagination, passwordSchema, toCents, usernameSchema } from '../validation.js';
 
 // Seller records never include the password hash.
@@ -168,16 +170,38 @@ export function usersRouter(pool, allow) {
   });
   router.put('/:id/prices', async (req, res) => {
     const id = idSchema.parse(req.params.id);
-    const input = z.object({ planId: idSchema, price: money.nullable() }).strict().parse(req.body);
+    // silent: the admin's "Silent update" switch. Without it the user, and nobody else, is told when the price they pay changed.
+    const input = z.object({ planId: idSchema, price: money.nullable(), silent: z.boolean().optional() }).strict().parse(req.body);
     if (req.admin.role !== 'admin' && !req.admin.permissions.includes('balances')) throw new ApiError(403, 'You do not have access to change balances');
-    await transaction(pool, async client => {
-      const user = one(await client.query('SELECT username FROM users WHERE id=$1', [id]));
+    const told = await transaction(pool, async client => {
+      const user = one(await client.query('SELECT id,username,status,tier,at_cost,parent_id,use_parent_price FROM users WHERE id=$1 FOR UPDATE', [id]));
       one(await client.query('SELECT id FROM product_plans WHERE id=$1', [input.planId]));
+      // A sub-seller hears about prices from their seller only (shop-news.js), so the admin's change is never announced to them.
+      const tell = !input.silent && !user.parent_id;
+      const before = tell ? await ownPrices(client, user, [input.planId]) : [];
       await client.query('DELETE FROM custom_prices WHERE user_id=$1 AND plan_id=$2', [id, input.planId]);
       if (input.price !== null) await client.query('INSERT INTO custom_prices(user_id,plan_id,price_cents) VALUES ($1,$2,$3)', [id, input.planId, toCents(input.price)]);
-      await audit(client, req, 'custom_price', 'user', id, { username: user.username, planId: input.planId, price: input.price });
+      await audit(client, req, 'custom_price', 'user', id, { username: user.username, planId: input.planId, price: input.price, ...(input.silent ? { silent: true } : {}) });
+      return tell ? tellPriceChange(client, user, before, await ownPrices(client, user, [input.planId])) : 0;
     });
-    res.json({ ok: true });
+    res.json({ ok: true, notified: told > 0 });
+  });
+  // Secure Access (main admin only): a one-time ticket that opens this account's dashboard without its password and
+  // without changing it. Only the hash is stored; the ticket works once, for a minute (auth.js POST /api/auth/access).
+  router.post('/:id/secure-access', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Main admin only');
+    const token = randomBytes(32).toString('hex');
+    const user = await transaction(pool, async client => {
+      const row = one(await client.query('SELECT id,username,status FROM users WHERE id=$1', [id]));
+      if (row.status !== 'active') throw new ApiError(409, 'This account is banned; unban it to open it');
+      await client.query('DELETE FROM access_tokens WHERE expires_at <= now() OR user_id=$1', [id]);
+      await client.query('INSERT INTO access_tokens(token_hash,user_id,created_by,expires_at) VALUES ($1,$2,$3,$4)',
+        [tokenHash(token), id, req.admin.username, new Date(Date.now() + ACCESS_TOKEN_MS)]);
+      await audit(client, req, 'secure_access', 'user', id, { username: row.username });
+      return row;
+    });
+    res.status(201).json({ token, username: user.username, expiresIn: ACCESS_TOKEN_MS / 1000 });
   });
   // Which products this seller can see.
   router.get('/:id/visibility', async (req, res) => {

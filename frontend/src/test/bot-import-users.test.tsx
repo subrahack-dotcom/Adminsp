@@ -32,4 +32,11 @@ describe("Bring users from old bot", () => {
     expect(screen.getByText(/42 ₹7.50/)).toBeTruthy();
     expect(screen.queryByLabelText("Old bot database address")).toBeNull();
   });
+  it("sends a chosen backup file to that bot instead of an address", async () => {
+    mocks.call.mockResolvedValue({ found: 1, added: 1, already: 0, skipped: 0, balance_paise: "100", unclear: [], unclear_count: 0 });
+    render(<ImportUsersModal bot={{ id: "b1", name: "Old shop" }} />);
+    fireEvent.change(screen.getByLabelText("Old bot backup file"), { target: { files: [new File(["SQLite"], "old.db")] } });
+    fireEvent.click(screen.getByRole("button", { name: "BRING USERS" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosted-bots/b1/import-file", { body: { file: btoa("SQLite") } }));
+  });
 });
