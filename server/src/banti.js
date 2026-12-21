@@ -78,7 +78,7 @@ export async function bantiPreview(db, cfg, fetcher, detail = {}) {
   for (const item of items) {
     const name = itemName(item), row = byName.get(name) ?? previewRow(name, false);
     row.plans += itemPlans(item).length; row.loaded = row.loaded || have.has(itemRef(item)); row.off = row.off && itemOff(item);
-    for (const d of itemPlans(item)) (detail[name] ??= []).push({ label: neatDuration(d.label), values: rawPrices(BANTI_PRICES, d.raw) });
+    for (const d of itemPlans(item)) (detail[name] ??= []).push({ label: neatDuration(d.label), ...(rates ? { cost: bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd) } : {}), values: rawPrices(BANTI_PRICES, d.raw) });
     if (rates) for (const d of itemPlans(item)) {
       const plan = saved.get(`${itemRef(item)}\n${d.label}`), cost = bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd);
       noteChange(row, neatDuration(d.label), plan, cost);

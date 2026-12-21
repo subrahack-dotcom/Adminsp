@@ -5,12 +5,24 @@ export type OwnLimits = typeof OWN_LIMITS;
 export type OwnPlan = { id: string; label: string; price: number; stock: number; sold: number };
 // hidden comes from a server that knows Hide for own products; an older server sends none.
 export type OwnProduct = { id: string; name: string; hidden?: boolean; plans: OwnPlan[] };
-// bulk and dup_alert come from a server that knows "Add many plans" and the Duplicate alert switch; an older server sends neither.
-export type OwnData = { limits?: OwnLimits; bulk?: boolean; dup_alert?: boolean; products: OwnProduct[] };
+// bulk and dup_alert come from a server that knows "Add many plans" and the Duplicate alert switch; key_history from one that knows
+// "Your stock" (View keys with the sold keys, and keys of your own on a plan from the shop). An older server sends none of them.
+export type OwnData = { limits?: OwnLimits; bulk?: boolean; dup_alert?: boolean; key_history?: boolean; products: OwnProduct[] };
 /** A key the Duplicate alert stopped: kind "stock" = the bot already holds it (sold or unsold), "list" = typed more than once. */
 export type Duplicate = { key: string; kind: "stock" | "list"; where: string };
 export type NewPlan = { label: string; price: number; reseller_price: number };
 export type OwnKey = { id: string; key: string };
+/** One key in View keys: still in stock, or sold with when it was sold and who bought it. */
+export type StockKey = { id: string; key: string; sold: boolean; added_at?: string; sold_at?: string | null; user_id?: string; name?: string; username?: string; price?: number; paid_by?: string };
+/** One page of View keys. The server sends keys in stock first (oldest first, the order they are sold in), then sold keys, newest sale first. */
+// clear_sold comes from a server that can clear sold keys from this list; an older server sends none and the Clear buttons stay away.
+export type StockHistory = { available: number; sold: number; total: number; page: number; limit: number; clear_sold?: boolean; keys: StockKey[] };
+export const HISTORY_PAGE = 20;
+/** Who bought a sold key, in one line: name, @username and Telegram ID, whatever of them is known. */
+export function buyerText(key: Pick<StockKey, "name" | "username" | "user_id">): string {
+  const parts = [key.name?.trim(), key.username ? `@${key.username}` : "", key.user_id ? `ID ${key.user_id}` : ""].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "Unknown buyer";
+}
 
 const NAME_MAX = 60;
 const PRICE_MAX = 9999999;

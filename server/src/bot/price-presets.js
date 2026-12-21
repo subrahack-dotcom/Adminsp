@@ -7,14 +7,24 @@ import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { idSchema, one } from '../validation.js';
+import { relinkPresetPrices } from '../master-presets.js';
 
 export const MAX_BOT_PRESETS = 20;
 const nameInput = z.string().trim().min(1).max(40);
 
-/** `planIds(bot)` gives the ids of every plan the bot can sell now; a preset saves and applies only those. */
-export function pricePresetRoutes(router, pool, { logEvent, planIds }) {
+// A saved price also remembers its product and plan name (owner's rule 2026-12-21): when a product was deleted in the shop and
+// loaded again its plans get new ids, and `relink` points the saved price at the plan that now carries the same names.
+// A bot's own-stock plans live outside product_plans and are never re-pointed.
+const relink = db => relinkPresetPrices(db, 'bot_price_preset_prices', 'EXISTS (SELECT 1 FROM bot_own_plans o WHERE o.id=x.plan_id)');
+/**
+ * `plans(bot)` gives every plan the bot can sell now ({ id, product, label, floor }); a preset saves and applies only those.
+ * `floor` is what the bot owner pays for the plan now, in paise: a preset price on sale below it is raised to it (owner's rule 2026-12-21).
+ */
+export function pricePresetRoutes(router, pool, { logEvent, plans }) {
+  const planIds = async bot => (await plans(bot)).map(pl => pl.id);
   const presetOf = async (db, req) => one(await db.query('SELECT id,name FROM bot_price_presets WHERE id=$1 AND bot_id=$2', [idSchema.parse(req.params.presetId), req.bot.id]));
   router.get('/ctl/presets', async (req, res) => {
+    await relink(pool);
     const rows = await pool.query(`SELECT p.id,p.name,(SELECT count(*) FROM bot_price_preset_prices x WHERE x.preset_id=p.id) AS plans
       FROM bot_price_presets p WHERE p.bot_id=$1 ORDER BY lower(p.name)`, [req.bot.id]);
     res.json({ max: MAX_BOT_PRESETS, presets: rows.rows.map(r => ({ id: r.id, name: r.name, plans: Number(r.plans) })) });
@@ -22,7 +32,7 @@ export function pricePresetRoutes(router, pool, { logEvent, planIds }) {
   // Saves the prices the bot has now. A name that already exists is replaced with the new prices.
   router.post('/ctl/presets', async (req, res) => {
     const { name } = z.object({ name: nameInput }).strict().parse(req.body);
-    const live = await planIds(req.bot);
+    const all = await plans(req.bot), live = all.map(pl => pl.id), named = new Map(all.map(pl => [pl.id, pl]));
     const saved = await transaction(pool, async client => {
       await client.query('SELECT id FROM hosted_bots WHERE id=$1 FOR UPDATE', [req.bot.id]);
       const prices = (await client.query('SELECT plan_id,price_paise,reseller_price_paise FROM bot_plan_prices WHERE bot_id=$1 AND (price_paise>0 OR reseller_price_paise>0) AND plan_id = ANY($2::uuid[])', [req.bot.id, live])).rows;
@@ -37,9 +47,9 @@ export function pricePresetRoutes(router, pool, { logEvent, planIds }) {
         id = randomUUID();
         await client.query('INSERT INTO bot_price_presets(id,bot_id,name) VALUES ($1,$2,$3)', [id, req.bot.id, name]);
       }
-      await client.query(`INSERT INTO bot_price_preset_prices(preset_id,plan_id,price_paise,reseller_price_paise)
-        SELECT $1,t.plan_id,t.price,t.reseller FROM unnest($2::uuid[],$3::bigint[],$4::bigint[]) AS t(plan_id,price,reseller)`,
-      [id, prices.map(p => p.plan_id), prices.map(p => p.price_paise), prices.map(p => p.reseller_price_paise)]);
+      await client.query(`INSERT INTO bot_price_preset_prices(preset_id,plan_id,price_paise,reseller_price_paise,product_name,plan_label)
+        SELECT $1,t.plan_id,t.price,t.reseller,t.product,t.label FROM unnest($2::uuid[],$3::bigint[],$4::bigint[],$5::text[],$6::text[]) AS t(plan_id,price,reseller,product,label)`,
+      [id, prices.map(p => p.plan_id), prices.map(p => p.price_paise), prices.map(p => p.reseller_price_paise), prices.map(p => named.get(p.plan_id)?.product ?? ''), prices.map(p => named.get(p.plan_id)?.label ?? '')]);
       await logEvent(client, req.bot.id, `Price preset ${replaced ? 'updated' : 'saved'}: ${name} (${prices.length} plan price(s))`);
       return { id, name, plans: prices.length, replaced };
     });
@@ -49,12 +59,14 @@ export function pricePresetRoutes(router, pool, { logEvent, planIds }) {
   router.post('/ctl/presets/:presetId/apply', async (req, res) => {
     z.object({}).strict().parse(req.body ?? {});
     const preset = await presetOf(pool, req);
-    const live = await planIds(req.bot);
+    await relink(pool);
+    const all = await plans(req.bot), live = all.map(pl => pl.id), floors = all.map(pl => Math.round(Number(pl.floor ?? 0)));
     const result = await transaction(pool, async client => {
       const total = Number((await client.query('SELECT count(*) AS n FROM bot_price_preset_prices WHERE preset_id=$1', [preset.id])).rows[0].n);
       const done = await client.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise)
-        SELECT $1,x.plan_id,x.price_paise,x.reseller_price_paise FROM bot_price_preset_prices x WHERE x.preset_id=$2 AND x.plan_id = ANY($3::uuid[])
-        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise`, [req.bot.id, preset.id, live]);
+        SELECT $1,x.plan_id,CASE WHEN x.price_paise>0 THEN GREATEST(x.price_paise,f.floor) ELSE 0 END,CASE WHEN x.reseller_price_paise>0 THEN GREATEST(x.reseller_price_paise,f.floor) ELSE 0 END
+        FROM bot_price_preset_prices x JOIN unnest($3::uuid[],$4::bigint[]) AS f(plan_id,floor) ON f.plan_id=x.plan_id WHERE x.preset_id=$2
+        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise`, [req.bot.id, preset.id, live, floors]);
       await logEvent(client, req.bot.id, `Price preset used: ${preset.name} (${done.rowCount} plan price(s) set)`);
       return { ok: true, set: done.rowCount, missing: total - done.rowCount };
     });

@@ -8,6 +8,11 @@ import { Confirm } from "./users";
 export const tierPrices = (plan: { price_cents: string; reseller_price_cents?: string | null; pro_price_cents?: string | null }) =>
   `${money(plan.price_cents)}${plan.reseller_price_cents != null ? ` · 👑${money(plan.reseller_price_cents)}` : ""}${plan.pro_price_cents != null ? ` · ⭐${money(plan.pro_price_cents)}` : ""}`;
 
+/** The supplier's original cost of a plan, drawn the same everywhere so it is never mistaken for a selling price. */
+export function OriginalCost({ cents }: { cents: string | number | null | undefined }) {
+  return <b data-testid="original-cost" style={{ color: "#fcd34d", whiteSpace: "nowrap" }}>ORIGINAL {cents == null ? "not loaded yet" : money(cents)}</b>;
+}
+
 /** Margin boxes for the three roles; with tiers off (older server) only the user row shows. */
 export function TierFields({ draft, onChange, tiers = true }: { draft: MarginDraft; onChange: (next: MarginDraft) => void; tiers?: boolean }) {
   const set = (role: RoleId, patch: Partial<{ pct: string; fixed: string }>) => onChange({ ...draft, [role]: { ...draft[role], ...patch } });
@@ -23,7 +28,7 @@ export function TierFields({ draft, onChange, tiers = true }: { draft: MarginDra
   })}</>;
 }
 
-export function MarginEditor({ title, margin, onSave, cost = "parent USD cost" }: { title: string; margin: Margin; onSave: (margin: Margin | null) => Promise<void>; cost?: string }) {
+export function MarginEditor({ title, margin, onSave, cost = "parent USD cost", original }: { title: string; margin: Margin; onSave: (margin: Margin | null) => Promise<void>; cost?: string; original?: string | null }) {
   const { toast, closeModal } = useAdmin();
   const [draft, setDraft] = useState(() => marginDraft(margin));
   const [busy, setBusy] = useState(false);
@@ -35,6 +40,7 @@ export function MarginEditor({ title, margin, onSave, cost = "parent USD cost" }
     setBusy(false);
   }
   return <Modal title={title}>
+    {original === undefined ? null : <div style={{ marginBottom: 8 }}><OriginalCost cents={original} /></div>}
     <div className="note">Each price = {cost} × (1 + margin % / 100) + fixed margin ($). A margin saved here replaces the default margin for this one; it is not added to it.</div>
     <TierFields draft={draft} onChange={setDraft} />
     <button className="btn" disabled={busy} onClick={() => void save(false)}>SAVE MARGIN</button>
@@ -75,8 +81,8 @@ export function IndividualMargins({ count, stamp, onChange, base = "/sources/ups
     {plans.isLoading ? <div className="note">Loading plans…</div> : null}
     {plans.data?.data.map(plan => <div className="source-margin-row" key={plan.id}>
       <div><b>{plan.margin ? <input type="checkbox" className="bulk-box" aria-label={`Select ${plan.product_name} ${plan.label}`} checked={picked.includes(plan.id)} onChange={e => setPicked(old => e.target.checked ? [...old, plan.id] : old.filter(id => id !== plan.id))} /> : null} {plan.product_name} · {plan.label}</b>
-        <div className="note">{plan.margin ? <span className="tag p">INDIVIDUAL</span> : "Inherited"} · {marginText(plan.effectiveMargin)}<br />Cost {plan.cost_cents === null ? "not synced" : money(plan.cost_cents)} · Price {tierPrices(plan)}</div></div>
-      <button className="ib" onClick={() => openModal(<MarginEditor title={`${plan.product_name} · ${plan.label}`} margin={plan.margin ?? plan.effectiveMargin} {...(cost ? { cost } : {})} onSave={async margin => {
+        <div className="note">{plan.margin ? <span className="tag p">INDIVIDUAL</span> : "Inherited"} · {marginText(plan.effectiveMargin)}<br /><OriginalCost cents={plan.cost_cents} /> · Your price {tierPrices(plan)}</div></div>
+      <button className="ib" onClick={() => openModal(<MarginEditor title={`${plan.product_name} · ${plan.label}`} margin={plan.margin ?? plan.effectiveMargin} original={plan.cost_cents} {...(cost ? { cost } : {})} onSave={async margin => {
         let updated = 0;
         try { updated = await saveMarginAndApply(call, `${base}/plans/${plan.id}/margin`, { margin }, `${base}/apply-margins`); } finally { await plans.refetch(); onChange(); }
         toast(`Margin saved. Updated ${updated} plan prices.`, "ok");

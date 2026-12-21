@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { adminApi, portalApi } from "@/lib/admin-auth.functions";
 
 export type PageId =
   | "a-home" | "a-users" | "a-prod" | "a-keys" | "a-dep" | "a-host" | "a-mgr"
-  | "a-api" | "a-src" | "a-reset" | "a-set" | "a-log" | "a-acct" | "a-cp" | "a-comp";
+  | "a-api" | "a-src" | "a-reset" | "a-set" | "a-log" | "a-acct" | "a-cp" | "a-comp" | "a-notif";
 export type IconName =
   | "key" | "save" | "api" | "gear" | "empty" | "price" | "deposit" | "user" | "clock" | "warn" | "users" | "box"
   | "reset" | "log" | "bank" | "coins" | "check" | "trash" | "plus" | "cross" | "edit" | "test" | "catalog" | "wallet";
@@ -76,6 +76,10 @@ export function AdminProvider(props: {
     },
     [portal, sendAdmin, sendPortal, navigate],
   );
+  useEffect(() => {
+    document.addEventListener("focusin", keepFieldInView);
+    return () => document.removeEventListener("focusin", keepFieldInView);
+  }, []);
   const { connected, role, icons, titles, go } = props;
   const value = useMemo<AdminContext>(
     () => ({ connected, role, portal, icons, titles, go, call, toast, openModal: setModal, closeModal: () => setModal(null) }),
@@ -85,9 +89,10 @@ export function AdminProvider(props: {
   return (
     <Context.Provider value={value}>
       {props.children}
+      <style>{MODAL_FIELDS_CSS}</style>
       <div id="toast" role="status" className={`${toastState.on ? "on" : ""} ${toastState.kind}`}>{toastState.message}</div>
       <div id="modal" role="presentation" className={modal ? "" : "hide"} onClick={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
-        {modal ? <div className="box" role="dialog" aria-modal="true" style={{ maxHeight: "86vh", overflowY: "auto" }}>{modal}</div> : null}
+        {modal ? <div className="box" role="dialog" aria-modal="true" style={{ maxHeight: "min(86vh, 86dvh)", overflowY: "auto" }}>{modal}</div> : null}
       </div>
     </Context.Provider>
   );
@@ -163,6 +168,19 @@ export function ListState(props: { query: { isLoading: boolean; error: unknown; 
   if (props.query.error) return <Empty icon="warn" title="Could not load">{props.query.error instanceof Error ? props.query.error.message : "Try again."}</Empty>;
   if (props.empty) return <Empty icon={props.icon ?? "empty"} title={props.emptyTitle}>{props.emptyText}</Empty>;
   return null;
+}
+
+// Phone keyboards in pop-ups (owner's report 2026-12-21): a tap on a box must bring the keyboard up at once.
+// - touch-action: manipulation: the browser stops waiting for a second tap (double-tap zoom) before it focuses the box.
+// - 16px text on touch screens: below that iPhones zoom the page on focus, which moves the box away from the finger.
+// - the pop-up is sized by the visible screen (dvh), and the focused box is scrolled back into view once the keyboard is up.
+const MODAL_FIELDS_CSS = `#modal input, #modal textarea, #modal select, #modal button { touch-action: manipulation; }
+@media (pointer: coarse) { #modal input.tx, #modal textarea.tx, #modal select.tx, #modal .inp input { font-size: 16px; } }`;
+function keepFieldInView(event: FocusEvent) {
+  const field = event.target;
+  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) || !field.closest("#modal")) return;
+  // The keyboard takes a moment to slide up; scrolling before that would use the old screen height.
+  setTimeout(() => { if (document.activeElement === field) field.scrollIntoView({ block: "center", behavior: "smooth" }); }, 300);
 }
 
 export function Modal({ title, children }: { title: ReactNode; children: ReactNode }) {

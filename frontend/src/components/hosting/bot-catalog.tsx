@@ -1,6 +1,6 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { SaveSwitches, Toggle, sendTogether, useAdmin, useAdminQuery, useSwitches } from "@/components/admin/core";
-import { OwnStock } from "./bot-own-stock";
+import { OwnStock, YourStockBox } from "./bot-own-stock";
 import { PricePresets } from "./bot-price-presets";
 import { em } from "./emoji";
 import { Busy, EmptyBox, LoadError, Loading, PriceMoveTag, priceText, rupee, useShopAction } from "./shared";
@@ -10,7 +10,8 @@ import { UserDetailsPage } from "./bot-user-details";
 
 type ShopPlan = { id: string; duration: string; price: number; reseller_price: number; visible: boolean; cost: number; sold: number; stock?: number; default_reseller?: number; change?: string };
 type ShopProduct = { pid: string; name: string; own?: boolean; change?: string; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; hidden?: boolean; plans: ShopPlan[] };
-type Products = { products: ShopProduct[] };
+// key_history comes from a server that knows "Your stock"; an older server sends none and the button stays away.
+type Products = { key_history?: boolean; products: ShopProduct[] };
 type Category = { id: string; name: string; emoji_id: string; pids: string[]; count: number };
 type Categories = { mode: boolean; max: number; other: { name: string; emoji_id: string }; products: { pid: string; name: string; visible: boolean }[]; categories: Category[] };
 type BotUser = { user_id: string; name: string; username: string; wallet_inr: number; is_reseller: boolean; is_banned: boolean; phone?: string };
@@ -42,11 +43,11 @@ function WaitingOrders({ base }: { base: string }) {
   </div>;
 }
 const saved = (x: ShopPlan): [string, string] => [priceText(x.price), priceText(x.reseller_price)];
-function ProductCard({ base, product, forceOpen, open, onToggle, draft, setDraft }: {
-  base: string; product: ShopProduct; forceOpen: boolean; open: boolean; onToggle: (open: boolean) => void;
+function ProductCard({ base, product, forceOpen, open, onToggle, draft, setDraft, stockOn }: {
+  base: string; product: ShopProduct; forceOpen: boolean; open: boolean; onToggle: (open: boolean) => void; stockOn: boolean;
   draft: Record<string, [string, string]>; setDraft: (next: Record<string, [string, string]>) => void;
 }) {
-  const { call, toast } = useAdmin();
+  const { call, toast, openModal } = useAdmin();
   const { act, busy } = useShopAction();
   const [emoji, setEmoji] = useState(showEmoji(product.emoji_id));
   const p = product, live = p.plans.filter((x) => x.visible).length, hidden = p.plans.length - live;
@@ -74,10 +75,13 @@ function ProductCard({ base, product, forceOpen, open, onToggle, draft, setDraft
       {p.disabled ? <div className="note" style={{ marginBottom: 8 }}>🛠 This product is switched off in the main shop, so your bot shows it as under maintenance until it is back.</div> : null}
       <div className="row" style={{ marginBottom: 8, gap: 6 }}>{p.disabled ? null : flag("maintenance", p.maintenance, "🛠 Maintenance ON", "🛠 Maintenance off")}{flag("stock_out", p.stock_out, "📭 Out of stock", "📦 In stock")}{typeof p.hidden === "boolean" ? flag("hidden", p.hidden, "🙈 Hidden", "👁 Hide") : null}</div>
       {p.hidden ? <div className="note" style={{ marginBottom: 8 }}>🙈 This product is hidden: customers do not see it in your bot. Its prices are kept. Tap Hidden to show it again.</div> : null}
-      <div className="ph"><span>PLAN</span><span style={{ width: 58 }}>ORIGINAL</span><span>USER ₹</span><span>RESELLER ₹</span></div>
+      <div className="ph"><span>PLAN</span><span style={{ width: 64, color: "#fcd34d" }}>ORIGINAL ₹</span><span>USER ₹</span><span>RESELLER ₹</span></div>
       {p.plans.map((x) => { const d = draft[x.id] ?? saved(x); return <div className="sw" key={x.id}>
-        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{x.duration}</b> <span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "LIVE" : "HIDDEN"}</span>{x.change ? <> <PriceMoveTag change={x.change} /></> : null}<div className="note">{p.own ? `${x.stock ?? 0} in stock · ` : ""}sold {x.sold}{(x.default_reseller ?? 0) > 0 ? ` · default reseller ${rupee(x.default_reseller ?? 0)}` : ""}</div></div>
-        <b data-testid="original-price" aria-label={`${p.name} ${x.duration} original price`} style={{ width: 58, flex: "none", textAlign: "center", fontSize: 13 }}>{p.own ? "–" : rupee(x.cost)}</b>
+        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{x.duration}</b> <span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "LIVE" : "HIDDEN"}</span>{x.change ? <> <PriceMoveTag change={x.change} /></> : null}<div className="note">{p.own ? `${x.stock ?? 0} in stock · ` : ""}sold {x.sold}{(x.default_reseller ?? 0) > 0 ? ` · default reseller ${rupee(x.default_reseller ?? 0)}` : ""}</div>
+          {/* Your stock: on every plan that delivers a key, the owner's own or the shop's. */}
+          {stockOn && typeof x.stock === "number" ? <button className={x.stock ? "ib g" : "ib"} style={{ height: 30, marginTop: 4, padding: "0 8px", fontSize: 12 }} aria-label={`Your stock for ${p.name} ${x.duration}`}
+            onClick={() => openModal(<YourStockBox base={base} product={{ id: p.pid, name: p.name, plans: [] }} plan={{ id: x.id, label: x.duration, price: x.price, stock: x.stock ?? 0, sold: x.sold }} own={Boolean(p.own)} />)}>{em("📦")} Your stock · {x.stock}</button> : null}</div>
+        <b data-testid="original-price" aria-label={`${p.name} ${x.duration} original price`} style={{ width: 64, flex: "none", textAlign: "center", fontSize: 13, color: "#fcd34d" }}>{p.own ? "–" : rupee(x.cost)}</b>
         <input className="tx" {...numInput} style={{ width: 76, height: 38 }} placeholder="user" aria-label={`${p.name} ${x.duration} user price`} value={d[0]} onChange={(e) => setDraft({ ...draft, [x.id]: [e.target.value, d[1]] })} />
         <input className="tx" {...numInput} style={{ width: 76, height: 38 }} placeholder="reseller" aria-label={`${p.name} ${x.duration} reseller price`} value={d[1]} onChange={(e) => setDraft({ ...draft, [x.id]: [d[0], e.target.value] })} /></div>; })}
       <button className="btn" style={{ marginTop: 12 }} disabled={busy !== null} onClick={() => void savePrices()}><Busy on={busy === "prices"}>{em("💾")} Save prices{dirty ? <> <b>•</b></> : null}</Busy></button>
@@ -115,7 +119,7 @@ export function ProductsTab({ base }: { base: string }) {
     <OwnStock base={base} />
     <div className="sec">ALL PRODUCTS IN YOUR BOT</div>
     <div className="inp" style={{ marginBottom: 12 }}><input placeholder="🔍 Search product or plan…" aria-label="Search product or plan" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
-    <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} forceOpen={Boolean(term)} open={open.has(p.pid)} draft={draft} setDraft={setDraft}
+    <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} stockOn={q.data?.key_history === true} forceOpen={Boolean(term)} open={open.has(p.pid)} draft={draft} setDraft={setDraft}
       onToggle={(isOpen) => { if (term || isOpen === open.has(p.pid)) return; const next = new Set(open); if (isOpen) next.add(p.pid); else next.delete(p.pid); setOpen(next); }} />)
       : all.length ? <EmptyBox title="No product found">Try a different word.</EmptyBox> : <EmptyBox title="No products yet">The shop has no products for you right now.</EmptyBox>}</div>
   </>;

@@ -5,6 +5,10 @@ import { loadConfig } from './config.js';
 import { createPool, describeDbError } from './db/pool.js';
 import { createApp } from './app.js';
 import { migrate } from './db/migrate.js';
+import { purgeReadNotices } from './notices.js';
+import { autoLoadTick } from './auto-load.js';
+import { announceShop } from './shop-news.js';
+import { drainPush } from './push.js';
 
 let pool;
 try {
@@ -21,6 +25,8 @@ try {
   const cleanup = setInterval(() => {
     pool.query('DELETE FROM rate_limit_buckets WHERE bucket_key IN (SELECT bucket_key FROM rate_limit_buckets WHERE expires_at<now() LIMIT 5000)').catch(error => console.error(`Rate limit cleanup failed (${describeDbError(error)})`));
     pool.query('DELETE FROM admin_sessions WHERE token_hash IN (SELECT token_hash FROM admin_sessions WHERE expires_at<now() LIMIT 5000)').catch(error => console.error(`Session cleanup failed (${describeDbError(error)})`));
+    // Owner's rule: a notification is removed two days after its user read it.
+    purgeReadNotices(pool).catch(error => console.error(`Notification cleanup failed (${describeDbError(error)})`));
   }, 15*60*1000);
   cleanup.unref();
   // Hosted bots: bring them online now, then keep checking for new, restarted and expired bots.
@@ -45,9 +51,39 @@ try {
   };
   const payTimer = setInterval(checkPayments, 5000);
   payTimer.unref();
+  // Automatic Load: asked every minute, done once every 30 minutes (the time of the last round is kept in the database,
+  // so a restart neither skips nor repeats one).
+  let loading = 0;
+  const autoLoad = async () => {
+    if (loading && Date.now() - loading < 20 * 60000) return;
+    const mine = loading = Date.now();
+    try { const note = await autoLoadTick(pool); if (note) console.log(`Automatic load: ${note}`); }
+    catch (error) { console.error(`Automatic load failed (${describeDbError(error)})`); } finally { if (loading === mine) loading = 0; }
+  };
+  const loadTimer = setInterval(autoLoad, 60000);
+  loadTimer.unref();
+  // Shop news: once a minute every user is told about the prices that moved for them and the products that are new.
+  let telling = 0;
+  const shopNews = async () => {
+    if (telling && Date.now() - telling < 10 * 60000) return;
+    const mine = telling = Date.now();
+    try { const r = await announceShop(pool); if (r.moved || r.fresh) console.log(`Shop news: ${r.moved} price move(s), ${r.fresh} new product(s) told`); }
+    catch (error) { console.error(`Shop news failed (${describeDbError(error)})`); } finally { if (telling === mine) telling = 0; }
+  };
+  const newsTimer = setInterval(shopNews, 60000);
+  newsTimer.unref();
+  // Browser push: every new notification is pushed within a few seconds to the browsers that allowed it.
+  let pushing = 0;
+  const push = async () => {
+    if (pushing && Date.now() - pushing < 5 * 60000) return;
+    const mine = pushing = Date.now();
+    try { await drainPush(pool); } catch (error) { console.error(`Push failed (${describeDbError(error)})`); } finally { if (pushing === mine) pushing = 0; }
+  };
+  const pushTimer = setInterval(push, 10000);
+  pushTimer.unref();
   let stopping = false;
   const shutdown = () => {
-    if (stopping) return; stopping = true; clearInterval(cleanup); clearInterval(botTimer); clearInterval(payTimer);
+    if (stopping) return; stopping = true; clearInterval(cleanup); clearInterval(botTimer); clearInterval(payTimer); clearInterval(loadTimer); clearInterval(newsTimer); clearInterval(pushTimer);
     const timeout = setTimeout(() => process.exit(1), 10000); timeout.unref();
     server.close(async () => { await pool.end(); clearTimeout(timeout); process.exit(0); });
   };

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { cleanPick, fieldName, loadBody, priceText, samePick, TARGETS, withPick, type PlanPrices, type PriceField, type PricePick } from "@/lib/source-prices";
+import { originalCents } from "@/lib/master-presets";
 import { ApiError, Modal, useAdmin } from "./core";
 
 // what: "original" = the supplier's original at the last Load against its original now (owner's rule: a margin or a hand-typed price never counts).
@@ -15,7 +16,9 @@ export function risenFirst<T extends { up?: number; down?: number }>(items: T[])
   return [...items.filter(up), ...items.filter(down), ...items.filter((p) => !up(p) && !down(p))];
 }
 // fields / pick / prices come from a server that knows the supplier price picker; an older server sends none and the picker stays hidden.
-type Catalog = { products: ParentItem[]; fields?: PriceField[]; pick?: unknown; prices?: Record<string, PlanPrices[]> };
+// cost (US cents) is the supplier's original for the plan; an older server sends only `values`.
+type PlanRow = PlanPrices & { cost?: number };
+type Catalog = { products: ParentItem[]; fields?: PriceField[]; pick?: unknown; prices?: Record<string, PlanRow[]> };
 type Synced = { created: number; updated: number; total: number };
 
 /** What the admin is told after a Load from the parent shop. */
@@ -32,7 +35,7 @@ export function ParentLoadBox({ onDone, base = "/sources/upstream", shop = "pare
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [fields, setFields] = useState<PriceField[]>([]);
-  const [prices, setPrices] = useState<Record<string, PlanPrices[]>>({});
+  const [prices, setPrices] = useState<Record<string, PlanRow[]>>({});
   const [saved, setSaved] = useState<PricePick>({});
   const [pick, setPick] = useState<PricePick>({});
   const [pickOpen, setPickOpen] = useState(false);
@@ -78,7 +81,7 @@ export function ParentLoadBox({ onDone, base = "/sources/upstream", shop = "pare
     } catch (error) { toast(error instanceof Error ? error.message : "Failed", "bad"); setBusy(false); }
   }
   return <Modal title={title}>
-    <div className="note" style={{ marginBottom: 8 }}>Tick the products to load, or choose Select all. Only the ticked products are added or get new prices; every other product stays as it is.</div>
+    <div className="note" style={{ marginBottom: 8 }}>Tick the products to load, or choose Select all. Only the ticked products are added or get new prices; every other product stays as it is. <b style={{ color: "#fcd34d" }}>ORIGINAL</b> is what the {shop} charges you for each plan, before your margin.</div>
     {risen.length ? <div className="note" data-testid="price-risen" style={{ marginBottom: 8, padding: 8, border: "1px solid rgba(248,113,113,.45)", borderRadius: 8, color: "#fca5a5" }}>
       🔺 {risen.length} product{risen.length === 1 ? "" : "s"} in your shop {risen.length === 1 ? "has" : "have"} a higher original price at the {shop} now than at your last Load. The lines below show the original at your last Load → the original now; your margin is not counted.
       <button type="button" className="btn ghost sm" style={{ display: "block", marginTop: 6 }} onClick={pickRisen}>SELECT PRICE INCREASED ({risen.length})</button></div> : null}
@@ -101,6 +104,7 @@ export function ParentLoadBox({ onDone, base = "/sources/upstream", shop = "pare
     <div style={{ maxHeight: "46vh", overflow: "auto" }}>{items.length ? shown.length ? shown.map((p) => <label className="sw" style={{ cursor: "pointer" }} key={p.name}>
       <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b style={{ fontSize: 13 }}>{(p.up ?? 0) + (p.down ?? 0) > 0 ? <span data-testid="price-dot" title="Price to check" style={{ marginRight: 4 }}>🔴</span> : null}{p.name}</b>
         <span className="note" style={{ display: "block" }}>{p.plans} plan{p.plans === 1 ? "" : "s"}{p.loaded ? " · already in your shop" : " · new"}{p.off ? " · under maintenance" : ""}</span>
+        {(prices[p.name] ?? []).some((row) => originalCents(row) !== null) ? <span data-testid="original-costs" style={{ display: "block", fontSize: 12, color: "#fcd34d", fontWeight: 700 }}>ORIGINAL: {(prices[p.name] ?? []).flatMap((row) => { const cents = originalCents(row); return cents === null ? [] : [`${row.label} ${usd(cents)}`]; }).join(" · ")}</span> : null}
         {(p.changes ?? []).slice(0, 4).map((c) => <span key={c.label} style={{ display: "block", fontSize: 12, color: c.to > c.from ? "#fca5a5" : "#86efac" }}>{c.to > c.from ? "🔺" : "🔻"} {c.label}: {changeWord(c)} {usd(c.from)} → {usd(c.to)}</span>)}
         {(p.up ?? 0) + (p.down ?? 0) > 4 ? <span className="note" style={{ display: "block" }}>+{(p.up ?? 0) + (p.down ?? 0) - 4} more plans changed</span> : null}
         {prices[p.name]?.length ? <button type="button" className="btn ghost sm" style={{ display: "block", marginTop: 4 }} aria-expanded={open.has(p.name)} aria-label={`${open.has(p.name) ? "Hide" : "Show"} prices: ${p.name}`}

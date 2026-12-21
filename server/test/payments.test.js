@@ -2,7 +2,7 @@ import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { createUser, closeAll, harness, REAL, write } from './helper.js';
-import { parseOffers, quote } from '../src/payments.js';
+import { parseOffers, quote, amountAgrees } from '../src/payments.js';
 
 after(closeAll);
 const test = (name, fn) => nodeTest(name, { skip: !REAL && 'set TEST_DATABASE_URL to a disposable PostgreSQL database' }, fn);
@@ -80,6 +80,11 @@ test('a signed gateway callback credits once; bad signatures, wrong amounts and 
   await send(event, 'wrong-key').expect(401);
   await api.post('/api/webhooks/famgateway').send(event).expect(401);
   assert.equal((await send({ ...event, payable_amount: '1.00', amount: '1.00' }).expect(200)).body.outcome, 'mismatch');
+  // A callback that names no amount, or an unreadable one, credits nothing.
+  const { payable_amount: _p, amount: _a, ...bare } = event;
+  assert.equal((await send(bare).expect(200)).body.outcome, 'unverified');
+  assert.equal((await send({ ...bare, amount: '' }).expect(200)).body.outcome, 'unverified');
+  assert.equal((await send({ ...bare, amount: 'abc' }).expect(200)).body.outcome, 'unverified');
   assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '0');
   assert.equal((await send(event).expect(200)).body.outcome, 'paid');
   assert.equal((await send(event).expect(200)).body.outcome, 'already');
@@ -108,4 +113,10 @@ test('without a gateway key or a rupee rate no order is opened', async () => {
   await as.post('/api/me/payments', { amount: '3' }).expect(409);
   await write(h.agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
   await as.post('/api/me/payments', { amount: '3' }).expect(503);
+});
+
+nodeTest('a payment is credited only for a readable amount equal to the amount asked', () => {
+  assert.equal(amountAgrees('100.00', '100.00'), true);
+  assert.equal(amountAgrees(100, '100.00'), true);
+  for (const amount of [undefined, null, '', ' ', 'abc', NaN, {}, [], true, '99.00', 1, 0]) assert.equal(amountAgrees(amount, '100.00'), false);
 });

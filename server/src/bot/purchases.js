@@ -1,6 +1,6 @@
 // Buying a key inside a hosted bot. Order of events, so money can never be lost or taken twice:
 //  1. reserve: the customer's rupee wallet is debited and a 'pending' purchase is saved, in one committed step.
-//  2. fulfil: the key is ordered through the bot owner's own seller account (placeOrder: own stock or the API),
+//  2. fulfil: a key the bot owner uploaded for the plan ("Your stock") is given first and nothing is ordered; otherwise the key is ordered through the bot owner's own seller account (placeOrder: own stock or the API),
 //     which debits the owner's wallet at the owner's price.
 //  3. the purchase is completed with the key, or refunded to the customer when the owner's order was refused.
 // A Guild Glory plan takes the same road with the customer's Guild ID and no key: it follows the real shop's states (pending, running,
@@ -54,7 +54,9 @@ export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildI
     if (found.plan.guild && !/^\d{1,30}$/.test(guild)) return { problem: 'guild' };
     if (!found.product.available) return noStock();
     // The bot owner's own stock: one unsold key is set aside in this same step, so the money is only taken when a key is really there.
-    const ownKey = found.plan.own ? await lockOwnKey(client, bot.id, found.plan.id) : null;
+    // "Your stock" (owner's rule 2026-12-21): a plan from the shop is served the same way first, from the keys its bot owner uploaded
+    // for it; only when none is left is the key ordered from the shop. The customer sees no difference.
+    const ownKey = found.plan.guild ? null : await lockOwnKey(client, bot.id, found.plan.id);
     if (found.plan.own && !ownKey) return noStock();
     const coupon = await bestCoupon(client, bot.id, tgUserId);
     const price = coupon ? couponPricePaise(found.plan.paise, coupon.percent) : found.plan.paise;

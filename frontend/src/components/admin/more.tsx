@@ -7,6 +7,7 @@ import { DefaultBotDesign } from "./bot-default-design";
 import { ImportUsersModal } from "./bot-import-users";
 import { AuthenticatorSetup } from "../authenticator-setup";
 import { OrderHistory } from "../order-history";
+import { PushCard } from "../push-card";
 
 const empty = (v: string) => v.trim();
 
@@ -178,6 +179,7 @@ export function SettingsPage() {
           </div>
         </>
       ) : null}
+      <PushCard />
       <SaveSwitches switches={switches} page />
     </>
   );

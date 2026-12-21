@@ -1,5 +1,24 @@
-# Admin Shops website (frontend)
+# Project Revival
 
-This folder is the website (deploy on Vercel with Root Directory = `frontend`). The API server is in `../server/` (deploy on Railway with Root Directory = `server`).
+/skill:migrate-external-project Source: code archive. Migrate the attached project into Lovable.
 
-Deploy steps: `docs/DEPLOY-VERCEL.md`. Run locally: `bun install`, then `BACKEND_URL=<server address> SESSION_SECRET=<32+ random characters> bun run dev`. Tests: `bun run test`.
+This project was built with [Lovable](https://lovable.dev).
+
+## Build with Lovable
+
+Continue developing this project in the [Lovable editor](https://lovable.dev/projects/ec9ac33e-3f4e-4ebc-bae8-9fe7c3c5cfb1).
+
+- **Ship faster**: describe what you want to build and Lovable handles the code.
+- **Stay in sync**: every change made in Lovable is committed straight to this repository.
+- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
+
+## Development
+
+Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+
+```sh
+git clone <this-repository-url>
+cd <repository-name>
+npm i
+npm run dev
+```

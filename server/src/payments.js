@@ -76,13 +76,24 @@ export function createGateway(env, fetcher) {
   };
 }
 
-/** Credits the wallet for one gateway order exactly once; repeated confirmations change nothing. */
+/** True when `amount` is a real number of rupees equal to what the order asked for. A missing or unreadable amount is never equal. */
+export function amountAgrees(amount, payableInr) {
+  if (amount === undefined || amount === null || (typeof amount !== 'number' && typeof amount !== 'string') || String(amount).trim() === '') return false;
+  const paid = Number(amount), asked = Number(payableInr);
+  return Number.isFinite(paid) && Number.isFinite(asked) && asked > 0 && Math.abs(paid - asked) <= 0.005;
+}
+
+/**
+ * Credits the wallet for one gateway order exactly once; repeated confirmations change nothing.
+ * Owner's rule (2026-12-21): nothing is credited without the gateway's own amount, and only when it is exactly the amount asked
+ * ('unverified' = no readable amount, 'mismatch' = another amount).
+ */
 export async function settle(pool, { gatewayOrderId, amount, utr }) {
   return transaction(pool, async client => {
     const order = (await client.query('SELECT * FROM payment_orders WHERE gateway_order_id=$1 FOR UPDATE', [gatewayOrderId])).rows[0];
     if (!order) return { outcome: 'unknown' };
     if (order.status === 'paid') return { outcome: 'already', order };
-    if (amount !== undefined && amount !== null && Math.abs(Number(amount) - Number(order.payable_inr)) > 0.005) return { outcome: 'mismatch', order };
+    if (!amountAgrees(amount, order.payable_inr)) return { outcome: Number.isFinite(Number.parseFloat(String(amount ?? ''))) ? 'mismatch' : 'unverified', order };
     const user = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [order.user_id]));
     const credited = Number(order.credit_cents);
     const after = balanceAfter(user.balance_cents, credited, 'credit');
@@ -138,7 +149,7 @@ export function paymentsRouter(pool, { fetcher = fetch, env = process.env } = {}
       const seen = await gateway.verify(order.gateway_order_id);
       if (seen.state === 'paid') {
         const done = await settle(pool, { gatewayOrderId: order.gateway_order_id, amount: seen.amount, utr: seen.utr });
-        if (done.outcome === 'mismatch') console.error(`payment_amount_mismatch order=${order.gateway_order_id}`);
+        if (done.outcome === 'mismatch' || done.outcome === 'unverified') console.error(`payment_amount_${done.outcome} order=${order.gateway_order_id}`);
         if (done.order) order = done.order;
       } else if (seen.state === 'expired' && order.status === 'pending') {
         order = one(await pool.query("UPDATE payment_orders SET status='expired' WHERE id=$1 AND status='pending' RETURNING *", [id]));
@@ -168,7 +179,8 @@ export function paymentWebhook(pool, env = process.env) {
     let event; try { event = JSON.parse(raw.toString('utf8')); } catch { throw new ApiError(400, 'Invalid JSON'); }
     if (event?.status !== 'success' || typeof event.order_id !== 'string') return res.json({ ok: true, ignored: true });
     const done = await settle(pool, { gatewayOrderId: event.order_id, amount: event.payable_amount ?? event.amount, utr: event.utr ?? event.transaction_id });
-    if (done.outcome === 'mismatch') console.error(`payment_amount_mismatch order=${String(event.order_id).slice(0, 64)}`);
+    // A callback without a readable amount credits nothing; the order is still credited when the gateway itself confirms the amount (GET /:id).
+    if (done.outcome === 'mismatch' || done.outcome === 'unverified') console.error(`payment_amount_${done.outcome} order=${String(event.order_id).slice(0, 64)}`);
     res.json({ ok: true, outcome: done.outcome });
   }];
 }

@@ -54,7 +54,7 @@ export const CLEAR_MARGINS_PATH = "/sources/upstream/plan-margins/clear";
 /** What to send to remove individual margins: the ticked plans, or nothing at all to remove every one. */
 export const clearMarginsBody = (ids: string[] | "all"): { ids?: string[] } => (ids === "all" ? {} : { ids });
 
-/** What to send to delete products in one go: the ticked ones, or everything the search shows. */
-export function bulkDeleteBody(picked: string[] | "all", search: string): { ids: string[] } | { all: true; q: string } {
-  return picked === "all" ? { all: true, q: search.trim() } : { ids: picked };
+/** What to send to delete products in one go: the ticked ones, or everything the search (and the key-source filter, when one is chosen) shows. */
+export function bulkDeleteBody(picked: string[] | "all", search: string, source = ""): { ids: string[] } | { all: true; q: string; source?: string } {
+  return picked === "all" ? { all: true, q: search.trim(), ...(source ? { source } : {}) } : { ids: picked };
 }

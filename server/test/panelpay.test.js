@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { isFromPanelPay } from '../src/panelpay.js';
+import { amountVerdict, createPanelPay, isFromPanelPay } from '../src/panelpay.js';
 
 const SECRET = 'endpoint-secret';
 const NOW = 1_800_000_000_000;
@@ -22,4 +22,24 @@ test('a PanelPay callback is accepted only with the right signature and a timest
   assert.equal(isFromPanelPay(Buffer.from(body), { timestamp: t, signature: sign(t, body, '') }, '', NOW), false);
   assert.equal(isFromPanelPay(Buffer.from(body), { timestamp: undefined, signature: sign(t, body) }, SECRET, NOW), false);
   assert.equal(isFromPanelPay(Buffer.from(body), { timestamp: t, signature: undefined }, SECRET, NOW), false);
+});
+
+test('a captured PanelPay order counts as paid only when the reply names exactly the amount asked', async () => {
+  assert.equal(amountVerdict({ amount: '249.50' }, 24950), 'match');
+  assert.equal(amountVerdict({ amount: 249.5 }, 24950), 'match');
+  assert.equal(amountVerdict({ amount: '1.00' }, 24950), 'amount_mismatch');
+  assert.equal(amountVerdict({ amount: '249.50', payable_amount: '1.00' }, 24950), 'amount_mismatch');
+  for (const reply of [{}, { amount: null }, { amount: '' }, { amount: 'abc' }, { amount: {} }]) assert.equal(amountVerdict(reply, 24950), 'no_amount');
+  let reply;
+  const gateway = createPanelPay('key', async () => ({ ok: true, status: 200, json: async () => ({ data: reply }) }));
+  // Captured, but no amount in the reply: never paid.
+  reply = { order_id: 'ord_A1', status: 'captured' };
+  assert.equal(await gateway.check('ord_A1', 24950), 'pending');
+  reply = { order_id: 'ord_A1', status: 'captured', amount: '1.00' };
+  assert.equal(await gateway.check('ord_A1', 24950), 'pending');
+  reply = { order_id: 'ord_A1', status: 'captured', amount: '249.50' };
+  assert.equal(await gateway.check('ord_A1', 24950), 'paid');
+  assert.equal(await gateway.check('ord_OTHER', 24950), 'pending');
+  reply = { order_id: 'ord_A1', status: 'created', amount: '249.50' };
+  assert.equal(await gateway.check('ord_A1', 24950), 'pending');
 });

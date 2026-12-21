@@ -11,6 +11,8 @@ import { SubSellersPage } from "./user-subsellers";
 import { SubFundsPage } from "./user-sub-funds";
 import { HostingPage } from "./user-hosting";
 import { ComplaintsPage, useMyComplaints } from "./user-complaints";
+import { NotificationBell, NotificationPopups } from "./user-notifications";
+import { PushCard } from "./push-card";
 import { AuthenticatorSetup } from "./authenticator-setup";
 import { OrderHistory } from "./order-history";
 import { lockAdmin } from "@/lib/admin-auth.functions";
@@ -427,6 +429,7 @@ function AccountPage() {
         <div className="note acct-note">Other devices will be logged out. This one stays signed in.</div>
       </div>
       <TwoFactorCard on={Boolean(overview.data?.two_factor)} />
+      <PushCard />
     </>
   );
 }
@@ -574,10 +577,12 @@ export function UserDashboard() {
             <div className="crown"><span className="ei p"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z" /></svg></span></div>
             <div className="ttl">Admin Shops</div>
             <div className="pill"><span className="ei"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h12v4" /><path d="M4 7v11a2 2 0 0 0 2 2h14V9H6a2 2 0 0 1-2-2z" /><path d="M16 14.5h.01" /></svg></span><BalanceBadge /></div>
+            <NotificationBell />
             <button className="burger" aria-label="menu" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}><span className="ei p"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg></span></button>
           </header>
           <main id="view" data-pg={current}><CurrentPage page={current} /></main>
         </div>
+        <NotificationPopups />
         <div id="veil" role="presentation" className={drawerOpen ? "on" : ""} onClick={() => setDrawerOpen(false)} />
         <UserDrawer current={current} open={drawerOpen} close={() => setDrawerOpen(false)} go={go} name={data.name} avatar={data.avatar} signOut={() => void signOut()} signOutError={signOutError} />
       </AdminProvider>

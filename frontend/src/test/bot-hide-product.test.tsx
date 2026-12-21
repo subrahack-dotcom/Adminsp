@@ -41,3 +41,22 @@ describe("Bot products: Hide", () => {
     expect(screen.getByRole("button", { name: /In stock/ })).toBeTruthy();
   });
 });
+
+const withStock = (plan: object, top: object) => {
+  mocks.data = { [`${base}/ctl/products`]: { ...top, products: [{ ...product({}), plans: [{ id: "pl1", duration: "1 Day", price: 80, reseller_price: 60, visible: true, cost: 50, sold: 0, ...plan }] }] } };
+  render(<QueryClientProvider client={new QueryClient()}><ProductsTab base={base} /></QueryClientProvider>);
+};
+describe("Bot products: Your stock (owner's rule, 2026-12-21)", () => {
+  it("every plan that delivers a key has a Your stock button with its count", () => {
+    withStock({ stock: 3 }, { key_history: true });
+    expect(screen.getByRole("button", { name: "Your stock for Drip Client 1 Day" }).textContent).toContain("Your stock · 3");
+  });
+  it("a plan with no key (Guild Glory) and an older server show no button", () => {
+    withStock({}, { key_history: true });
+    expect(screen.queryByRole("button", { name: /Your stock/ })).toBeNull();
+    cleanup();
+    withStock({ stock: 3 }, {});
+    expect(screen.queryByRole("button", { name: /Your stock/ })).toBeNull();
+  });
+});
+

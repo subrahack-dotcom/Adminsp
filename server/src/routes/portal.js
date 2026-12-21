@@ -13,6 +13,7 @@ import { subSellersRouter } from './subsellers.js';
 import { hostingRouter } from './hosting.js';
 import { subPaymentsRouter, subStartCents } from '../sub-funds.js';
 import { complaintsRouter } from '../complaints.js';
+import { noticesRouter } from '../notices.js';
 
 // Browser dashboard for one shop user. Every record is scoped to the session's verified user id.
 export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) {
@@ -132,6 +133,7 @@ export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) 
   router.use('/sub-payments', subPaymentsRouter(pool, { fetcher }));
   router.use('/hosting', hostingRouter(pool, { fetcher }));
   router.use('/complaints', complaintsRouter(pool));
+  router.use('/notifications', noticesRouter(pool));
   router.use(resellerRouter(pool, { portal: true, fetcher }));
   return router;
 }

@@ -2,15 +2,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OWN_LIMITS, addPlanProblem, keysProblem, parsePlanLines, planProblem, productProblem, rawKeys, repeatCount, tidyKeys, typedPrice, withoutDuplicates } from "@/lib/own-stock";
+import { OWN_LIMITS, addPlanProblem, buyerText, keysProblem, parsePlanLines, planProblem, productProblem, rawKeys, repeatCount, tidyKeys, typedPrice, withoutDuplicates } from "@/lib/own-stock";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), toast: vi.fn(), openModal: vi.fn(), closeModal: vi.fn(), data: {} as Record<string, unknown> }));
 vi.mock("@/components/admin/core", () => ({
   useAdmin: () => ({ call: mocks.call, toast: mocks.toast, openModal: mocks.openModal, closeModal: mocks.closeModal }),
   useAdminQuery: (path: string) => ({ data: mocks.data[path], error: null }),
+  Pager: ({ page, total, limit, onPage }: { page: number; total: number; limit: number; onPage: (page: number) => void }) => (total > limit ? <button onClick={() => onPage(page + 1)}>Next page</button> : null),
   Toggle: ({ on, onChange, label }: { on: boolean; onChange: (next: boolean) => void; label: string }) => <button role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)} />,
 }));
-import { AddKeysBox, BulkPlansBox, KeysBox, OwnStock } from "@/components/hosting/bot-own-stock";
+import { AddKeysBox, BulkPlansBox, KeysBox, OwnStock, StockKeys, YourStockBox } from "@/components/hosting/bot-own-stock";
 import { PricePresets } from "@/components/hosting/bot-price-presets";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); mocks.data = {}; });
@@ -234,5 +235,79 @@ describe("Duplicate alert, many plans at once and price presets (owner's rules, 
     fireEvent.click(screen.getByRole("button", { name: "Use preset Normal rates" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete preset Normal rates" }));
     expect(mocks.call).toHaveBeenCalledTimes(2);   // nothing without a yes
+  });
+});
+
+describe("Your stock: add keys and view keys on any plan (owner's rule, 2026-12-21)", () => {
+  const history = `${base}/ctl/own/plans/pl1/history`;
+  const page = { available: 2, sold: 1, total: 3, page: 1, limit: 20, keys: [
+    { id: "21", key: "MINE-3", sold: false, added_at: "2026-12-21T05:00:00.000Z" }, { id: "22", key: "MINE-4", sold: false, added_at: "2026-12-21T05:00:00.000Z" },
+    { id: "20", key: "MINE-1", sold: true, added_at: "2026-12-20T05:00:00.000Z", sold_at: "2026-12-21T06:12:00.000Z", user_id: "555000111", name: "Asha", username: "asha_k", price: 120, paid_by: "wallet" }] };
+  it("names the buyer by what is known", () => {
+    expect(buyerText({ name: "Asha", username: "asha_k", user_id: "555000111" })).toBe("Asha · @asha_k · ID 555000111");
+    expect(buyerText({ name: "", username: "", user_id: "555000111" })).toBe("ID 555000111");
+    expect(buyerText({})).toBe("Unknown buyer");
+  });
+  it("shows available keys on top and sold keys under them with when and who; only an available key can be deleted", async () => {
+    mocks.data[history] = page;
+    mocks.call.mockResolvedValue({});
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    show(<StockKeys base={base} plan={plan} />);
+    expect(screen.getByTestId("stock-available").textContent).toBe("2 AVAILABLE");
+    expect(screen.getByTestId("stock-sold").textContent).toBe("1 SOLD");
+    expect(screen.getAllByTestId("stock-key").map((row) => row.querySelector("code")?.textContent)).toEqual(["MINE-3", "MINE-4", "MINE-1"]);
+    const soldRow = screen.getAllByTestId("stock-key")[2];
+    expect(soldRow?.textContent).toContain("Sold 21 Dec 2026, 11:42 am · ₹120");   // Indian time
+    expect(soldRow?.textContent).toContain("Buyer: Asha · @asha_k · ID 555000111");
+    expect(screen.queryByRole("button", { name: "Delete key MINE-1" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete key MINE-4" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("DELETE", `${base}/ctl/own/plans/pl1/keys/22`));
+    fireEvent.click(screen.getByRole("button", { name: "Delete all available keys" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("DELETE", `${base}/ctl/own/plans/pl1/keys`, { query: { all: "yes" } }));
+    // An older server cannot clear sold keys, so the buttons stay away.
+    expect(screen.queryByRole("button", { name: "Clear sold key MINE-1" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear all sold keys" })).toBeNull();
+  });
+  it("clears one sold key, or all sold keys after a yes, and never without it", async () => {
+    mocks.data[history] = { ...page, clear_sold: true };
+    mocks.call.mockReset();
+    mocks.call.mockResolvedValue({});
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    confirm.mockClear();
+    show(<StockKeys base={base} plan={plan} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clear all sold keys" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(mocks.call).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Clear all sold keys" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("DELETE", `${base}/ctl/own/plans/pl1/sold`, { query: { all: "yes" } }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Clear sold key MINE-1" })).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: "Clear sold key MINE-1" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("DELETE", `${base}/ctl/own/plans/pl1/sold/20`));
+    expect(mocks.call).not.toHaveBeenCalledWith("DELETE", `${base}/ctl/own/plans/pl1/keys/20`);
+  });
+  it("opens on Add keys for a shop plan, says the keys are sold first, and moves to View keys after an upload", async () => {
+    mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, dup_alert: true, key_history: true, products: [] };
+    mocks.data[history] = page;
+    mocks.call.mockResolvedValue({ added: 1, skipped: 0, stock: 3 });
+    show(<YourStockBox base={base} product={{ id: "p9", name: "Windows Key", plans: [] }} plan={plan} own={false} />);
+    expect(screen.getByText(/The bot gives these first and nothing is taken from your shop wallet\. When none is left, the key comes from the shop as usual/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Keys, one per line"), { target: { value: "MINE-5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add keys" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/own/plans/pl1/keys`, { body: { keys: ["MINE-5"], dup_alert: true } }));
+    await waitFor(() => expect(screen.getByTestId("stock-available")).toBeTruthy());
+    expect(mocks.closeModal).not.toHaveBeenCalled();
+  });
+  it("own products open the same View keys when the server knows it, and the old unsold list on an older server", () => {
+    mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, key_history: true, products: [product] };
+    show(<OwnStock base={base} />);
+    fireEvent.click(screen.getByRole("button", { name: "View keys of Netflix — 1 Month" }));
+    expect(mocks.openModal.mock.calls[0]?.[0]?.type).toBe(YourStockBox);
+    cleanup(); mocks.openModal.mockClear();
+    mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, products: [product] };
+    show(<OwnStock base={base} />);
+    fireEvent.click(screen.getByRole("button", { name: "View keys of Netflix — 1 Month" }));
+    expect(mocks.openModal.mock.calls[0]?.[0]?.type).toBe(KeysBox);
   });
 });

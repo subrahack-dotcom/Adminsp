@@ -9,9 +9,11 @@ import { UsersPage } from "@/components/admin/users";
 import { AccountPage, ApiMonitorPage, DepositsPage, HomeStats, HostingPage, LogsPage, ManagersPage, SalesPage, SettingsPage } from "@/components/admin/more";
 import { CustomPricesPage, ProductsPage, ResetPage, SourcesPage } from "@/components/admin/products";
 import { AdminComplaintsPage, ComplaintsHomeCard, useUnreadComplaints } from "@/components/admin/complaints";
+import { AdminNotificationsPage, NotificationsHomeCard } from "@/components/admin/notifications";
+import { NotificationBell, NotificationPopups } from "@/components/user-notifications";
 import { OrderHistory } from "./order-history";
 
-const PAGES: PageId[] = ["a-home", "a-users", "a-prod", "a-keys", "a-dep", "a-host", "a-mgr", "a-api", "a-src", "a-reset", "a-set", "a-log", "a-acct", "a-cp", "a-comp"];
+const PAGES: PageId[] = ["a-home", "a-users", "a-prod", "a-keys", "a-dep", "a-host", "a-mgr", "a-api", "a-src", "a-reset", "a-set", "a-log", "a-acct", "a-cp", "a-comp", "a-notif"];
 
 // Screens show only real data from the owner's server; a screen that is not wired yet says so instead of showing samples.
 function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: string }) {
@@ -21,6 +23,7 @@ function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: st
         <div className="hero"><div><span className="mut">Welcome back</span><b>{name}</b></div></div>
         <div className="sec">CONTROL CENTER</div>
         <ComplaintsHomeCard />
+        <NotificationsHomeCard />
         <HomeStats />
         <OrderHistory admin />
         <div dangerouslySetInnerHTML={{ __html: tiles }} />
@@ -41,6 +44,7 @@ function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: st
   if (page === "a-log") return <LogsPage />;
   if (page === "a-acct") return <AccountPage />;
   if (page === "a-comp") return <AdminComplaintsPage />;
+  if (page === "a-notif") return <AdminNotificationsPage />;
   return <PageHead page={page} />;
 }
 
@@ -165,6 +169,7 @@ export function AdminDashboardLayout() {
             </span>{" "}
             <span id="t-bal">{data.connected ? "Online" : "Offline"}</span>
           </div>
+          {data.role === "admin" ? <NotificationBell /> : null}
           <button className="burger" id="burger" aria-label="menu" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}>
             <span className="ei p">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
@@ -199,6 +204,7 @@ export function AdminDashboardLayout() {
           </button>
         </div>
         {data.role === "admin" ? <ComplaintsMenuItem on={current === "a-comp"} open={() => openPage("a-comp")} /> : null}
+        {data.role === "admin" ? <button className={current === "a-notif" ? "mi on" : "mi"} aria-current={current === "a-notif" ? "page" : undefined} onClick={() => openPage("a-notif")}><i aria-hidden="true">🔔</i>Send Notification</button> : null}
         <nav
           id="d-nav"
           ref={drawerNavRef}
@@ -206,6 +212,8 @@ export function AdminDashboardLayout() {
         />
         {signOutError && <p role="alert">{signOutError}</p>}
       </aside>
+      {/* The main admin sees what the automatic Load found as a pop-up too, like a shop user sees theirs. */}
+      {data.role === "admin" ? <NotificationPopups /> : null}
       </AdminProvider>
     </>
   );

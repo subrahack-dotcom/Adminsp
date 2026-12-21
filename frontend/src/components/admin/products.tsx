@@ -2,12 +2,16 @@ import { useState } from "react";
 import { bulkDeleteBody, marginDraft, marginText, readMarginDraft, saveMarginAndApply, type Margin, type MarginDraft } from "@/lib/source-margins";
 import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, type Paged } from "./core";
 import { Confirm, PricesModal } from "./users";
-import { parentBalanceText, type ParentBalanceReply } from "@/lib/parent-balance";
+import { parentBalanceText, parentRateText, type ParentBalanceReply } from "@/lib/parent-balance";
+import { readCreditInr } from "@/lib/banti";
 import { ParentLoadBox } from "./parent-load";
-import { IndividualMargins, MarginEditor, TierFields, tierPrices } from "./margins";
+import { IndividualMargins, MarginEditor, OriginalCost, TierFields, tierPrices } from "./margins";
 import { BantiShopCard } from "./banti-shop";
+import { MasterPresetsCard } from "./master-presets";
+import { canExcept, exceptionLabel, sendLocks } from "@/lib/auto-load-exceptions";
+import { SOURCE_FILTERS, isSourceFilter, productsQuery, type SourceFilter } from "@/lib/master-presets";
 
-type Plan = { id: string; label: string; price_cents: string; reseller_price_cents: string | null; pro_price_cents?: string | null; source_plan_id: string; stock: string };
+type Plan = { id: string; label: string; cost_cents?: string | null; price_cents: string; reseller_price_cents: string | null; pro_price_cents?: string | null; source_plan_id: string; stock: string; auto_load_skip?: boolean };
 export type Product = { id: string; name: string; badge: string; source: string; source_ref: string; active: boolean; reset_enabled: boolean; plans: Plan[] };
 export const SOURCES: { id: string; name: string }[] = [
   { id: "stock", name: "Own stock" }, { id: "upstream", name: "Parent shop" }, { id: "bantibhaiya", name: "Bantibhaiya Shop" }, { id: "haxxcker", name: "Haxxcker" }, { id: "license", name: "License Dash" }, { id: "apex", name: "Apex" },
@@ -136,14 +140,24 @@ function ProductPricesModal({ product }: { product: Product }) {
   );
 }
 
+/** One plan's lock against the automatic Load; it only marks the change, SAVE CHANGES sends it. */
+function LockButton({ name, on, disabled, onChange }: { name: string; on: boolean; disabled: boolean; onChange: (next: boolean) => void }) {
+  return <> · <button type="button" style={{ background: "none", border: 0, color: on ? "#fcd34d" : "inherit", padding: 0, cursor: "pointer", font: "inherit", whiteSpace: "nowrap" }} aria-pressed={on} disabled={disabled}
+    aria-label={`Lock price of ${name} against automatic load`} onClick={() => onChange(!on)}>{exceptionLabel(on)}</button></>;
+}
+
 export function ProductsPage() {
   const { call, openModal, connected, toast } = useAdmin();
   const { run } = useAction();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const products = useAdminQuery<Paged<Product>>("/products", { q: search.trim(), page: String(page), limit: "20" });
-  const rows = products.data?.data ?? [];
-  const total = products.data?.total ?? 0;
+  const [source, setSource] = useState<SourceFilter>("");
+  const products = useAdminQuery<Paged<Product>>("/products", productsQuery(search, page, source));
+  // An older server ignores the source filter and sends every product: those rows are left out here.
+  const sent = products.data?.data ?? [];
+  const rows = source ? sent.filter((p) => p.source === source) : sent;
+  const total = rows.length === sent.length ? products.data?.total ?? 0 : rows.length;
+  const filtered = Boolean(search.trim() || source);
   // Ticked products; "all" means every product the search shows, on every page.
   const [picked, setPicked] = useState<string[] | "all">([]);
   const isPicked = (id: string) => picked === "all" || picked.includes(id);
@@ -151,21 +165,27 @@ export function ProductsPage() {
   const tick = (id: string, on: boolean) => setPicked((old) => { const list = old === "all" ? rows.map((r) => r.id) : old; return on ? [...new Set([...list, id])] : list.filter((x) => x !== id); });
   const deletePicked = () => openModal(<Confirm title="Delete products" yes={`Delete ${count}`} danger
     text={<>Delete <b>{count} product{count === 1 ? "" : "s"}</b> with their plans and unsold stock keys? This cannot be undone. Past sales stay in Key Sales.</>}
-    onYes={async () => { const out = await run(() => call<{ deleted: number }>("POST", "/products/bulk-delete", { body: bulkDeleteBody(picked, search) })); if (out) { toast(`${out.deleted} product${out.deleted === 1 ? "" : "s"} deleted`, "ok"); setPicked([]); setPage(1); } }} />);
+    onYes={async () => { const out = await run(() => call<{ deleted: number }>("POST", "/products/bulk-delete", { body: bulkDeleteBody(picked, search, source) })); if (out) { toast(`${out.deleted} product${out.deleted === 1 ? "" : "s"} deleted`, "ok"); setPicked([]); setPage(1); } }} />);
+  // Owner's rule: a lock changes on screen at once and nothing is sent until SAVE CHANGES, then every lock goes in one request.
+  const locks = useSwitches((changes) => sendLocks(call, changes), "Price locks saved");
   return (
     <>
       <PageHead page="a-prod" />
       <button className="btn" style={{ marginTop: 0 }} disabled={!connected} onClick={() => openModal(<ProductEditor />)}><Ei n="plus" p /> NEW PRODUCT</button>
       <div style={{ height: 14 }} />
-      <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search products…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); setPicked([]); }} /></div>
+      <MasterPresetsCard />
+      <div className="inp" style={{ marginBottom: 8 }}><input placeholder="Search products…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); setPicked([]); }} /></div>
+      <select className="tx" style={{ marginBottom: 12 }} aria-label="Filter by key source" value={source} onChange={(e) => { if (isSourceFilter(e.target.value)) { setSource(e.target.value); setPage(1); setPicked([]); } }}>
+        {SOURCE_FILTERS.map((s) => <option key={s.id} value={s.id}>{s.id ? `Only ${s.name}` : s.name}</option>)}
+      </select>
       {rows.length ? (
         <div className="bulk-bar">
-          <label className="bulk-pick"><input type="checkbox" checked={picked === "all"} onChange={(e) => setPicked(e.target.checked ? "all" : [])} /> Select all {total}{search.trim() ? " found" : ""}</label>
+          <label className="bulk-pick"><input type="checkbox" checked={picked === "all"} onChange={(e) => setPicked(e.target.checked ? "all" : [])} /> Select all {total}{filtered ? " found" : ""}</label>
           {count ? <button className="ib" onClick={() => setPicked([])}>Clear</button> : null}
           <button className="ib r" disabled={!count} onClick={deletePicked}><Ei n="trash" /> Delete selected{count ? ` (${count})` : ""}</button>
         </div>
       ) : null}
-      <ListState query={products} empty={!rows.length} icon="box" emptyTitle={search.trim() ? "No products found" : "No products yet"} emptyText={search.trim() ? "Try another name." : "Tap NEW PRODUCT to add your first one."} />
+      <ListState query={products} empty={!rows.length} icon="box" emptyTitle={filtered ? "No products found" : "No products yet"} emptyText={filtered ? "Try another name or source." : "Tap NEW PRODUCT to add your first one."} />
       {rows.map((product) => (
         <div className="sub" key={product.id} data-testid={`product-${product.name}`}>
           <div className="h"><input type="checkbox" className="bulk-box" aria-label={`Select ${product.name}`} checked={isPicked(product.id)} onChange={(e) => tick(product.id, e.target.checked)} /> {product.name} {product.badge ? <span className="tag g">{product.badge}</span> : null} {product.active ? null : <span className="tag r">DISABLED</span>}</div>
@@ -173,8 +193,9 @@ export function ProductsPage() {
             {WORKING.includes(product.source) ? null : <span className="tag r">NOT CONNECTED</span>}</div>
           <div className="plans">
             {product.plans.map((plan) => (
-              <span key={plan.id}>{plan.label} · {tierPrices(plan)}
-                {product.source === "stock" ? <> · <button style={{ background: "none", border: 0, color: "inherit", padding: 0, cursor: "pointer", font: "inherit" }} aria-label={`Stock for ${plan.label}`} onClick={() => openModal(<StockModal product={product} plan={plan} />)}><Ei n="box" />{plan.stock}</button></> : null}</span>
+              <span key={plan.id}>{plan.label} · {plan.cost_cents != null && product.source !== "stock" ? <><OriginalCost cents={plan.cost_cents} /> · </> : null}{tierPrices(plan)}
+                {product.source === "stock" ? <> · <button style={{ background: "none", border: 0, color: "inherit", padding: 0, cursor: "pointer", font: "inherit" }} aria-label={`Stock for ${plan.label}`} onClick={() => openModal(<StockModal product={product} plan={plan} />)}><Ei n="box" />{plan.stock}</button></> : null}
+                {canExcept(product.source, plan) ? <LockButton name={`${product.name} ${plan.label}`} {...locks.bind(plan.id, plan.auto_load_skip)} /> : null}</span>
             ))}
           </div>
           <div className="acts" style={{ marginTop: 10 }}>
@@ -186,7 +207,8 @@ export function ProductsPage() {
           </div>
         </div>
       ))}
-      <Pager page={page} total={products.data?.total ?? 0} limit={20} onPage={setPage} />
+      <SaveSwitches switches={locks} page />
+      <Pager page={page} total={total} limit={20} onPage={setPage} />
     </>
   );
 }
@@ -236,20 +258,24 @@ export function CustomPricesPage() {
 }
 
 type Duration = { key: string; label: string; count: number };
-type Upstream = { url: string; connected: boolean; markupPct: number; markupFixed: number; markupTiers?: Pick<Margin, "reseller" | "pro">; individualMargins?: number; plans: number; durations?: Duration[]; durationMargins?: Record<string, Margin> };
+type Upstream = { url: string; connected: boolean; usdInr?: number; inrPerUsd?: number; markupPct: number; markupFixed: number; markupTiers?: Pick<Margin, "reseller" | "pro">; individualMargins?: number; plans: number; durations?: Duration[]; durationMargins?: Record<string, Margin> };
 
-function ParentShopCard() {
+export function ParentShopCard() {
   const { call, toast, openModal } = useAdmin();
   const info = useAdminQuery<Upstream>("/sources/upstream");
   const [url, setUrl] = useState<string | null>(null);
   const [token, setToken] = useState("");
+  const [rate, setRate] = useState<string | null>(null);
   const [draft, setDraft] = useState<MarginDraft | null>(null);
   const [durationMargins, setDurationMargins] = useState<Record<string, Margin> | null>(null);
   const [balance, setBalance] = useState("");
   const [busy, setBusy] = useState("");
   const d = info.data ?? (info.error ? { url: "", connected: false, markupPct: 0, markupFixed: 0, plans: 0 } : undefined);
-  const dirty = durationMargins !== null || draft !== null || url !== null || !!token;
+  const dirty = durationMargins !== null || draft !== null || url !== null || rate !== null || !!token;
   const hasTiers = d?.markupTiers !== undefined;
+  // An older server does not know the parent rate and would refuse a Save that carries it.
+  const hasRate = d?.usdInr !== undefined;
+  const typedRate = rate ?? (d?.usdInr ? String(d.usdInr) : "");
   const defaultMargin: Margin = { pct: d?.markupPct ?? 0, fixed: d?.markupFixed ?? 0, ...d?.markupTiers };
   const saved = marginDraft(defaultMargin);
   async function act(name: string, work: () => Promise<void>) {
@@ -262,15 +288,17 @@ function ParentShopCard() {
     const margin = readMarginDraft(draft ?? saved);
     if (!margin) throw new Error("Fill every margin box: 0–1000% and $0–1000000");
     const percent = margin.pct, amount = margin.fixed;
+    const usdInr = readCreditInr(rate ?? "");
+    if (rate?.trim() && usdInr === null) throw new Error("₹ for $1 must be a number above 0");
     let updated = 0;
     try {
-      updated = await saveMarginAndApply(call, "/sources/upstream", { url: (url ?? d?.url ?? "").trim(), ...(token.trim() ? { token: token.trim() } : {}), markupPct: percent, markupFixed: amount, ...(hasTiers ? { markupTiers: { reseller: margin.reseller, pro: margin.pro } } : {}), ...(durationMargins ? { durationMargins } : {}) });
+      updated = await saveMarginAndApply(call, "/sources/upstream", { url: (url ?? d?.url ?? "").trim(), ...(token.trim() ? { token: token.trim() } : {}), ...(usdInr !== null ? { usdInr } : {}), markupPct: percent, markupFixed: amount, ...(hasTiers ? { markupTiers: { reseller: margin.reseller, pro: margin.pro } } : {}), ...(durationMargins ? { durationMargins } : {}) });
     } catch (error) {
       // The settings were saved even when only the price update failed, so show the saved values.
-      if (error instanceof Error && error.message.startsWith("Margin saved")) { setToken(""); setDurationMargins(null); setDraft(null); setUrl(null); await info.refetch(); }
+      if (error instanceof Error && error.message.startsWith("Margin saved")) { setToken(""); setRate(null); setDurationMargins(null); setDraft(null); setUrl(null); await info.refetch(); }
       throw error;
     }
-    setToken(""); setDurationMargins(null); setDraft(null); setUrl(null);
+    setToken(""); setRate(null); setDurationMargins(null); setDraft(null); setUrl(null);
     toast(`Parent shop saved. Updated ${updated} plan prices.`, "ok"); await info.refetch();
   });
   const checkBalance = () => act("bal", async () => {
@@ -284,6 +312,9 @@ function ParentShopCard() {
     <div className="note">Products and USD costs come from the parent <b>/catalog</b>. API products generate from the parent <b>/generate</b>. Your margin is added to its USD cost.</div>
     <div className="inp" style={{ marginTop: 10 }}><input aria-label="Parent shop API URL" placeholder="https://…/api/v1" value={url ?? d.url} onChange={e => setUrl(e.target.value)} /></div>
     <div className="inp" style={{ marginTop: 8 }}><input aria-label="Parent shop token" type="password" placeholder={d.connected ? "Token saved — type to replace" : "API token (Bearer)"} value={token} onChange={e => setToken(e.target.value)} /></div>
+    <span className="lbl">₹ for $1 at the parent shop</span>
+    <div className="inp"><input aria-label="Rupees for one parent shop dollar" inputMode="decimal" placeholder="25" disabled={!hasRate} value={typedRate} onChange={e => setRate(e.target.value)} /></div>
+    <div className="note" style={{ marginTop: 6 }}>{hasRate ? <>{parentRateText(readCreditInr(typedRate), d.inrPerUsd)} After changing it, press Load products & prices again so the costs follow the new rate.</> : "This box needs the newest server. Redeploy it on Railway, then refresh this page."}</div>
     <h4>Default margin (all products)</h4>
     <TierFields draft={draft ?? saved} onChange={setDraft} tiers={hasTiers} />
     {hasTiers ? null : <div className="srcout bad">Reseller and Pro Reseller margins need the newest server. Redeploy it on Railway, then refresh this page.</div>}

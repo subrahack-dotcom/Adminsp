@@ -76,6 +76,23 @@ test('a plan stays hidden until a price above 0 is set, and cost follows the sel
   // The width is no longer a product's own setting.
   await as.post(`${base}/ctl/products/${product.id}/flags`, { full_line: true }).expect(400);
 });
+test('a bot owner cannot save a user or reseller price below their cost, and a preset never puts one back', async () => {
+  const { as, base, product, pool } = await shopWithBot();
+  const planId = product.plans[0].id;   // costs the bot owner ₹50 ($2.00 x ₹25)
+  const plan = async () => (await as.get(`${base}/ctl/products`).expect(200)).body.products[0].plans[0];
+  const low = await as.post(`${base}/ctl/plans/${planId}`, { price: 49.99, reseller_price: 60 }).expect(400);
+  assert.match(low.body.error?.message ?? low.body.error ?? low.body.message, /cannot be lower than your cost.*₹50/);
+  await as.post(`${base}/ctl/plans/${planId}`, { price: 80, reseller_price: 49 }).expect(400);
+  assert.deepEqual([(await plan()).price, (await plan()).reseller_price], [0, 0]);
+  // Exactly the cost is allowed, and 0 still means "no reseller price".
+  await as.post(`${base}/ctl/plans/${planId}`, { price: 50, reseller_price: 0 }).expect(200);
+  await as.post(`${base}/ctl/plans/${planId}`, { price: 80, reseller_price: 60 }).expect(200);
+  // A preset saved when the plan was cheaper: using it raises a price below today's cost to the cost.
+  const preset = (await as.post(`${base}/ctl/presets`, { name: 'Old rates' }).expect(201)).body;
+  await pool.query('UPDATE bot_price_preset_prices SET price_paise=1000,reseller_price_paise=0 WHERE preset_id=$1', [preset.id]);
+  await as.post(`${base}/ctl/presets/${preset.id}/apply`, {}).expect(200);
+  assert.deepEqual([(await plan()).price, (await plan()).reseller_price], [50, 0]);
+});
 test('a hidden product keeps its prices but is not live, and Hide can be undone', async () => {
   const { as, base, product, pool, bot } = await shopWithBot();
   const planId = product.plans[0].id;
@@ -169,8 +186,10 @@ test('categories hold products, are capped, and a customer wallet never goes bel
   await as.post(`${base}/ctl/users/700001/flags`, { is_banned: true }).expect(200);
   assert.equal((await as.get(`${base}/ctl/users?filter=banned`).expect(200)).body.users.length, 1);
   await as.post(`${base}/ctl/users/700002/flags`, { is_banned: true }).expect(404);
-  await as.post(`${base}/ctl/users/700001/prices`, { plan_id: product.plans[0].id, price: 40 }).expect(200);
-  assert.deepEqual((await as.get(`${base}/ctl/users/700001/prices`).expect(200)).body.prices, [{ plan_id: product.plans[0].id, price: 40 }]);
+  // A customer's own price cannot be under the bot owner's cost (₹50) either.
+  await as.post(`${base}/ctl/users/700001/prices`, { plan_id: product.plans[0].id, price: 40 }).expect(400);
+  await as.post(`${base}/ctl/users/700001/prices`, { plan_id: product.plans[0].id, price: 60 }).expect(200);
+  assert.deepEqual((await as.get(`${base}/ctl/users/700001/prices`).expect(200)).body.prices, [{ plan_id: product.plans[0].id, price: 60 }]);
   await as.del(`${base}/ctl/users/700001/prices/${product.plans[0].id}`).expect(204);
 });
 

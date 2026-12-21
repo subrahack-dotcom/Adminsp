@@ -178,6 +178,25 @@ test('rejected deposits never credit a wallet and references are unique', async 
   await write(agent, 'post', `/api/admin/deposits/${deposit.id}/review`, { status: 'rejected' }).expect(200);
   assert.equal(await balance(agent, user.id), 0);
 });
+// Owner's rule 2026-12-21: resellers and API users sell by this number, so a freed number must never reach another product.
+test('a product number (PID) is never reused: after a delete, new products and plans only get higher numbers', async () => {
+  const { agent } = await harness();
+  const numberOf = product => Number(product.plans[0].number);
+  const first = await createProduct(agent, { name: 'PID One', keys: [] }), second = await createProduct(agent, { name: 'PID Two', keys: [] });
+  assert.ok(numberOf(first) > 0 && numberOf(second) > numberOf(first));
+  await write(agent, 'delete', `/api/admin/products/${first.id}`, {}).expect(204);   // a gap in the middle
+  const third = await createProduct(agent, { name: 'PID Three', keys: [] });
+  assert.ok(numberOf(third) > numberOf(second));
+  await write(agent, 'delete', `/api/admin/products/${third.id}`, {}).expect(204);   // the highest number is freed
+  const fourth = await createProduct(agent, { name: 'PID Four', keys: [] });
+  assert.ok(numberOf(fourth) > numberOf(third));
+  // A plan replaced inside a product gets a new number too, and the plan that stays keeps its own.
+  const edited = (await write(agent, 'patch', `/api/admin/products/${fourth.id}`, { plans: [{ id: fourth.plans[0].id, label: '1 Day', price: '5.00' }, { label: '7 Days', price: '9.00' }] }).expect(200)).body;
+  const numbers = edited.plans.map(pl => Number(pl.number)).sort((a, b) => a - b);
+  assert.equal(numbers[0], numberOf(fourth)); assert.ok(numbers[1] > numberOf(fourth));
+  const again = (await write(agent, 'patch', `/api/admin/products/${fourth.id}`, { plans: [{ id: fourth.plans[0].id, label: '1 Day', price: '5.00' }, { label: '30 Days', price: '19.00' }] }).expect(200)).body;
+  assert.ok(Math.max(...again.plans.map(pl => Number(pl.number))) > numbers[1]);
+});
 test('products keep plans, stock counts and switches; editing plans keeps the ones still listed', async () => {
   const { agent } = await harness();
   const product = await createProduct(agent, { price: '9.99', resellerPrice: '8.50', keys: ['A', 'B', 'B', ' A '] });

@@ -10,6 +10,7 @@ import { readSettings } from './settings.js';
 import { describeDbError } from './db/pool.js';
 import { usersRouter } from './routes/users.js';
 import { productsRouter, stockRouter } from './routes/products.js';
+import { masterPresetsRouter } from './master-presets.js';
 import { depositsRouter } from './routes/deposits.js';
 import { keysRouter, apiMonitorRouter } from './routes/keys.js';
 import { salesRouter } from './routes/sales.js';
@@ -22,6 +23,7 @@ import { portalRouter } from './routes/portal.js';
 import { paymentWebhook } from './payments.js';
 import { adminOrdersRouter } from './routes/orders.js';
 import { adminComplaintsRouter, guestComplaintsRouter } from './complaints.js';
+import { adminNoticesRouter, noticesRouter } from './notices.js';
 import { createBotRuntime } from './bot/runtime.js';
 
 export { SERVER_VERSION };
@@ -78,6 +80,7 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.use('/api/admin/account', auth.account);
   app.use('/api/admin/orders', allow(), adminOrdersRouter(pool, fetcher));
   app.use('/api/admin/users', allow('users'), usersRouter(pool, allow));
+  app.use('/api/admin/price-presets', allow(), masterPresetsRouter(pool));
   app.use('/api/admin/products', allow('products'), productsRouter(pool));
   app.use('/api/admin/stock', allow('products'), stockRouter(pool));
   app.use('/api/admin/deposits', allow('deposits'), depositsRouter(pool));
@@ -91,6 +94,10 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.use('/api/admin/bot-credit-codes', allow('balances'), botCreditCodesRouter(pool));
   // Complaints are written to the main admin only; managers cannot read them.
   app.use('/api/admin/complaints', allow(), adminComplaintsRouter(pool));
+  // Notifications to shop users are sent by the main admin only.
+  app.use('/api/admin/notifications', allow(), adminNoticesRouter(pool));
+  // The main admin's own bell: what the automatic Load found (price changes at the suppliers).
+  app.use('/api/admin/inbox', allow(), noticesRouter(pool, { admin: true }));
   app.use('/api/admin/managers', allow(), managersRouter(pool));
   app.use('/api/admin/sources', allow(), sourcesRouter(pool, process.env, fetcher));
   app.get('/api/admin/dashboard', allow('dashboard'), async (req, res) => {

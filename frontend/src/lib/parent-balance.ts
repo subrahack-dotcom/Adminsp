@@ -23,3 +23,10 @@ export function parentBalanceText(reply: ParentBalanceReply, inrPerUsd: number |
   const inr = Math.round(usd * rate * 100) / 100;
   return `$${two(usd)} USD = ₹${two(inr)} INR (at ₹${rate} per $1)`;
 }
+
+/** One line under "₹ for $1" on the Parent shop card: what the parent's dollar is worth in this shop. Mirrors `parentCostCents` on the server. */
+export function parentRateText(usdInr: number | null, inrPerUsd: number | null | undefined): string {
+  if (!usdInr) return "Empty: the parent shop's $1 counts as $1 in your shop.";
+  if (!inrPerUsd || inrPerUsd <= 0) return 'Set "₹ for $1 of balance (users)" in Settings first: the parent shop\'s dollar prices are turned into your shop\'s dollars with it.';
+  return `$1 at the parent shop = ₹${usdInr} = $${(Math.round((usdInr / inrPerUsd) * 100) / 100).toFixed(2)} in your shop (at ₹${inrPerUsd} for $1)`;
+}

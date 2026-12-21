@@ -11,7 +11,8 @@ import { audit, idSchema, money, one, passwordSchema, toCents, usernameSchema } 
 import { durationMarginsSchema, groupDurations, marginFor, marginSchema, tiersSchema } from '../source-margins.js';
 import { readSettings } from '../settings.js';
 import { repricePlan } from '../upstream.js';
-import { pickSchema } from '../source-prices.js';
+import { pickNeedsRate, pickSchema, RATE_FIRST } from '../source-prices.js';
+import { endActivePreset, reapplyActivePreset } from '../master-presets.js';
 
 // A Load may carry the admin's choice of which supplier price goes to which role. It is saved first, the Load uses it, and
 // every other plan of that supplier is priced again with it, so the whole supplier follows one choice.
@@ -168,6 +169,8 @@ function marginRoutes(router, pool, { name, source, config }) {
       const cfg = await config(client);
       const plans = await client.query(`${PLANS} FOR UPDATE OF pl`, [source]);
       for (const plan of plans.rows) await repricePlan(client, plan, marginFor(cfg, plan.label, plan.id), cfg.pick);
+      // Margins rule these prices again, so no master preset is active any more.
+      await endActivePreset(client);
       await audit(client, req, `${name}_apply_margins`, 'setting', name, { updated: plans.rows.length });
       return plans.rows.length;
     });
@@ -186,6 +189,7 @@ function marginRoutes(router, pool, { name, source, config }) {
       await writeSetting(client, marginsKey, cfg.planMargins);
       const plans = await client.query(`${PLANS} AND pl.id = ANY($2::uuid[]) FOR UPDATE OF pl`, [source, drop.filter(id => idSchema.safeParse(id).success)]);
       for (const plan of plans.rows) await repricePlan(client, plan, marginFor(cfg, plan.label, plan.id), cfg.pick);
+      if (plans.rows.length) await endActivePreset(client);
       await audit(client, req, `${name}_plan_margins_clear`, 'setting', name, { cleared: drop.length, all: !input.ids });
       return drop.length;
     });
@@ -198,14 +202,14 @@ export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
   router.get('/upstream', async (req, res) => {
     const cfg = await upstreamConfig(pool);
     const plans = await pool.query("SELECT pl.id,pl.label FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source='upstream'");
-    res.json({ url: cfg.url, connected: Boolean(cfg.url && cfg.token), markupPct: cfg.pct, markupFixed: cfg.fixed, markupTiers: cfg.tiers, plans: plans.rows.length,
+    res.json({ url: cfg.url, connected: Boolean(cfg.url && cfg.token), usdInr: cfg.usdInr, inrPerUsd: cfg.inrPerUsd, markupPct: cfg.pct, markupFixed: cfg.fixed, markupTiers: cfg.tiers, plans: plans.rows.length,
       individualMargins: plans.rows.filter(pl => cfg.planMargins[pl.id]).length,
       durations: groupDurations(plans.rows, cfg.durationMargins), durationMargins: cfg.durationMargins });
   });
   router.put('/upstream', async (req, res) => {
     const input = z.object({ url: z.string().trim().url().refine(u => u.startsWith('https://'), 'Must start with https://').optional(),
-      token: z.string().trim().max(500).optional(), markupPct: z.number().min(0).max(1000).optional(), markupFixed: z.number().min(0).max(1000000).optional(), markupTiers: tiersSchema.optional(), durationMargins: durationMarginsSchema.optional() }).strict().parse(req.body);
-    await transaction(pool, async client => { await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))"); await saveUpstream(client, input); await audit(client, req, 'upstream_update', 'setting', 'upstream', { url: input.url ? 'changed' : undefined, markupPct: input.markupPct, markupFixed: input.markupFixed, markupTiers: input.markupTiers, durationMargins: input.durationMargins, token: input.token ? 'changed' : undefined }); });
+      token: z.string().trim().max(500).optional(), usdInr: z.number().positive().max(100000).optional(), markupPct: z.number().min(0).max(1000).optional(), markupFixed: z.number().min(0).max(1000000).optional(), markupTiers: tiersSchema.optional(), durationMargins: durationMarginsSchema.optional() }).strict().parse(req.body);
+    await transaction(pool, async client => { await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))"); await saveUpstream(client, input); await audit(client, req, 'upstream_update', 'setting', 'upstream', { url: input.url ? 'changed' : undefined, usdInr: input.usdInr, markupPct: input.markupPct, markupFixed: input.markupFixed, markupTiers: input.markupTiers, durationMargins: input.durationMargins, token: input.token ? 'changed' : undefined }); });
     res.json({ ok: true });
   });
   router.get('/upstream/balance', async (req, res) => res.json(await upstreamCall(await upstreamConfig(pool), 'GET', '/balance', null, fetcher)));
@@ -219,9 +223,13 @@ export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))");
       await savePick(client, 'upstream', input.pick);
       const cfg = await upstreamConfig(client);
+      // Without the rate a rupee price cannot become a dollar price, and every role would quietly get the original price.
+      if (pickNeedsRate(UPSTREAM_PRICES, cfg.pick) && !(cfg.inrPerUsd > 0)) throw new ApiError(409, RATE_FIRST);
       const r = await syncCatalog(client, cfg, fetcher, { only: input.names ?? null });
       if (input.names && !r.total) throw new ApiError(404, 'The chosen products are no longer in the parent shop. Open Load again.');
       if (input.pick) await repriceAll(client, 'upstream', cfg);
+      // The active master preset keeps its prices through a Load: the Load brings the new cost, the preset the selling prices.
+      const kept = await reapplyActivePreset(client, 'upstream'); if (kept) r.preset = kept;
       await audit(client, req, 'upstream_sync', 'setting', 'upstream', { ...r, chosen: input.names ? input.names.length : 'all', ...(input.pick ? { pick: input.pick } : {}) });
       return r;
     });
@@ -264,6 +272,7 @@ export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
       const r = await bantiSync(client, cfg, fetcher, { only: input.names ?? null });
       if (input.names && !r.total) throw new ApiError(404, 'The chosen products are no longer in Bantibhaiya Shop. Open Load again.');
       if (input.pick) await repriceAll(client, BANTI, cfg);
+      const kept = await reapplyActivePreset(client, BANTI); if (kept) r.preset = kept;
       await audit(client, req, 'banti_sync', 'setting', 'banti', { ...r, chosen: input.names ? input.names.length : 'all', ...(input.pick ? { pick: input.pick } : {}) });
       return r;
     });

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
+import { relinkPresetPrices } from '../master-presets.js';
 import { hashPassword } from '../security.js';
 import { subPaymentSettingsRoutes, takeBackLimit } from '../sub-funds.js';
 import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, paged, pagination, passwordSchema, toCents } from '../validation.js';
@@ -78,7 +79,10 @@ export function subSellersRouter(pool) {
   // Saved price lists ("presets"): owned by the seller, so they outlive any sub-seller. Using one only fills the
   // price boxes in the website; the prices still go through savePrices, which refuses anything below the seller's price.
   const presetOf = async (db, req) => one(await db.query('SELECT id,name FROM sub_price_presets WHERE id=$1 AND user_id=$2', [idSchema.parse(req.params.id), req.me.id]));
+  // A saved price remembers its product and plan name too: after a product was deleted and loaded again, `relink` points it at the new plan.
+  const relink = () => relinkPresetPrices(pool, 'sub_price_preset_prices');
   router.get('/presets', async (req, res) => {
+    await relink();
     const rows = await pool.query(`SELECT p.id,p.name,(SELECT count(*) FROM sub_price_preset_prices x WHERE x.preset_id=p.id) AS plans
       FROM sub_price_presets p WHERE p.user_id=$1 ORDER BY lower(p.name)`, [req.me.id]);
     res.json({ data: rows.rows.map(row => ({ ...row, plans: Number(row.plans) })), max: MAX_PRICE_PRESETS });
@@ -107,7 +111,7 @@ export function subSellersRouter(pool) {
         id = randomUUID();
         await client.query('INSERT INTO sub_price_presets(id,user_id,name) VALUES ($1,$2,$3)', [id, req.me.id, input.name]);
       }
-      for (const [planId, cents] of prices) await client.query('INSERT INTO sub_price_preset_prices(preset_id,plan_id,price_cents) VALUES ($1,$2,$3)', [id, planId, cents]);
+      for (const [planId, cents] of prices) await client.query('INSERT INTO sub_price_preset_prices(preset_id,plan_id,price_cents,product_name,plan_label) VALUES ($1,$2,$3,$4,$5)', [id, planId, cents, plans.get(planId).plan.product_name, plans.get(planId).plan.label]);
       await audit(client, req, 'sub_price_preset_save', 'user', req.me.id, { name: input.name, count: prices.size });
       return { id, name: input.name, plans: prices.size };
     });
@@ -115,6 +119,7 @@ export function subSellersRouter(pool) {
   });
   router.get('/presets/:id', async (req, res) => {
     const preset = await presetOf(pool, req);
+    await relink();
     const rows = await pool.query('SELECT plan_id,price_cents FROM sub_price_preset_prices WHERE preset_id=$1', [preset.id]);
     res.json({ ...preset, prices: rows.rows.map(row => ({ plan_id: row.plan_id, price_cents: Number(row.price_cents) })) });
   });

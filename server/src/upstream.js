@@ -7,14 +7,15 @@ import { pickedPrices, rawPrices, sourcePrices } from './source-prices.js';
 
 // A plan's shown name is the tidy spelling ("7 DaYs" -> "7 Days"), the same neatDuration rule as the Bantibhaiya load.
 // Parent Admin Shop connection. The token is stored server-side only and never returned to any client.
-export const UPSTREAM_KEYS = ['upstream_url', 'upstream_token', 'upstream_markup_pct', 'upstream_markup_fixed', 'upstream_markup_tiers', 'upstream_duration_margins', 'upstream_plan_margins'];
+export const UPSTREAM_KEYS = ['upstream_url', 'upstream_token', 'upstream_markup_pct', 'upstream_markup_fixed', 'upstream_markup_tiers', 'upstream_duration_margins', 'upstream_plan_margins', 'upstream_usd_inr'];
 export async function upstreamConfig(db) {
   const s = await readSettings(db, [...UPSTREAM_KEYS, 'upstream_price_pick', 'inr_per_usd']);
-  return { pick: s.upstream_price_pick ?? {}, inrPerUsd: Number(s.inr_per_usd ?? 0), url: s.upstream_url || '', token: s.upstream_token || '', pct: Number(s.upstream_markup_pct ?? 0), fixed: Number(s.upstream_markup_fixed ?? 0), tiers: s.upstream_markup_tiers ?? {}, durationMargins: s.upstream_duration_margins ?? {}, planMargins: s.upstream_plan_margins ?? {} };
+  return { pick: s.upstream_price_pick ?? {}, inrPerUsd: Number(s.inr_per_usd ?? 0), usdInr: Number(s.upstream_usd_inr ?? 0), url: s.upstream_url || '', token: s.upstream_token || '', pct: Number(s.upstream_markup_pct ?? 0), fixed: Number(s.upstream_markup_fixed ?? 0), tiers: s.upstream_markup_tiers ?? {}, durationMargins: s.upstream_duration_margins ?? {}, planMargins: s.upstream_plan_margins ?? {} };
 }
 export async function saveUpstream(db, input) {
   if (input.url !== undefined) await writeSetting(db, 'upstream_url', input.url.replace(/\/+$/, ''));
   if (input.token) await writeSetting(db, 'upstream_token', input.token);
+  if (input.usdInr !== undefined) await writeSetting(db, 'upstream_usd_inr', input.usdInr);
   if (input.markupPct !== undefined) await writeSetting(db, 'upstream_markup_pct', input.markupPct);
   if (input.markupFixed !== undefined) await writeSetting(db, 'upstream_markup_fixed', input.markupFixed);
   if (input.markupTiers !== undefined) await writeSetting(db, 'upstream_markup_tiers', input.markupTiers);
@@ -59,6 +60,12 @@ export async function upstreamCall(cfg, method, path, body, fetcher = fetch) {
 
 // Parent cost in whole US cents: only price_usd is used (the shop's balances are in USD); other price fields are ignored.
 export const usdCents = item => Math.round(Number(item?.price_usd) * 100);
+// Owner's rule: the parent shop's dollar is not this shop's dollar. With "₹ for $1" saved on the Parent shop card (cfg.usdInr),
+// a plan's cost in this shop's dollars = price_usd x that rate / this shop's "₹ for $1" (cfg.inrPerUsd), the same way as Bantibhaiya credits.
+// Example: $1 at ₹25 in a shop where $1 is ₹1 costs $25. With no parent rate saved the parent's dollar counts as this shop's dollar.
+export const parentCostCents = (item, cfg = {}) => (cfg.usdInr > 0 ? Math.round(Number(item?.price_usd) * cfg.usdInr / cfg.inrPerUsd * 100) : usdCents(item));
+export const PARENT_RATE_FIRST = 'Set "₹ for $1 of balance (users)" in Settings first: the Parent shop\'s dollar prices are turned into your shop\'s dollars with it';
+const parentRatesReady = cfg => !(cfg.usdInr > 0) || cfg.inrPerUsd > 0;
 export const isDisabled = item => item?.disable === true || item?.disabled === true || item?.disable === 'true' || item?.disabled === 'true';
 
 const catalogItems = async (cfg, fetcher) => { const data = await upstreamCall(cfg, 'GET', '/catalog?include=glory', null, fetcher); return Array.isArray(data?.products) ? data.products : []; };
@@ -90,9 +97,11 @@ export async function catalogPreview(db, cfg, fetcher, detail = {}) {
     const name = itemName(item), row = byName.get(name) ?? previewRow(name, have.has(name.slice(0, 100)));
     const ref = String(item.product_id).slice(0, 100);
     const label = neatDuration(String(item.duration ?? ref)).slice(0, 60) || ref;
-    const cost = usdCents(item), plan = saved.get(ref);
-    row.plans++; row.off = row.off && isDisabled(item); noteChange(row, label, plan, cost); byName.set(name, row);
-    (detail[name] ??= []).push({ label, values: rawPrices(UPSTREAM_PRICES, item) });
+    // Without the shop's own rate a converted cost cannot be worked out, so nothing is compared.
+    const rates = parentRatesReady(cfg), cost = rates ? parentCostCents(item, cfg) : null, plan = saved.get(ref);
+    row.plans++; row.off = row.off && isDisabled(item); if (rates) noteChange(row, label, plan, cost); byName.set(name, row);
+    // cost: the supplier's original for this plan in this shop's cents, shown plainly in the Load pop-up.
+    (detail[name] ??= []).push({ label, ...(rates ? { cost } : {}), values: rawPrices(UPSTREAM_PRICES, item) });
   }
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -101,6 +110,7 @@ export async function catalogPreview(db, cfg, fetcher, detail = {}) {
 // only: the product names the admin chose; every other product is left exactly as it is.
 // knownOnly: refresh the products this shop already has and never add a new product (used by automatic refreshes, so they cannot undo the admin's choice).
 export async function syncCatalog(client, cfg, fetcher, { only = null, knownOnly = false } = {}) {
+  if (!parentRatesReady(cfg)) throw new ApiError(409, PARENT_RATE_FIRST);
   const all = await catalogItems(cfg, fetcher);
   const wanted = only ? new Set([...only].map(name => String(name).trim().slice(0, 200))) : null;
   const items = wanted ? all.filter(item => wanted.has(itemName(item))) : all;
@@ -109,7 +119,7 @@ export async function syncCatalog(client, cfg, fetcher, { only = null, knownOnly
   try {
     for (const item of items) {
       const ref = String(item.product_id ?? '').slice(0, 100); const name = String(item.product_name ?? '').trim().slice(0, 200);
-      const cost = usdCents(item);
+      const cost = parentCostCents(item, cfg);
       if (!ref || !name || !Number.isFinite(cost) || cost < 0) { skipped++; continue; }
       const off = isDisabled(item);
       let product = (await client.query("SELECT id FROM products WHERE source='upstream' AND source_ref=$1", [name.slice(0, 100)])).rows[0];

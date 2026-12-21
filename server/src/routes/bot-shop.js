@@ -1,3 +1,4 @@
+import { keepExceptions } from '../price-exceptions.js';
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -13,6 +14,7 @@ import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.j
 import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '../bot/default-categories.js';
 import { ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
 import { pricePresetRoutes } from '../bot/price-presets.js';
+import { reapplyActivePreset } from '../master-presets.js';
 import { resellerEvent, sendRoleBanner } from '../bot/role-banner.js';
 import { MAX_OWNERS, cleanOwners, extraOwners } from '../bot/owners.js';
 import { BUTTON_COLORS, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
@@ -46,6 +48,10 @@ export const costRupees = (cents, inrPerUsd) => Math.round(Number(cents) * Numbe
 export const storedEmoji = value => { const v = String(value ?? '').trim().replace(/^unicode:/, ''); return !v ? '' : /^\d+$/.test(v) ? v : `unicode:${v}`; };
 
 // The admin's default bot reseller price for one plan, in paise: never below what the bot owner pays, 0 when the admin set none.
+// The lowest price a bot owner may sell a plan at, in paise: what they pay for it. Their own uploaded stock costs them nothing here (0 = no floor).
+export const floorPaise = (pl, inrPerUsd) => (pl?.own ? 0 : Math.max(0, toPaise(costRupees(pl?.cost_cents ?? 0, inrPerUsd))));
+// True for a price on sale (above 0) that is under the floor.
+export const belowFloor = (paise, floor) => Number(paise) > 0 && Number(paise) < Number(floor);
 export const defaultReseller = (costPaise, row) => (Number(row?.bot_reseller_price_paise ?? 0) > 0 ? Math.max(costPaise, Number(row.bot_reseller_price_paise)) : 0);
 // Owner's rule: a bot owner's price change is always judged against the original (the shop's price for them), never against a price they typed.
 // now: the original today; loaded: the original at this bot's last Load of the plan (none = never loaded, nothing to compare). Both in paise.
@@ -95,7 +101,7 @@ async function refreshMainShop(pool, fetcher) {
     await transaction(pool, async client => {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))");
       const cfg = await upstreamConfig(client);
-      if (cfg.url && cfg.token) await syncCatalog(client, cfg, fetcher, { knownOnly: true });   // never adds a product the admin did not choose to load
+      if (cfg.url && cfg.token) await keepExceptions(client, 'upstream', async () => { await syncCatalog(client, cfg, fetcher, { knownOnly: true }); await reapplyActivePreset(client, 'upstream'); });   // never adds a product the admin did not choose to load; the active master preset keeps its prices
     });
   } catch (error) { console.warn('Main shop refresh during Load failed:', error?.message ?? error); }
 }
@@ -116,14 +122,22 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const defaults = await botDefaults(pool, bot, catalog.flatMap(p => p.plans));
     const sold = new Map((await pool.query('SELECT plan_id,count(*) AS n FROM bot_orders WHERE bot_id=$1 AND plan_id IS NOT NULL GROUP BY plan_id', [bot.id])).rows.map(r => [r.plan_id, Number(r.n)]));
     const paiseOf = pl => toPaise(costRupees(pl.cost_cents, settings.inr_per_usd));
+    // Your stock: the unsold keys the bot owner uploaded for a plan from the shop (an own plan already carries its count).
+    const mine = new Map((await pool.query('SELECT plan_id,count(*) AS n FROM bot_own_keys WHERE bot_id=$1 AND purchase_id IS NULL GROUP BY plan_id', [bot.id])).rows.map(r => [r.plan_id, Number(r.n)]));
     const move = pl => (pl.own ? '' : priceMove(paiseOf(pl), prices.get(pl.id)?.loaded_cost_paise));
     return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: p.name, own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden),
       plans: p.plans.map(pl => { const set = prices.get(pl.id); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price, change: move(pl),
-        reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0 && !f?.hidden, cost: costRupees(pl.cost_cents, settings.inr_per_usd), default_reseller: toRupees(defaultReseller(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), defaults.get(pl.id))), sold: sold.get(pl.id) ?? 0, ...(pl.own ? { stock: pl.stock } : {}) }; }) }; });
+        reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0 && !f?.hidden, cost: costRupees(pl.cost_cents, settings.inr_per_usd), default_reseller: toRupees(defaultReseller(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), defaults.get(pl.id))), sold: sold.get(pl.id) ?? 0, ...(pl.own ? { stock: pl.stock } : pl.guild ? {} : { stock: mine.get(pl.id) ?? 0 }) }; }) }; });
   };
   const planOf = async (bot, planId) => {
-    const found = (await shopCatalog(pool, bot)).some(p => p.plans.some(pl => pl.id === planId));
+    const found = (await shopCatalog(pool, bot)).flatMap(p => p.plans).find(pl => pl.id === planId);
     if (!found) throw new ApiError(404, 'This plan is not in your shop');
+    return found;
+  };
+  // Owner's rule (2026-12-21): a bot owner can never save a selling price below what they pay for the plan. 0 still means "not on sale".
+  const notBelowCost = async (pl, prices) => {
+    const floor = floorPaise(pl, (await publicSettings(pool)).inr_per_usd);
+    for (const [name, rupees] of prices) if (belowFloor(toPaise(rupees), floor)) throw new ApiError(400, `${name} cannot be lower than your cost for this plan (₹${toRupees(floor)})`);
   };
   const productOf = async (bot, productId) => {
     if (!(await shopCatalog(pool, bot)).some(p => p.id === productId)) throw new ApiError(404, 'This product is not in your shop');
@@ -211,7 +225,8 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   });
 
   // ---- Products ----
-  router.get('/ctl/products', async (req, res) => res.json({ products: await shop(req.bot) }));
+  // key_history: this server has "Your stock" on every plan that delivers a key (own-stock.js).
+  router.get('/ctl/products', async (req, res) => res.json({ key_history: true, products: await shop(req.bot) }));
   // Load products: every plan goes on sale at the price of the API in use, and a plan already on sale is moved to that price too.
   // Owner's rule: after Load the bot shows exactly the source's price (this shop's price with its margins, or the real shop's price).
   // Reseller prices and per-customer prices are the bot owner's own and stay.
@@ -291,7 +306,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   router.post('/ctl/plans/:planId', async (req, res) => {
     const planId = idSchema.parse(req.params.planId);
     const input = z.object({ price: rupeeInput, reseller_price: rupeeInput }).strict().parse(req.body);
-    await planOf(req.bot, planId);
+    await notBelowCost(await planOf(req.bot, planId), [['The user price', input.price], ['The reseller price', input.reseller_price]]);
     await pool.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,$3,$4)
       ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise`,
       [req.bot.id, planId, toPaise(input.price), toPaise(input.reseller_price)]);
@@ -317,9 +332,10 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   });
 
   // ---- The bot owner's own products and their uploaded keys ----
-  ownStockRoutes(router, pool, { logEvent });
+  ownStockRoutes(router, pool, { logEvent, shopCatalog });
   // ---- Saved price lists (presets) of the bot's own user and reseller prices ----
-  pricePresetRoutes(router, pool, { logEvent, planIds: async bot => (await shopCatalog(pool, bot)).flatMap(p => p.plans.map(pl => pl.id)) });
+  pricePresetRoutes(router, pool, { logEvent, plans: async bot => { const rate = (await publicSettings(pool)).inr_per_usd;
+    return (await shopCatalog(pool, bot)).flatMap(p => p.plans.map(pl => ({ id: pl.id, product: p.name, label: pl.label, floor: floorPaise(pl, rate) }))); } });
 
   // ---- Orders the real admin shop left without a clear answer (only bots on the real shop's API) ----
   // The real shop may or may not have made the key, so nothing is retried: the bot owner looks in their real-shop account and decides.
@@ -446,7 +462,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   router.post('/ctl/users/:uid/prices', async (req, res) => {
     const user = await botUser(req.bot, req.params.uid);
     const input = z.object({ plan_id: idSchema, price: rupeeInput }).strict().parse(req.body);
-    await planOf(req.bot, input.plan_id);
+    await notBelowCost(await planOf(req.bot, input.plan_id), [['This price', input.price]]);
     await pool.query(`INSERT INTO bot_user_prices(bot_id,tg_user_id,plan_id,price_paise) VALUES ($1,$2,$3,$4)
       ON CONFLICT(bot_id,tg_user_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise`, [req.bot.id, user.tg_user_id, input.plan_id, toPaise(input.price)]);
     res.json({ ok: true });

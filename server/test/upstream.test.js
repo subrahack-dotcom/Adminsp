@@ -42,3 +42,10 @@ test('disable true marks an item disabled', async () => {
   assert.equal(isDisabled({ disable: false }), false);
   assert.equal(isDisabled({}), false);
 });
+
+test('parent cost follows the parent\'s own "₹ for $1" when one is saved', async () => {
+  const { parentCostCents } = await import('../src/upstream.js');
+  assert.equal(parentCostCents({ price_usd: 1 }, { usdInr: 25, inrPerUsd: 1 }), 2500);
+  assert.equal(parentCostCents({ price_usd: 0.3 }, { usdInr: 25, inrPerUsd: 25 }), 30);
+  assert.equal(parentCostCents({ price_usd: 0.3 }, { usdInr: 0, inrPerUsd: 80 }), 30);   // no parent rate: its dollar is this shop's dollar
+});

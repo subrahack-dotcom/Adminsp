@@ -1,7 +1,7 @@
 import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
-import { pickedPrices, pickSchema, rawPrices, sourcePrices, TARGETS } from '../src/source-prices.js';
+import { pickedPrices, pickNeedsRate, pickSchema, rawPrices, sourcePrices, TARGETS } from '../src/source-prices.js';
 import { tierPrices, UPSTREAM_PRICES } from '../src/upstream.js';
 import { BANTI_PRICES } from '../src/banti.js';
 import { closeAll, createProduct, createUser, harness, REAL, write } from './helper.js';
@@ -45,6 +45,24 @@ plain('a chosen price is the selling price as it is; no choice, no such price or
   const margin = { pct: 10, fixed: 0, reseller: { pct: 5, fixed: 0 }, pro: { pct: 0, fixed: 0.1 } };
   assert.deepEqual(tierPrices(200, margin, pickedPrices({ user: 'a', reseller: 'low' }, prices, 200)), { price: 400, reseller: 210, pro: 210 });
 });
+plain('a rupee price chosen for a shop role needs the rate; a dollar price or a bot-only choice does not', () => {
+  assert.equal(pickNeedsRate(UPSTREAM_PRICES, { user: 'default_user_price' }), true);
+  assert.equal(pickNeedsRate(UPSTREAM_PRICES, { pro: 'price' }), true);
+  assert.equal(pickNeedsRate(UPSTREAM_PRICES, { user: 'price_usd', bot: 'default_user_price', bot_reseller: 'default_reseller_price' }), false);
+  assert.equal(pickNeedsRate(UPSTREAM_PRICES, {}), false);
+});
+
+real('Parent shop Load refuses a rupee choice for a shop role while the rate is not set, instead of quietly selling at the original price', async () => {
+  const fetcher = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { products: [{ product_id: 1, product_name: 'Alpha', duration: '1 Day', price_usd: 2, default_user_price: 100 }] } }) });
+  const { agent, pool } = await harness({ fetcher });
+  await write(agent, 'put', '/api/admin/sources/upstream', { url: 'https://provider.test', token: 'test', markupPct: 0, markupFixed: 0 }).expect(200);
+  const refused = await write(agent, 'post', '/api/admin/sources/upstream/sync', { names: ['Alpha'], pick: { user: 'default_user_price' } }).expect(409);
+  assert.match(JSON.stringify(refused.body), /in Settings first/);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM product_plans')).rows[0].n, 0);
+  await write(agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
+  await write(agent, 'post', '/api/admin/sources/upstream/sync', { names: ['Alpha'], pick: { user: 'default_user_price' } }).expect(200);
+  assert.equal(Number((await pool.query('SELECT price_cents FROM product_plans')).rows[0].price_cents), 400);   // ₹100 at ₹25 = $4.00
+});
 
 real('Parent shop Load: the pop-up lists every price, the chosen ones become the selling prices, and clearing the choice brings the margins back', async () => {
   const item = (id, name, duration, extra) => ({ product_id: id, product_name: name, duration, price_usd: 2, ...extra });
@@ -55,7 +73,7 @@ real('Parent shop Load: the pop-up lists every price, the chosen ones become the
   await write(agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
   const first = (await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body;
   assert.deepEqual(first.fields, UPSTREAM_PRICES); assert.deepEqual(first.pick, {});
-  assert.deepEqual(first.prices, { Alpha: [{ label: '1 Day', values: { price_usd: 2, price: 60, default_user_price: 100, default_reseller_price: 40 } }], Beta: [{ label: '1 Day', values: { price_usd: 2, default_user_price: 90 } }] });
+  assert.deepEqual(first.prices, { Alpha: [{ label: '1 Day', cost: 200, values: { price_usd: 2, price: 60, default_user_price: 100, default_reseller_price: 40 } }], Beta: [{ label: '1 Day', cost: 200, values: { price_usd: 2, default_user_price: 90 } }] });
   // Beta is loaded with no choice: cost $2.00, margins 10% / 5% / +$0.10, no bot default.
   await write(agent, 'post', '/api/admin/sources/upstream/sync', { names: ['Beta'] }).expect(200);
   const id = async name => (await pool.query('SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.name=$1', [name])).rows[0].id;
@@ -90,7 +108,7 @@ real('Bantibhaiya Load: price_user and price_reseller count as rupees, price_pro
   await write(agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
   const list = (await agent.get('/api/admin/sources/banti/catalog').expect(200)).body;
   assert.deepEqual(list.fields, BANTI_PRICES);
-  assert.deepEqual(list.prices.Alpha, [{ label: '1 Day', values: { price_pro_credit: 2, price_pro_inr: 30, price_reseller: 40, price_user: 50 } }, { label: '7 Days', values: { price_pro_credit: 10, price_user: 100 } }]);
+  assert.deepEqual(list.prices.Alpha, [{ label: '1 Day', cost: 120, values: { price_pro_credit: 2, price_pro_inr: 30, price_reseller: 40, price_user: 50 } }, { label: '7 Days', cost: 600, values: { price_pro_credit: 10, price_user: 100 } }]);
   await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Alpha'], pick: { user: 'price_usd' } }).expect(400);   // the Parent shop's price name
   const pick = { user: 'price_user', reseller: 'price_reseller', pro: 'price_pro_credit', bot: 'price_user', bot_reseller: 'price_reseller' };
   await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Alpha'], pick }).expect(200);
@@ -133,4 +151,36 @@ real('a hosted bot starts a loaded plan at the admin\'s bot default price, never
   const now = id => { const pl = after.find(p => p.pid === id).plans[0]; return [pl.price, pl.reseller_price]; };
   assert.deepEqual([now(high.id), now(low.id), now(none.id)], [[99, 60], [99, 50], [99, 88]]);
   assert.equal((await as.post(`${base}/ctl/products/reseller-default`).expect(200)).body.changed, 0);
+});
+
+plain('with the Parent shop\'s own "₹ for $1" its dollar price goes through rupees into this shop\'s dollars', () => {
+  // Owner's example: $1 at the parent is ₹25; in a shop where $1 is ₹1 that is $25.
+  assert.deepEqual(sourcePrices(UPSTREAM_PRICES, { price_usd: 1, price: 30 }, { inrPerUsd: 1, usdInr: 25 }), { price_usd: { cents: 2500, paise: 2500 }, price: { cents: 3000, paise: 3000 } });
+  // The same two rates change nothing: ₹25 at the parent, ₹25 here.
+  assert.deepEqual(sourcePrices(UPSTREAM_PRICES, { price_usd: 2 }, { inrPerUsd: 25, usdInr: 25 }), { price_usd: { cents: 200, paise: 5000 } });
+  // The shop's own rate is still needed to reach dollars.
+  assert.deepEqual(sourcePrices(UPSTREAM_PRICES, { price_usd: 2 }, { usdInr: 25 }), { price_usd: { cents: null, paise: 5000 } });
+  // Bantibhaiya is untouched by it: 1 credit at ₹15 in a shop where $1 is ₹1 is $15.
+  assert.deepEqual(sourcePrices(BANTI_PRICES, { price_pro_credit: 1 }, { inrPerUsd: 1, creditInr: 15 }), { price_pro_credit: { cents: 1500, paise: 1500 } });
+});
+
+real('Parent shop Load turns the parent dollar into this shop\'s dollars with the rate saved on its card', async () => {
+  const fetcher = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { products: [{ product_id: 1, product_name: 'Alpha', duration: '1 Day', price_usd: 1 }] } }) });
+  const { agent, pool } = await harness({ fetcher });
+  await write(agent, 'put', '/api/admin/sources/upstream', { url: 'https://provider.test', token: 'test', markupPct: 0, markupFixed: 0, usdInr: 25 }).expect(200);
+  const card = (await agent.get('/api/admin/sources/upstream').expect(200)).body;
+  assert.equal(card.usdInr, 25);
+  // The shop's own rate is missing: nothing is loaded and the admin is told what to set.
+  const refused = await write(agent, 'post', '/api/admin/sources/upstream/sync', { names: ['Alpha'] }).expect(409);
+  assert.match(JSON.stringify(refused.body), /in Settings first/);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM product_plans')).rows[0].n, 0);
+  await write(agent, 'put', '/api/admin/settings', { inr_per_usd: 1 }).expect(200);
+  const preview = (await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body;
+  assert.equal(preview.prices.Alpha[0].cost, 2500);
+  await write(agent, 'post', '/api/admin/sources/upstream/sync', { names: ['Alpha'] }).expect(200);
+  assert.deepEqual((await row(pool, (await pool.query('SELECT id FROM product_plans')).rows[0].id)).slice(0, 2), [2500, 2500]);   // $1 x ₹25 / ₹1 = $25.00
+  // The rate changes, the next Load follows it: ₹50 for the parent's $1 = $50.00.
+  await write(agent, 'put', '/api/admin/sources/upstream', { usdInr: 50 }).expect(200);
+  await write(agent, 'post', '/api/admin/sources/upstream/sync', { names: ['Alpha'] }).expect(200);
+  assert.equal(Number((await pool.query('SELECT cost_cents FROM product_plans')).rows[0].cost_cents), 5000);
 });

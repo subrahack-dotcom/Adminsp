@@ -42,14 +42,17 @@ export async function lockOwnKey(client, botId, planId) {
 export async function findDuplicates(db, botId, keys) {
   const out = [], seen = new Map();
   for (const k of keys) seen.set(k.toLowerCase(), (seen.get(k.toLowerCase()) ?? 0) + 1);
-  const held = new Map((await db.query(`SELECT DISTINCT ON (lower(k.key_text)) lower(k.key_text) AS low,p.name,pl.label,(k.purchase_id IS NOT NULL) AS sold
-    FROM bot_own_keys k JOIN bot_own_plans pl ON pl.id=k.plan_id JOIN bot_own_products p ON p.id=pl.product_id
+  const held = new Map((await db.query(`SELECT DISTINCT ON (lower(k.key_text)) lower(k.key_text) AS low,k.name,k.label,(k.purchase_id IS NOT NULL) AS sold
+    FROM (SELECT k.*,COALESCE(op.name,sp.name,dp.name) AS name,COALESCE(ol.label,sl.label,dl.label) AS label FROM bot_own_keys k
+      LEFT JOIN bot_own_plans ol ON ol.id=k.plan_id LEFT JOIN bot_own_products op ON op.id=ol.product_id
+      LEFT JOIN product_plans sl ON sl.id=k.plan_id LEFT JOIN products sp ON sp.id=sl.product_id
+      LEFT JOIN bot_direct_plans dl ON dl.id=k.plan_id LEFT JOIN bot_direct_products dp ON dp.id=dl.product_id) k
     WHERE k.bot_id=$1 AND lower(k.key_text) = ANY($2::text[]) ORDER BY lower(k.key_text),k.purchase_id IS NOT NULL,k.id`, [botId, [...seen.keys()]])).rows.map(r => [r.low, r]));
   const told = new Set();
   for (const k of keys) {
     const low = k.toLowerCase(); if (told.has(low)) continue;
     const have = held.get(low);
-    if (have) out.push({ key: k, kind: 'stock', where: `Already in ${have.name} — ${have.label} (${have.sold ? 'sold' : 'in stock'})` });
+    if (have) out.push({ key: k, kind: 'stock', where: `Already in ${have.name ? `${have.name} — ${have.label}` : 'another plan'} (${have.sold ? 'sold' : 'in stock'})` });
     else if (seen.get(low) > 1) out.push({ key: k, kind: 'list', where: `Typed ${seen.get(low)} times in this list` });
     else continue;
     told.add(low);
@@ -76,21 +79,33 @@ async function forget(client, botId, planIds, productId = null) {
 }
 
 /** Manage My Shop → Products → My own products. Every route works only on the signed-in seller's own bot (req.bot). */
-export function ownStockRoutes(router, pool, { logEvent }) {
+export function ownStockRoutes(router, pool, { logEvent, shopCatalog }) {
   const product = async (bot, id) => one(await pool.query('SELECT * FROM bot_own_products WHERE id=$1 AND bot_id=$2', [idSchema.parse(id), bot.id]));
   const plan = async (bot, id) => one(await pool.query('SELECT pl.*,p.name AS product_name FROM bot_own_plans pl JOIN bot_own_products p ON p.id=pl.product_id WHERE pl.id=$1 AND pl.bot_id=$2', [idSchema.parse(id), bot.id]));
+  // "Your stock" (owner's rule 2026-12-21): keys can be uploaded for any plan the bot sells that delivers a key: an own plan, or a plan
+  // from the shop's API (a Guild Glory plan has no key). The key routes below take either; making and deleting plans stays own-only.
+  const stockPlan = async (bot, id) => {
+    const planId = idSchema.parse(id);
+    const own = (await pool.query('SELECT pl.*,p.name AS product_name FROM bot_own_plans pl JOIN bot_own_products p ON p.id=pl.product_id WHERE pl.id=$1 AND pl.bot_id=$2', [planId, bot.id])).rows[0];
+    if (own) return own;
+    for (const p of await shopCatalog(pool, bot)) {
+      const pl = p.plans.find(x => x.id === planId);
+      if (pl && !pl.guild) return { id: pl.id, label: pl.label, product_name: p.name };
+    }
+    throw new ApiError(404, 'This plan is not in your shop');
+  };
   const taken = error => { if (error?.code === '23505') throw new ApiError(409, 'You already have a product with this name'); throw error; };
 
   router.get('/ctl/own', async (req, res) => {
     const products = await pool.query('SELECT id,name FROM bot_own_products WHERE bot_id=$1 ORDER BY name,id', [req.bot.id]);
     const plans = await pool.query(`SELECT pl.id,pl.product_id,pl.label,COALESCE(pr.price_paise,0) AS price_paise,
       (SELECT count(*) FROM bot_own_keys k WHERE k.plan_id=pl.id AND k.purchase_id IS NULL) AS stock,
-      (SELECT count(*) FROM bot_own_keys k WHERE k.plan_id=pl.id AND k.purchase_id IS NOT NULL) AS sold
+      (SELECT count(*) FROM bot_orders o WHERE o.bot_id=pl.bot_id AND o.plan_id=pl.id) AS sold
       FROM bot_own_plans pl LEFT JOIN bot_plan_prices pr ON pr.bot_id=pl.bot_id AND pr.plan_id=pl.id WHERE pl.bot_id=$1 ORDER BY pl.created_at,pl.id`, [req.bot.id]);
     // hidden: the owner's own Hide switch (bot_products.hidden), the same one the product list below uses.
     const hidden = new Set((await pool.query('SELECT product_id FROM bot_products WHERE bot_id=$1 AND hidden', [req.bot.id])).rows.map(r => r.product_id));
-    // bulk / dup_alert tell the website this server knows "Add many plans" and the Duplicate alert switch (with the owner's last choice).
-    res.json({ limits: OWN_LIMITS, bulk: true, dup_alert: req.bot.own_dup_alert !== false, products: products.rows.map(p => ({ id: p.id, name: p.name, hidden: hidden.has(p.id),
+    // key_history tells the website this server has View keys with sold keys and "Your stock" on shop plans; bulk / dup_alert tell the website this server knows "Add many plans" and the Duplicate alert switch (with the owner's last choice).
+    res.json({ limits: OWN_LIMITS, bulk: true, key_history: true, dup_alert: req.bot.own_dup_alert !== false, products: products.rows.map(p => ({ id: p.id, name: p.name, hidden: hidden.has(p.id),
       plans: plans.rows.filter(pl => pl.product_id === p.id).map(pl => ({ id: pl.id, label: pl.label, price: Number(pl.price_paise) / 100, stock: Number(pl.stock), sold: Number(pl.sold) })) })) });
   });
   // A new product starts with its first plan and that plan's selling price; keys are added afterwards.
@@ -119,6 +134,7 @@ export function ownStockRoutes(router, pool, { logEvent }) {
     await transaction(pool, async client => {
       const ids = (await client.query('SELECT id FROM bot_own_plans WHERE product_id=$1', [p.id])).rows.map(r => r.id);
       await forget(client, req.bot.id, ids, p.id);
+      await client.query('DELETE FROM bot_own_keys WHERE bot_id=$1 AND plan_id = ANY($2::uuid[])', [req.bot.id, ids]);
       await client.query('DELETE FROM bot_own_products WHERE id=$1', [p.id]);   // its plans and unsold keys go with it; delivered keys stay in each customer's My Keys
       await logEvent(client, req.bot.id, `Own product deleted: ${p.name}`);
       await audit(client, req, 'bot_own_product_delete', 'hosted_bot', req.bot.id, { name: p.name });
@@ -165,6 +181,7 @@ export function ownStockRoutes(router, pool, { logEvent }) {
     const pl = await plan(req.bot, req.params.planId);
     await transaction(pool, async client => {
       await forget(client, req.bot.id, [pl.id]);
+      await client.query('DELETE FROM bot_own_keys WHERE bot_id=$1 AND plan_id=$2', [req.bot.id, pl.id]);
       await client.query('DELETE FROM bot_own_plans WHERE id=$1', [pl.id]);
       await logEvent(client, req.bot.id, `Own plan deleted: ${pl.product_name} — ${pl.label}`);
     });
@@ -175,7 +192,7 @@ export function ownStockRoutes(router, pool, { logEvent }) {
   //   false  duplicates are allowed: every typed line is added as it is;
   //   absent (an older website) a key this plan already holds unsold is skipped, as before.
   router.post('/ctl/own/plans/:planId/keys', async (req, res) => {
-    const pl = await plan(req.bot, req.params.planId);
+    const pl = await stockPlan(req.bot, req.params.planId);
     const input = z.object({ keys: z.array(z.string().max(2000)).max(OWN_LIMITS.upload * 2), dup_alert: z.boolean().optional() }).strict().parse(req.body);
     const alert = input.dup_alert;
     const keys = cleanKeys(input.keys, alert !== undefined);
@@ -184,7 +201,7 @@ export function ownStockRoutes(router, pool, { logEvent }) {
       // One upload at a time per bot, so two uploads cannot slip the same key past the alert.
       await client.query('SELECT id FROM hosted_bots WHERE id=$1 FOR UPDATE', [req.bot.id]);
       await client.query('SELECT id FROM bot_own_plans WHERE id=$1 FOR UPDATE', [pl.id]);
-      const unsold = (await client.query('SELECT key_text FROM bot_own_keys WHERE plan_id=$1 AND purchase_id IS NULL', [pl.id])).rows.map(r => r.key_text);
+      const unsold = (await client.query('SELECT key_text FROM bot_own_keys WHERE bot_id=$2 AND plan_id=$1 AND purchase_id IS NULL', [pl.id, req.bot.id])).rows.map(r => r.key_text);
       if (alert) {
         const duplicates = await findDuplicates(client, req.bot.id, keys);
         if (duplicates.length) return { added: 0, skipped: 0, stock: unsold.length, duplicates };
@@ -200,21 +217,54 @@ export function ownStockRoutes(router, pool, { logEvent }) {
   });
   // The unsold keys, oldest first (the order they are sold in). A delivered key is not listed: it belongs to its buyer.
   router.get('/ctl/own/plans/:planId/keys', async (req, res) => {
-    const pl = await plan(req.bot, req.params.planId);
-    const rows = await pool.query('SELECT id,key_text FROM bot_own_keys WHERE plan_id=$1 AND purchase_id IS NULL ORDER BY id LIMIT 500', [pl.id]);
+    const pl = await stockPlan(req.bot, req.params.planId);
+    const rows = await pool.query('SELECT id,key_text FROM bot_own_keys WHERE bot_id=$2 AND plan_id=$1 AND purchase_id IS NULL ORDER BY id LIMIT 500', [pl.id, req.bot.id]);
     res.json({ keys: rows.rows.map(r => ({ id: String(r.id), key: r.key_text })) });
   });
+  // View keys: every key of one plan, a page at a time. Keys still in stock come first, oldest first (the order they are sold in);
+  // under them the sold keys, newest sale first, each with when it was sold and who bought it.
+  router.get('/ctl/own/plans/:planId/history', async (req, res) => {
+    const pl = await stockPlan(req.bot, req.params.planId);
+    const { page, limit } = z.object({ page: z.coerce.number().int().min(1).max(100000).default(1), limit: z.coerce.number().int().min(1).max(100).default(20) }).parse(req.query);
+    const n = (await pool.query(`SELECT count(*) FILTER (WHERE purchase_id IS NULL) AS available,count(*) FILTER (WHERE purchase_id IS NOT NULL) AS sold
+      FROM bot_own_keys WHERE bot_id=$1 AND plan_id=$2`, [req.bot.id, pl.id])).rows[0];
+    const rows = await pool.query(`SELECT k.id,k.key_text,k.created_at,k.sold_at,k.purchase_id,p.tg_user_id,p.price_paise,p.paid_by,u.name,u.username
+      FROM bot_own_keys k LEFT JOIN bot_purchases p ON p.id=k.purchase_id LEFT JOIN bot_users u ON u.bot_id=k.bot_id AND u.tg_user_id=p.tg_user_id
+      WHERE k.bot_id=$1 AND k.plan_id=$2
+      ORDER BY (k.purchase_id IS NOT NULL),CASE WHEN k.purchase_id IS NULL THEN k.id END,k.sold_at DESC NULLS LAST,k.id DESC LIMIT $3 OFFSET $4`, [req.bot.id, pl.id, limit, (page - 1) * limit]);
+    res.json({ product: pl.product_name, plan: pl.label, available: Number(n.available), sold: Number(n.sold), total: Number(n.available) + Number(n.sold), page, limit, clear_sold: true,
+      keys: rows.rows.map(r => (r.purchase_id
+        ? { id: String(r.id), key: r.key_text, sold: true, added_at: r.created_at, sold_at: r.sold_at, user_id: r.tg_user_id == null ? '' : String(r.tg_user_id), name: r.name ?? '', username: r.username ?? '',
+          price: Number(r.price_paise ?? 0) / 100, paid_by: r.paid_by ?? '' }
+        : { id: String(r.id), key: r.key_text, sold: false, added_at: r.created_at })) });
+  });
   router.delete('/ctl/own/plans/:planId/keys', async (req, res) => {
-    const pl = await plan(req.bot, req.params.planId);
+    const pl = await stockPlan(req.bot, req.params.planId);
     if (req.query.all !== 'yes') throw new ApiError(400, 'Confirm removing all unsold keys');
-    const gone = await pool.query('DELETE FROM bot_own_keys WHERE plan_id=$1 AND purchase_id IS NULL', [pl.id]);
+    const gone = await pool.query('DELETE FROM bot_own_keys WHERE bot_id=$2 AND plan_id=$1 AND purchase_id IS NULL', [pl.id, req.bot.id]);
     if (gone.rowCount) await logEvent(pool, req.bot.id, `${gone.rowCount} unsold key(s) removed from your own stock: ${pl.product_name} — ${pl.label}`);
     res.json({ removed: gone.rowCount });
   });
-  router.delete('/ctl/own/plans/:planId/keys/:kid', async (req, res) => {
-    const pl = await plan(req.bot, req.params.planId);
+  // Clear sold keys (owner's rule 2026-12-21): the sold keys of a plan only fill the list, so the bot owner may clear one or all of them.
+  // Only this stock list forgets them: each buyer keeps the key in My Keys, and sales, orders and counts stay as they are.
+  router.delete('/ctl/own/plans/:planId/sold', async (req, res) => {
+    const pl = await stockPlan(req.bot, req.params.planId);
+    if (req.query.all !== 'yes') throw new ApiError(400, 'Confirm clearing all sold keys');
+    const gone = await pool.query('DELETE FROM bot_own_keys WHERE bot_id=$2 AND plan_id=$1 AND purchase_id IS NOT NULL', [pl.id, req.bot.id]);
+    if (gone.rowCount) await logEvent(pool, req.bot.id, `${gone.rowCount} sold key(s) cleared from your stock list: ${pl.product_name} — ${pl.label}`);
+    res.json({ removed: gone.rowCount });
+  });
+  router.delete('/ctl/own/plans/:planId/sold/:kid', async (req, res) => {
+    const pl = await stockPlan(req.bot, req.params.planId);
     const kid = z.string().regex(/^\d{1,18}$/).parse(req.params.kid);
-    const gone = await pool.query('DELETE FROM bot_own_keys WHERE id=$1 AND plan_id=$2 AND purchase_id IS NULL', [kid, pl.id]);
+    const gone = await pool.query('DELETE FROM bot_own_keys WHERE id=$1 AND plan_id=$2 AND bot_id=$3 AND purchase_id IS NOT NULL', [kid, pl.id, req.bot.id]);
+    if (!gone.rowCount) throw new ApiError(409, 'This key is not in the sold list any more');
+    res.status(204).end();
+  });
+  router.delete('/ctl/own/plans/:planId/keys/:kid', async (req, res) => {
+    const pl = await stockPlan(req.bot, req.params.planId);
+    const kid = z.string().regex(/^\d{1,18}$/).parse(req.params.kid);
+    const gone = await pool.query('DELETE FROM bot_own_keys WHERE id=$1 AND plan_id=$2 AND bot_id=$3 AND purchase_id IS NULL', [kid, pl.id, req.bot.id]);
     if (!gone.rowCount) throw new ApiError(409, 'This key was just sold or is already removed');
     res.status(204).end();
   });

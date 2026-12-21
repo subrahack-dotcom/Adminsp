@@ -470,6 +470,7 @@ test('a picked plan offers Pay with Wallet and Pay with UPI; UPI shows a QR for 
   const gw = t.fetcher.gateway; gw.key = 'owner-panelpay-key';
   const last = method => t.fetcher.of(method).at(-1).body;
   const planId = t.product.plans[0].id;
+  await write(t.agent, 'put', '/api/admin/settings', { inr_per_usd: 15 }).expect(200);   // the plan costs the bot owner ₹30, under the prices below
   await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/plans/${planId}`, { price: 40, reseller_price: 35 }).expect(200);
   await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/settings`, { values: { fampay_api_key: 'owner-panelpay-key', payment_provider: 'fampay' } }).expect(200);
   await t.update(t.text('/start')).expect(200);
@@ -788,6 +789,62 @@ plain('a coupon takes its percent off the price', () => {
   assert.equal(couponPricePaise(12000, 10), 10800); assert.equal(couponPricePaise(999, 15), 849); assert.equal(couponPricePaise(5000, 100), 0); assert.equal(couponPricePaise(5000, 0), 5000);
 });
 
+test('Your stock: keys the bot owner uploaded for a shop plan are sold first and cost the owner nothing; when none is left the key is ordered from the shop; View keys lists keys in stock first, then the sold ones with their buyer', async () => {
+  const t = await hostedBot();
+  const lastEdit = () => t.fetcher.of('editMessageText').at(-1).body;
+  const sent = () => t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id).at(-1).body.text;
+  const planId = t.product.plans[0].id; const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const keys = `${base}/ctl/own/plans/${planId}/keys`, history = `${base}/ctl/own/plans/${planId}/history`;
+  const stock = async () => { const body = (await t.as.get(`${base}/ctl/products`).expect(200)).body; assert.equal(body.key_history, true); return body.products.find(p => p.pid === t.product.id).plans[0].stock; };
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 120, reseller_price: 100 }).expect(200);
+  assert.equal(await stock(), 0);
+  assert.deepEqual((await t.as.post(keys, { keys: ['MINE-1', 'MINE-2'], dup_alert: true }).expect(201)).body, { added: 2, skipped: 0, stock: 2 });
+  assert.equal(await stock(), 2);
+  // A plan that is not in this bot's shop takes no keys.
+  await t.as.post(`${base}/ctl/own/plans/11111111-1111-4111-8111-111111111111/keys`, { keys: ['X'] }).expect(404);
+  await t.update(t.text('/start')).expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  const buy = async () => { await t.update(t.press(`plan:${planId}`)).expect(200); await t.update(t.press(confirmButton(lastEdit()))).expect(200); return sent(); };
+  // The first two sales give the owner's own keys, oldest first: the customer pays, the owner's shop wallet ($9) is not touched.
+  assert.match(await buy(), /🔑 Key: <code>MINE-1<\/code>/);
+  assert.equal(await walletOf(t, t.from.id), 38000); assert.equal(await sellerCents(t), 900);
+  assert.match(await buy(), /🔑 Key: <code>MINE-2<\/code>/);
+  assert.equal(await walletOf(t, t.from.id), 26000); assert.equal(await sellerCents(t), 900); assert.equal(await stock(), 0);
+  // None left: the very next sale is ordered from the shop as before, at the owner's price ($2), and the customer sees the same message.
+  assert.match(await buy(), /^✅ Payment Successful!\n\n🎮 Game: [^\n]+\n\n⏳ Duration: [^\n]+\n\n📦Quantity :1\n\n🔑 Key: <code>KEY-1<\/code>/);
+  assert.equal(await walletOf(t, t.from.id), 14000); assert.equal(await sellerCents(t), 700);
+  assert.deepEqual((await t.pool.query('SELECT own_stock FROM bot_purchases WHERE bot_id=$1 ORDER BY created_at', [t.bot.id])).rows.map(r => r.own_stock), [true, true, false]);
+  // View keys: keys in stock on top (oldest first), sold keys under them (newest sale first) with when and who.
+  await t.as.post(keys, { keys: ['MINE-3', 'MINE-4'], dup_alert: true }).expect(201);
+  const seen = (await t.as.get(history).expect(200)).body;
+  assert.deepEqual([seen.available, seen.sold, seen.total, seen.page, seen.limit], [2, 2, 4, 1, 20]);
+  assert.deepEqual(seen.keys.map(k => [k.key, k.sold]), [['MINE-3', false], ['MINE-4', false], ['MINE-2', true], ['MINE-1', true]]);
+  const sold = seen.keys[3];
+  assert.deepEqual([sold.user_id, sold.name, sold.username, sold.price, sold.paid_by], ['555000111', 'Asha', 'asha_k', 120, 'wallet']);
+  assert.ok(Date.now() - new Date(sold.sold_at).getTime() < 60000);
+  assert.equal(seen.keys[0].sold_at, undefined);
+  // A page at a time.
+  const second = (await t.as.get(`${history}?page=2&limit=3`).expect(200)).body;
+  assert.deepEqual([second.keys.map(k => k.key), second.total, second.page], [['MINE-1'], 4, 2]);
+  // A sold key is a duplicate for the Duplicate alert, and only an unsold key can be removed.
+  assert.deepEqual((await t.as.post(keys, { keys: ['mine-1'], dup_alert: true }).expect(200)).body.duplicates, [{ key: 'mine-1', kind: 'stock', where: 'Already in Windows Key — 1 Day (sold)' }]);
+  await t.as.del(`${keys}/${sold.id}`).expect(409);
+  await t.as.del(`${keys}/${seen.keys[0].id}`).expect(204);
+  assert.equal(await stock(), 1);
+  // Sold keys can be cleared from the list, one or all after an explicit yes; a key in stock is not touched and the buyer keeps the key.
+  const soldPath = `${base}/ctl/own/plans/${planId}/sold`;
+  await t.as.del(`${soldPath}/${seen.keys[1].id}`).expect(409);   // MINE-4 is still in stock
+  await t.as.del(`${soldPath}/${sold.id}`).expect(204);
+  await t.as.del(`${soldPath}/${sold.id}`).expect(409);
+  assert.deepEqual((await t.as.get(history).expect(200)).body.keys.map(k => [k.key, k.sold]), [['MINE-4', false], ['MINE-2', true]]);
+  await t.as.del(soldPath).expect(400);
+  assert.deepEqual((await t.as.del(`${soldPath}?all=yes`).expect(200)).body, { removed: 1 });
+  const left = (await t.as.get(history).expect(200)).body;
+  assert.deepEqual([left.available, left.sold, left.clear_sold, left.keys.map(k => k.key)], [1, 0, true, ['MINE-4']]);
+  assert.deepEqual((await t.pool.query("SELECT key_text FROM bot_purchases WHERE bot_id=$1 AND status='completed' ORDER BY created_at", [t.bot.id])).rows.map(r => r.key_text), ['MINE-1', 'MINE-2', 'KEY-1']);
+  assert.equal((await t.as.get(`${base}/ctl/products`).expect(200)).body.products.find(p => p.pid === t.product.id).plans[0].sold, 3);
+});
+
 test('Pay with Wallet takes the price once, delivers a key from own stock through the owner\'s account, and refunds when no key can be given', async () => {
   const t = await hostedBot();
   const lastEdit = () => t.fetcher.of('editMessageText').at(-1).body;
@@ -848,6 +905,7 @@ test('a UPI payment for a plan delivers its key as soon as the money arrives, on
   const t = await hostedBot();
   const gw = t.fetcher.gateway; gw.key = 'owner-panelpay-key';
   const planId = t.product.plans[0].id;
+  await write(t.agent, 'put', '/api/admin/settings', { inr_per_usd: 15 }).expect(200);   // the plan costs the bot owner ₹30, under the prices below
   await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/plans/${planId}`, { price: 40, reseller_price: 35 }).expect(200);
   await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/settings`, { values: { fampay_api_key: 'owner-panelpay-key', payment_provider: 'fampay' } }).expect(200);
   await t.update(t.text('/start')).expect(200);
@@ -869,6 +927,7 @@ test('a QR payment is checked by itself: only that very QR, paid with the exact 
   const t = await hostedBot();
   const fam = t.fetcher.fam; fam.key = 'owner-famgateway-key';
   const planId = t.product.plans[0].id; const base = `/api/me/hosting/bots/${t.bot.id}`;
+  await write(t.agent, 'put', '/api/admin/settings', { inr_per_usd: 15 }).expect(200);   // the plan costs the bot owner ₹30, under the prices below
   await t.as.post(`${base}/ctl/plans/${planId}`, { price: 40, reseller_price: 35 }).expect(200);
   await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/famgateway`, { on: true }).expect(200);
   await t.as.post(`${base}/ctl/settings`, { values: { famgateway_api_key: 'owner-famgateway-key' } }).expect(200);

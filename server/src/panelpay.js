@@ -26,6 +26,20 @@ const rupeeText = paise => (Number(paise) / 100).toFixed(2);
 const toPaise = value => (/^\d{1,9}(\.\d{1,2})?$/.test(String(value ?? '')) ? Math.round(Number(value) * 100) : null);
 
 /**
+ * Compares the amounts a captured order's reply names (`amount`, `payable_amount`) with the amount asked, in paise:
+ * 'match' only when at least one can be read and every one read is exactly the amount asked; else 'no_amount' or 'amount_mismatch'.
+ */
+export function amountVerdict(order, amountPaise) {
+  const named = [order?.amount, order?.payable_amount].filter(v => v !== undefined && v !== null && v !== '');
+  const seen = named.map(toPaise);
+  if (!seen.length || seen.some(v => v === null)) return 'no_amount';
+  const asked = Number(amountPaise);
+  return Number.isSafeInteger(asked) && asked > 0 && seen.every(v => v === asked) ? 'match' : 'amount_mismatch';
+}
+// Orders already reported in the log, so a payment that is asked about every few seconds is logged once.
+const warned = new Set();
+
+/**
  * Orders on one PanelPay account (the key decides whose FamPay receives the money).
  * The documentation names `payment_url`, the `ord_…` id and the words "captured" and `late_payment`, and says a
  * reply carries a UPI link without naming its field, so the link is recognised by its `upi://pay?` shape wherever it sits.
@@ -72,12 +86,17 @@ export function createPanelPay(key, fetcher) {
       if (!id || (!url && !upi)) throw new PanelPayError('bad_reply', `${id ? 'no payment link or UPI link' : 'no order id'} in the gateway reply; ${fields(o)}`);
       return { orderId: id, paymentUrl: url, upiLink: upi, note: upi ? '' : `no UPI link in the gateway reply; ${fields(o)}` };
     },
-    // 'paid' only when the gateway says the order was captured, for this order and this amount.
+    // 'paid' only when the gateway says the order was captured, for this order, and names exactly this amount.
+    // Owner's rule (2026-12-21): a reply without a readable amount is never paid; the payment waits and the owner's log says why.
     async check(id, amountPaise) {
       const o = await call(`/orders/${encodeURIComponent(id)}`);
       const status = String(o.status ?? '').toLowerCase();
-      const seen = o.amount === undefined ? null : toPaise(o.amount);
-      if ((status === 'captured' || status === 'paid') && orderId(o) === id && (o.amount === undefined || seen === Number(amountPaise))) return 'paid';
+      if ((status === 'captured' || status === 'paid') && orderId(o) === id) {
+        const verdict = amountVerdict(o, amountPaise);
+        if (verdict === 'match') return 'paid';
+        if (!warned.has(id)) { if (warned.size >= 500) warned.clear(); warned.add(id); console.error(`panelpay_${verdict} order=${id}; ${fields(o)}`); }
+        return 'pending';
+      }
       return ['expired', 'late_payment', 'cancelled', 'failed'].includes(status) ? 'expired' : 'pending';
     },
   };
