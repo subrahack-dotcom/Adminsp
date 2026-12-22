@@ -12,6 +12,22 @@ function minutesLeft(text, now = Date.now()) {
   return left >= 1 ? Math.min(60, left) : 10;
 }
 
+/**
+ * The gateway's own payment page for one order, or '' when none is known. Owner's report (2026-12-22): UPI apps refuse a
+ * payment opened from a bare `upi://` link on another website ("declined for security reasons"), while the gateway's own
+ * page takes the same payment. A page address the reply names is used only when it is on famgateway.in; else the page is
+ * built from the order id, as the owner's earlier bot did (`fg_…` ids only).
+ */
+export function famPayPage(reply, id) {
+  const top = reply && typeof reply === 'object' ? reply : {};
+  const d = top.data && typeof top.data === 'object' ? top.data : {};
+  for (const name of ['checkout_url', 'checkoutUrl', 'payment_url', 'pay_url', 'pay_page', 'url']) {
+    const value = d[name] ?? top[name];
+    if (typeof value === 'string' && /^https:\/\/famgateway\.in\/[^\s]{1,900}$/.test(value)) return value;
+  }
+  return /^(fg_|FG)[A-Za-z0-9_-]{1,60}$/.test(String(id ?? '')) ? `${FAMGATEWAY}/pay.php?order_id=${encodeURIComponent(id)}` : '';
+}
+
 const PAID = ['success', 'paid', 'completed'];
 const DEAD = ['expired', 'cancelled', 'failed'];
 /**
@@ -56,7 +72,8 @@ export function createFamGateway(key, fetcher) {
       const upi = /^upi:\/\/pay\/?\?[^\s]{1,1500}$/i.test(String(d.upi_intent ?? '')) ? String(d.upi_intent) : '';
       const missing = !/^[A-Za-z0-9_-]{4,64}$/.test(id) ? 'no order id' : !paise ? 'no amount to pay' : !upi ? 'no UPI link' : '';
       if (missing) throw new GatewayError('bad_reply', `${missing} in the gateway reply; reply fields: ${Object.keys(d).slice(0, 25).join(', ').slice(0, 300)}`);
-      return { orderId: id, amountPaise: paise, paymentUrl: '', upiLink: upi, note: '', minutes: minutesLeft(d.expires_at_ist) };
+      // `pageUrl` is kept apart from `paymentUrl`: only a hosted bot's Pay by link button uses it (see bot/deposits.js).
+      return { orderId: id, amountPaise: paise, paymentUrl: '', pageUrl: famPayPage(body, id), upiLink: upi, note: '', minutes: minutesLeft(d.expires_at_ist) };
     },
     // 'paid' only when the gateway reports success with a bank reference, for this very order and exactly this amount.
     async check(id, amountPaise) {

@@ -473,7 +473,7 @@ test('when the admin switches FamGateway on for a bot, PanelPay is hidden and Ad
   const pay = last('sendPhoto');
   assert.match(pay.caption, /Total Amount: <b>₹50\.03<\/b>/); assert.match(pay.caption, /Ref ID: <code>fg_T1<\/code>/); assert.match(pay.caption, /Pay exactly <b>₹50\.03<\/b>/);
   const depositId = (await t.pool.query("SELECT id FROM bot_deposits WHERE gateway='famgateway'")).rows[0].id;
-  assert.deepEqual(pay.reply_markup.inline_keyboard.map(r => r.map(b => [b.text, b.url])), [[['Pay by link ↗', `${BASE}/pay/${depositId}`]]]);   // only Pay by link sits under the QR
+  assert.deepEqual(pay.reply_markup.inline_keyboard.map(r => r.map(b => [b.text, b.url])), [[['Pay by link ↗', 'https://famgateway.in/pay.php?order_id=fg_T1']]]);   // only Pay by link sits under the QR, and it opens the gateway's own page
   // Not paid yet, success without a bank reference, or a wrong amount: nothing is added.
   await t.update(t.press(`dep:${depositId}`)).expect(200);
   assert.equal(await wallet(), '0');
@@ -1007,10 +1007,11 @@ test('a QR payment is checked by itself: only that very QR, paid with the exact 
   const open = async () => { await t.update(t.press(`payu:${planId}`)).expect(200); return (await t.pool.query('SELECT * FROM bot_deposits ORDER BY created_at DESC,id LIMIT 1')).rows[0]; };
   await t.as.post(`${base}/ctl/settings`, { values: { pay_link: '1' } }).expect(200);   // the owner turned the Pay by link button on
 
-  // Under the QR sits only Pay by link; this gateway has no page of its own, so the link is this server's page, which opens the UPI app. It promises five minutes.
+  // Under the QR sits only Pay by link, which opens the gateway's own payment page (UPI apps refuse a bare UPI link opened from a website). It promises five minutes.
   const first = await open();
   const qr = t.fetcher.of('sendPhoto').at(-1).body;
-  assert.deepEqual(qr.reply_markup.inline_keyboard, [[{ text: 'Pay by link ↗', url: `${BASE}/pay/${first.id}`, style: 'success' }]]);
+  assert.deepEqual(qr.reply_markup.inline_keyboard, [[{ text: 'Pay by link ↗', url: `https://famgateway.in/pay.php?order_id=${first.gateway_order_id}`, style: 'success' }]]);
+  // This server's own page for the same payment still answers.
   const linkPage = await t.api.get(`/pay/${first.id}`).expect(200);
   assert.ok(linkPage.text.includes(`href="${first.upi_link.replaceAll('&', '&amp;')}"`)); assert.match(linkPage.text, /Pay ₹40\.00/);
   // Some UPI apps refuse a payment opened from a link, so the page carries the same QR to save and scan from the gallery.

@@ -1,29 +1,29 @@
 [
  {
   "capability": "website code (TanStack Start: routes, components, styles, tests)",
-  "source": "archive root",
-  "outcome": "copied into this project; this project's TanStack versions kept",
+  "source": "archive frontend/",
+  "outcome": "copy into this project; this project's TanStack versions kept",
   "status": "verified",
-  "next_action": "none (build OK, 243 website tests pass, sign-in page renders at phone size)"
+  "next_action": "none (build OK, typecheck clean, 245 website tests pass, sign-in page renders at phone size)"
  },
  {
   "capability": "API server + Telegram bot runtime (Express, long-running)",
   "source": "archive server/",
-  "outcome": "kept unchanged as files in server/; runs outside Lovable on the owner's Railway host",
+  "outcome": "kept unchanged as files in server/; cannot run on Lovable hosting (needs a long-running process), runs on the owner's existing host",
   "status": "preserved",
-  "next_action": "owner redeploys server/ on Railway for unreleased server versions"
+  "next_action": "owner redeploys server/ on their host for server versions newer than the live one"
  },
  {
   "capability": "database schema (PostgreSQL, 62 migrations in server/src/db/migrations)",
-  "source": "Railway Postgres (per archive notes)",
-  "outcome": "stays on Railway by the owner's explicit answer (2026-12-21); Lovable Cloud not used",
+  "source": "owner's existing Postgres (per archive notes: Railway)",
+  "outcome": "stays on Railway by the owner's explicit answer (2026-12-22); Lovable Cloud not used",
   "status": "accepted",
   "next_action": "none"
  },
  {
   "capability": "records",
-  "source": "Railway Postgres (per archive notes)",
-  "outcome": "stays on Railway by the owner's explicit answer (2026-12-21); Lovable Cloud not used",
+  "source": "owner's existing Postgres; no export in the archive",
+  "outcome": "stays on Railway by the owner's explicit answer (2026-12-22); Lovable Cloud not used",
   "status": "accepted",
   "next_action": "none"
  },
@@ -32,7 +32,7 @@
   "source": "API server",
   "outcome": "kept; website signs in through the server",
   "status": "pending",
-  "next_action": "owner signs in to confirm (a wrong login is correctly refused by the server through the website)"
+  "next_action": "owner signs in to confirm"
  },
  {
   "capability": "authorization (admin, manager, seller, sub-seller roles)",
@@ -42,8 +42,8 @@
   "next_action": "none"
  },
  {
-  "capability": "uploaded file bytes / media (welcome sound pointer, fonts, push icons)",
-  "source": "archive public/ and src/assets",
+  "capability": "uploaded file bytes / media (welcome sound, fonts, push icons, role banners)",
+  "source": "archive",
   "outcome": "fonts and icons copied; welcome sound re-hosted as an asset of this project",
   "status": "migrated",
   "next_action": "hear it on a real sign-in"
@@ -65,7 +65,7 @@
  {
   "capability": "secrets BACKEND_URL, SESSION_SECRET",
   "source": "owner",
-  "outcome": "SESSION_SECRET newly generated; BACKEND_URL set to the server address named in the archive notes",
+  "outcome": "SESSION_SECRET newly generated; BACKEND_URL set to the server address named in the archive notes (answers /health)",
   "status": "set",
   "next_action": "owner confirms the server address is right"
  },
@@ -79,7 +79,7 @@
  {
   "capability": "verification",
   "source": "-",
-  "outcome": "build OK; 243 website tests pass; sign-in page checked in browser and reaches the live server; server tests not run here (need a Postgres)",
+  "outcome": "build OK; typecheck clean; 245 website tests pass; sign-in page checked in browser; server address answers /health with version 2026-12-18.price-changes-1 (archive server/ is 2026-12-22.pay-link-switch-1); no login attempted; server tests not run here",
   "status": "pending",
   "next_action": "signed-in screens need the owner signing in"
  }

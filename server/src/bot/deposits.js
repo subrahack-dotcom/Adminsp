@@ -106,7 +106,8 @@ export async function openDeposit(pool, fetcher, bot, user, amountPaise, note = 
   const deposit = (await pool.query(`INSERT INTO bot_deposits(id,bot_id,tg_user_id,amount_paise,gateway_order_id,expires_at,gateway,upi_link)
     VALUES ($1,$2,$3,$4,$5,now()+make_interval(mins => $6),$7,$8) RETURNING *`, [id, bot.id, user.tg_user_id, paise, made.orderId, minutes, kind, isUpiLink(made.upiLink) ? made.upiLink : null])).rows[0];
   await queueAlert(pool, bot.id, 'deposit', deposit.id, deposit.tg_user_id, { amount_paise: deposit.amount_paise, reference: deposit.gateway_order_id, note });
-  return { deposit, paymentUrl: made.paymentUrl, upiLink: made.upiLink, note: made.note, minutes };
+  // famgateway.in: the Pay by link button opens the gateway's own payment page, not a bare UPI link (UPI apps refuse those).
+  return { deposit, paymentUrl: made.paymentUrl || made.pageUrl || '', upiLink: made.upiLink, note: made.note, minutes };
 }
 
 /** Adds the money to the customer's wallet exactly once; a second confirmation changes nothing. */
