@@ -267,3 +267,22 @@ describe("Admin → Bot Hosting → Default design for new bots", () => {
     expect(mocks.toast).toHaveBeenCalledWith("Default design saved. Every bot created from now on starts with it.", "ok");
   });
 });
+
+// Mirrors the "Key message" of server/src/bot/design.js: a plain message, no buttons, and {key} must stay.
+describe("the key message", () => {
+  const keyText = "Paid!\nKey: <code>{key}</code>";
+  const key: DesignScreen = { id: "key", title: "Key message", note: "Sent with the key.", max_text: 1500, text: keyText, rows: [], custom: false, default_text: keyText, default_rows: [],
+    fields: [{ key: "key", help: "the key the customer bought", sample: "ABCD-1234" }], locked: [], opens: {}, sample_rows: [], no_buttons: true, must: ["key"] };
+  it("can be saved without any button, but never without {key}", () => {
+    const d = draftOf(key.text, key.rows, key.default_rows);
+    expect(screenProblem(key, d)).toBeNull();
+    expect(screenProblem(key, { ...d, text: "Thank you!" })).toBe("Keep {key} in the Key message, so your customer still gets it");
+  });
+  it("shows the message editor and no button editor", () => {
+    show({ ...data, screens: [key] });
+    expect(screen.getByTestId("design-preview-text").textContent).toBe("Paid!\nKey: ABCD-1234");
+    expect(screen.queryByText("🔘 Buttons")).toBeNull();
+    expect(screen.queryByText("➕ Add a link button")).toBeNull();
+    expect(screen.getByText("This message has no buttons under it.")).toBeTruthy();
+  });
+});

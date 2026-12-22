@@ -6,7 +6,7 @@ import { adminApi, portalApi } from "@/lib/admin-auth.functions";
 
 export type PageId =
   | "a-home" | "a-users" | "a-prod" | "a-keys" | "a-dep" | "a-host" | "a-mgr"
-  | "a-api" | "a-src" | "a-reset" | "a-set" | "a-log" | "a-acct" | "a-cp" | "a-comp" | "a-notif";
+  | "a-api" | "a-src" | "a-reset" | "a-set" | "a-log" | "a-acct" | "a-cp" | "a-comp" | "a-notif" | "a-presets";
 export type IconName =
   | "key" | "save" | "api" | "gear" | "empty" | "price" | "deposit" | "user" | "clock" | "warn" | "users" | "box"
   | "reset" | "log" | "bank" | "coins" | "check" | "trash" | "plus" | "cross" | "edit" | "test" | "catalog" | "wallet";

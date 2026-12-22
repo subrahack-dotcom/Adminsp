@@ -1,7 +1,5 @@
-import welcomeAudio from "@/assets/welcome.mp3.asset.json";
-
-// The welcome sound is a hosted asset, not a file in the repository.
-const WELCOME_AUDIO_URL = welcomeAudio.url;
+// The welcome sound is a plain file in public/media/, served from the site itself.
+const WELCOME_AUDIO_URL = "/media/welcome.mp3";
 
 type GreetingAudio = Pick<HTMLAudioElement, "pause" | "play" | "currentTime">;
 

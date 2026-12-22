@@ -13,6 +13,7 @@ import { describeDbError } from './db/pool.js';
 import { usersRouter } from './routes/users.js';
 import { productsRouter, stockRouter } from './routes/products.js';
 import { masterPresetsRouter } from './master-presets.js';
+import { adminPresetsRouter } from './admin-presets.js';
 import { depositsRouter } from './routes/deposits.js';
 import { keysRouter, apiMonitorRouter } from './routes/keys.js';
 import { salesRouter } from './routes/sales.js';
@@ -50,6 +51,8 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.post('/api/webhooks/famgateway', ...paymentWebhook(pool, env));
   // The one request that carries a file: an old bot's backup, read by the main admin only (checked in its route).
   app.use(/^\/api\/admin\/hosted-bots\/[0-9a-f-]{36}\/import-file$/, express.json({ limit: '12mb', strict: true }));
+  // A preset built on the Presets page carries a price for every plan of the shop (main admin only, checked in its route).
+  app.use('/api/admin/presets', express.json({ limit: '1mb', strict: true }));
   app.use(express.json({ limit: '64kb', strict: true }));
   app.use(cookieParser());
   // version changes with every server release so a redeploy can be confirmed from outside; commit comes from Railway when it builds from GitHub.
@@ -91,6 +94,7 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.use('/api/admin/orders', allow(), adminOrdersRouter(pool, fetcher));
   app.use('/api/admin/users', allow('users'), usersRouter(pool, allow));
   app.use('/api/admin/price-presets', allow(), masterPresetsRouter(pool));
+  app.use('/api/admin/presets', allow(), adminPresetsRouter(pool));
   app.use('/api/admin/products', allow('products'), productsRouter(pool));
   app.use('/api/admin/stock', allow('products'), stockRouter(pool));
   app.use('/api/admin/deposits', allow('deposits'), depositsRouter(pool));

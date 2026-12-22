@@ -2,6 +2,7 @@ import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
 import { SCREENS, cleanDesign, designHtml, screenKeyboard, screenLook, screenText } from '../src/bot/design.js';
+import { keyLines } from '../src/bot/screens.js';
 import { createUser, closeAll, harness, REAL, write } from './helper.js';
 
 after(closeAll);
@@ -147,7 +148,7 @@ const names = call => call.body.reply_markup.inline_keyboard.map(row => row.map(
 test("the Design page starts from the standard design, and a saved design is what the bot's customers see", async () => {
   const t = await shop();
   const view = (await t.as.get(`${t.base}/ctl/design`).expect(200)).body;
-  assert.deepEqual(view.screens.map(s => s.id), ['menu', 'shop', 'product', 'profile', 'addbal', 'ref', 'spin', 'howto', 'support', 'keys', 'orders', 'top', 'svcs', 'reseller']);
+  assert.deepEqual(view.screens.map(s => s.id), ['menu', 'shop', 'product', 'profile', 'addbal', 'ref', 'spin', 'howto', 'support', 'keys', 'keyline', 'orders', 'top', 'svcs', 'reseller', 'key']);
   const menu = view.screens[0];
   assert.equal(menu.custom, false); assert.equal(menu.text, menu.default_text); assert.deepEqual(menu.rows, menu.default_rows);
   // Untouched: the standard start menu.
@@ -221,7 +222,7 @@ test("the screens behind the menu show in the owner's own design, with the bot's
   await t.press('orders');
   assert.equal(last().text, '📜 <b>ALL HISTORY</b>\n━━━━━━━━━━━━━━━\n\n— 💎 Total spent: ₹0.00 (0 orders)\n— 📥 Total deposited: ₹0.00 (0 deposits)\n\nNo orders or deposits yet.');
   await t.press('keys');
-  assert.equal(last().text, '🔑 <b>MY KEYS</b>\n━━━━━━━━━━━━━━━\n\nNo keys yet. Buy your first product from the shop.');
+  assert.equal(last().text, '🛍️ ━━ MY ORDERS ━━ 🛍️\n\nNo keys yet. Buy your first product from the shop.');
   assert.deepEqual(last().reply_markup.inline_keyboard.map(row => row.map(b => [b.text, b.callback_data])), [[['Glory Status', 'gst']], [['Back', 'profile']]]);
   await t.press('svcs');
   assert.match(last().text, /SERVICES/); assert.match(last().text, /being set up/);
@@ -281,4 +282,39 @@ test("the admin's default design is copied into every bot created afterwards; ol
   assert.equal((await t.as.get(mine).expect(200)).body.screens[0].text, 'Welcome to {shop}, {name}!');
   await t.as.post(mine, { screens: {} }).expect(200);
   assert.equal((await t.as.get(mine).expect(200)).body.screens[0].custom, false);
+});
+
+// Owner's rule (2026-12-22): the key comes as a message of its own with no button under it, and a bot owner may reword it.
+plain('the key message has no buttons, keeps the standard wording until the owner rewrites it, and can never lose the key', async () => {
+  const { purchaseMessage } = await import('../src/bot/screens.js');
+  const outcome = { state: 'completed', purchase: { item: 'Tom & Jerry — 7 Days', key_text: 'K<1>', price_paise: 15000, guild_id: '' } };
+  const standard = purchaseMessage(outcome, {});
+  assert.equal(standard.keyboard, undefined);
+  assert.equal(standard.text, '✅ Payment Successful!\n\n🎮 Game: Tom &amp; Jerry\n\n⏳ Duration: 7 Days\n\n📦Quantity :1\n\n🔑 Key: <code>K&lt;1&gt;</code>\n\n🙏 Thank you for your purchase!');
+  // An item without a plan leaves the plan's line out.
+  assert.equal(purchaseMessage({ ...outcome, purchase: { ...outcome.purchase, item: 'Solo' } }, {}).text, '✅ Payment Successful!\n\n🎮 Game: Solo\n\n📦Quantity :1\n\n🔑 Key: <code>K&lt;1&gt;</code>\n\n🙏 Thank you for your purchase!');
+  const design = cleanDesign({ screens: { key: { text: '<b>{SHOP}</b>\n{product} / {plan} / {paid}\nYour key: <code>{key}</code>', rows: [] } } });
+  const bot = { name: 'Raj Keys', settings: {}, design };
+  const own = purchaseMessage(outcome, {}, { bot });
+  assert.equal(own.text, '<b>RAJ KEYS</b>\nTom &amp; Jerry / 7 Days / ₹150.00\nYour key: <code>K&lt;1&gt;</code>'); assert.equal(own.keyboard, undefined); assert.equal(own.custom, true);
+  // The standard message stays reachable for a design Telegram refuses.
+  assert.equal(purchaseMessage(outcome, {}, { bot, standard: true }).text, standard.text);
+  const refused = (screen, message) => assert.throws(() => cleanDesign({ screens: { key: screen } }), error => error.status === 400 && message.test(error.message));
+  refused({ text: 'Thank you!', rows: [] }, /Keep \{key\} in the Key message/);
+  refused({ text: 'Key: {key}', rows: [[{ id: 'link1', label: 'Channel', color: 'blue', url: 'https://t.me/x' }]] }, /has no buttons/);
+  refused({ text: 'Key: {key}', rows: [[{ id: 'keys', label: 'My Keys', color: 'green' }]] }, /has no buttons/);
+});
+
+plain('My Keys lists every key in the owner\'s MY ORDERS design, and a bot owner can reword each order but never drop the key', () => {
+  const keys = [{ item: 'AimHack Non Root Android — 1 Hour', key_text: 'AMHK-403A-A215-D3B0', guild_id: '', price_paise: 900, created_at: '2026-10-18T18:58:47Z' },
+    { item: 'Gift <Card>', key_text: '6305626837', guild_id: '', price_paise: 1800, created_at: '2026-10-18T10:12:38Z' }];
+  assert.equal(screenLook({}, 'keys').text, '🛍️ ━━ MY ORDERS ━━ 🛍️');
+  assert.deepEqual(keyLines(keys, screenLook({}, 'keyline')), [
+    '🎮 AimHack Non Root Android\n   ⏳ 1 Hour\n   🔑 <code>AMHK-403A-A215-D3B0</code>\n   💰 ₹9.00 │ 📅 2026-10-19 00:28:47\n━━━━━━━━━━━━━━━━━━━━━━',
+    // An item without a plan has no plan line.
+    '🎮 Gift &lt;Card&gt;\n   🔑 <code>6305626837</code>\n   💰 ₹18.00 │ 📅 2026-10-18 15:42:38\n━━━━━━━━━━━━━━━━━━━━━━']);
+  const saved = cleanDesign({ screens: { keyline: { text: '{PRODUCT} ({plan}) = {key} for {paid}', rows: [] } } });
+  assert.deepEqual(keyLines(keys.slice(0, 1), screenLook({ design: saved }, 'keyline')), ['AIMHACK NON ROOT ANDROID (1 Hour) = AMHK-403A-A215-D3B0 for ₹9.00']);
+  assert.throws(() => cleanDesign({ screens: { keyline: { text: '{product} {plan}', rows: [] } } }), error => error.status === 400 && /Keep \{key\}/.test(error.message));
+  assert.throws(() => cleanDesign({ screens: { keyline: { text: `{key}${'x'.repeat(250)}`, rows: [] } } }), error => error.status === 400 && /at most 250 characters/.test(error.message));
 });

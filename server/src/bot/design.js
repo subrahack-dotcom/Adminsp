@@ -49,9 +49,11 @@ const FIELDS = {
   price: ['your reseller upgrade price', () => '₹250.00'], bot: ["your bot's username", bot => bot?.bot_username || 'yourbot'],
   product: ["the product's name", () => 'Product One'], PRODUCT: ["the product's name in capital letters", () => 'PRODUCT ONE'],
   plans: ['the list of plans with their prices', () => SAMPLE_PLANS.map(p => `✅ ${p.plan}\n— 💰 Price: ${p.price}\n`).join('\n')],
+  plan: ["the plan's name", () => '1 Day'], key: ['the key the customer bought', () => 'ABCD-1234-EFGH'], paid: ['what the customer paid', () => '₹35.00'],
+  date: ['the day and time the customer bought it (IST)', () => '2026-10-19 00:28:47'],
   link: ["the customer's own invite link", bot => `https://t.me/${bot?.bot_username || 'yourbot'}?start=ref_555000111`],
 };
-const shopName = bot => String(bot?.settings?.store_display_name || bot?.name || 'My Shop');
+export const shopName = bot => String(bot?.settings?.store_display_name || bot?.name || 'My Shop');
 
 /** Every screen a bot owner can restyle. `sample` rows only show in the website preview: the bot makes those buttons itself. */
 export const SCREENS = [
@@ -91,8 +93,13 @@ export const SCREENS = [
     text: ['🛟 <b>{SHOP} — Support</b>', '', '🎧 Our team is here to help you.', '', '<b>We can assist with:</b>', '— 🔑 Orders & key delivery', '— 💰 Payments & balance', '— ❓ Product questions',
       '— ⚙️ Any other issue', '', '⏱️ Typical reply time: within a few hours.', '', '👇 Tap a button below to contact us directly.', '', '🎫 Open a support ticket to message our team inside this bot.'].join('\n'),
     buttons: [btn('chat', 'Chat With Admin ↗', 'green', ''), btn('ticket', 'Open Ticket', 'blue', 'tkt'), BACK], rows: [['chat'], ['ticket'], ['back']] },
-  { id: 'keys', title: 'My Keys', note: "The customer's bought keys. The keys appear under your message by themselves.", fields: [],
-    text: head('🔑', 'MY KEYS'), buttons: [btn('glory', 'Glory Status', 'blue', 'gst'), BACK_PROFILE], rows: [['glory'], ['back']] },
+  // Owner's rule (2026-12-22): My Keys reads as the owner's "MY ORDERS" list, and a bot owner may reword both its top and each order's lines.
+  { id: 'keys', title: 'My Keys', note: "The customer's bought keys. This is the top of the list; every key appears under it by itself, written as \"My Keys — one order\".", fields: [],
+    text: '🛍️ ━━ MY ORDERS ━━ 🛍️', buttons: [btn('glory', 'Glory Status', 'blue', 'gst'), BACK_PROFILE], rows: [['glory'], ['back']] },
+  // One bought key in the My Keys list; the bot repeats it for every key. `must`: without {key} the list would show no keys.
+  { id: 'keyline', title: 'My Keys — one order', note: 'How each bought key is written in the My Keys list. Your bot repeats these lines once for every key the customer bought, newest first.',
+    fields: ['product', 'PRODUCT', 'plan', 'key', 'paid', 'date'], must: ['key'], max: 250,
+    text: ['🎮 {product}', '   ⏳ {plan}', '   🔑 <code>{key}</code>', '   💰 {paid} │ 📅 {date}', '━━━━━━━━━━━━━━━━━━━━━━'].join('\n'), buttons: [], rows: [] },
   { id: 'orders', title: 'All Orders', note: "The customer's history. Their last orders and deposits appear under your message by themselves.", fields: ['spent', 'orders', 'deposited', 'deposits'],
     text: [head('📜', 'ALL HISTORY'), '', '— 💎 Total spent: {spent} ({orders} orders)', '— 📥 Total deposited: {deposited} ({deposits} deposits)'].join('\n'), buttons: [BACK], rows: [['back']] },
   { id: 'top', title: 'Top Buyers', note: "This month's best buyers. The ranking appears under your message by itself.", fields: ['month'],
@@ -104,6 +111,11 @@ export const SCREENS = [
       '├ 💎 Unlock exclusive seller pricing', '├ 🌐 Best For Your Website And Bots', '├ 💰 Bulk Keys Available', '└ 🚀 Low Prices All', '', DIVIDER, '🚀 <b>No Manual Approval Required!</b>',
       '💰 Pay → ⚡ Instant Upgrade → 🚀 Start Selling', '', '🚀 <b>Bot username:</b> @{bot}', '', '👛 Wallet: {balance}'].join('\n'),
     buttons: [btn('unlock', 'Unlock Reseller ({price})', 'green', 'rslc'), btn('addbal', 'Add Balance', 'green', 'addbal', 'addbal'), BACK], rows: [['unlock'], ['addbal'], ['back']] },
+  // Owner's rule (2026-12-22): the key comes in a new message of its own, with no button under it, and a bot owner may reword it.
+  // `must` are the {words} the text has to keep: without {key} the customer would pay and get no key.
+  { id: 'key', title: 'Key message', note: 'The message your customer gets with their key right after paying. It always comes as a new message, with no buttons under it.',
+    fields: ['product', 'PRODUCT', 'plan', 'key', 'paid', 'shop', 'SHOP'], must: ['key'],
+    text: ['✅ Payment Successful!', '🎮 Game: {product}', '⏳ Duration: {plan}', '📦Quantity :1', '🔑 Key: <code>{key}</code>', '🙏 Thank you for your purchase!'].join('\n\n'), buttons: [], rows: [] },
 ];
 const byId = new Map(SCREENS.map(s => [s.id, s]));
 const maxText = s => s.max ?? MAX_TEXT;
@@ -119,6 +131,12 @@ function checkScreen(s, input) {
   const text = parsed.data.text.replace(/\r\n?/g, '\n').trim();
   if (!text) throw new ApiError(400, `Write the message for the ${s.title} screen`);
   if (text.length > maxText(s)) throw new ApiError(400, `The ${s.title} message can have at most ${maxText(s)} characters`);
+  for (const word of s.must ?? []) if (!text.includes(`{${word}}`)) throw new ApiError(400, `Keep {${word}} in the ${s.title}, so your customer still gets it`);
+  // A plain message (the key): nothing is ever under it, not even an owner's link button.
+  if (!s.buttons.length) {
+    if (parsed.data.rows.some(row => row.length)) throw new ApiError(400, `The ${s.title} has no buttons`);
+    return { text, rows: [] };
+  }
   const seen = new Set(); let links = 0;
   const rows = parsed.data.rows.filter(row => row.length).map(row => {
     if (row.length > MAX_PER_ROW) throw new ApiError(400, `A line can hold at most ${MAX_PER_ROW} buttons`);
@@ -277,6 +295,7 @@ export function designView(bot, base = null) {
       const look = screenLook(bot, s.id);
       const reset = screenLook({ design: base }, s.id);
       return { reset_text: reset.text, reset_rows: reset.rows, id: s.id, title: s.title, note: s.note, max_text: maxText(s), text: look.text, rows: look.rows, custom: look.custom, default_text: s.text, default_rows: standardRows(s),
+        no_buttons: !s.buttons.length, must: s.must ?? [],
         fields: s.fields.map(key => ({ key, help: FIELDS[key][0], sample: FIELDS[key][1](bot) })), locked: s.buttons.filter(b => b.locked).map(b => b.id),
         opens: Object.fromEntries(s.buttons.filter(b => b.opens).map(b => [b.id, b.opens])),
         notes: Object.fromEntries(s.buttons.filter(b => b.note).map(b => [b.id, b.note])), needs: Object.fromEntries(s.buttons.filter(b => b.needs).map(b => [b.id, b.needs])),

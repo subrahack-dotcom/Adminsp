@@ -22,6 +22,8 @@ export type DesignScreen = {
   /** Example buttons the bot adds by itself; one with `opens` leads to another screen of the list (a product in the Shop). */
   sample_rows: { label: string; color: DesignColor; opens?: string }[][];
   /** Per button id, all missing on a server that does not have the Product screen yet: a note for the editor, the {word} the name must keep, and the made-up copies of a button the bot repeats (one per plan). */
+  /** A plain message with nothing under it (the key message), and the {words} its text must keep. Both missing on a server that does not have the Key message yet. */
+  no_buttons?: boolean; must?: string[];
   notes?: Record<string, string>; needs?: Record<string, string>; repeat?: Record<string, Record<string, string>[]>;
 };
 /** `products_full_line`: the owner's one width for every product button of the Shop (missing on a server that does not have the setting yet). */
@@ -107,6 +109,8 @@ export function screenProblem(s: DesignScreen, d: ScreenDraft, maxLabel = 40): s
   const text = d.text.trim();
   if (!text) return `Write the message for the ${s.title} screen`;
   if (text.length > s.max_text) return `The ${s.title} message can have at most ${s.max_text} characters`;
+  for (const word of s.must ?? []) if (!text.includes(`{${word}}`)) return `Keep {${word}} in the ${s.title}, so your customer still gets it`;
+  if (s.no_buttons) return null;
   if (!d.items.length) return `Keep at least one button on the ${s.title} screen`;
   for (const b of d.items) {
     if (!b.label.trim()) return "Give every button a name";

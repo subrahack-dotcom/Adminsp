@@ -10,12 +10,12 @@ import { MIN_DEPOSIT_PAISE, checkDeposit, depositGateway, openDeposit, parseAmou
 import { qrPng } from './qr.js';
 import { sendRoleBanner } from './role-banner.js';
 import { istDate, parseOdds, pickPrize, referralPct, resellerFeePaise, buyReseller, spinOnce, spinOpen } from './rewards.js';
-import { DIVIDER, escapeHtml, header, istDay, istMonth, maskName, rupees, smallCaps } from './format.js';
+import { DIVIDER, escapeHtml, header, istDay, istMonth, istStamp, maskName, rupees, smallCaps } from './format.js';
 import { ADMIN_ACTIONS, adminAction, adminText, adminWait } from './admin.js';
 import { latestOpenTicket, openTicket, ticketMessage } from './tickets.js';
 import { BACK_MENU, blue, green, isAdmin, message, red, send, show } from './ui.js';
 import { isOwner } from './owners.js';
-import { screenKeyboard, screenLook, screenText } from './design.js';
+import { screenKeyboard, screenLook, screenText, shopName } from './design.js';
 import { emojiBook, emojisInMessage, keepEmojis, usesEmojis } from './emojis.js';
 
 
@@ -109,12 +109,35 @@ async function profileScreen(ctx) {
     ref_balance: rupees(u.ref_balance_paise), joined: istDay(u.created_at), account: u.is_reseller ? '💎 Reseller account' : '👤 Standard account' });
 }
 
+// Telegram takes at most 4096 characters; the list stops before the message could grow past this.
+const KEYS_ROOM = 3200;
+/** The My Keys list: every bought key written as the bot's "My Keys — one order" design (design.js), newest first. */
+export function keyLines(keys, look, book = null) {
+  const lines = []; let used = 0;
+  for (const k of keys) {
+    const cut = k.item.lastIndexOf(' — ');
+    const product = cut < 0 ? k.item : k.item.slice(0, cut); const plan = cut < 0 ? '' : k.item.slice(cut + 3);
+    // A Glory launch has no key to show, so it keeps its own fixed lines.
+    const line = k.guild_id ? `🎮 ${escapeHtml(k.item)}\n   🛡 Guild <code>${escapeHtml(k.guild_id)}</code> — launch done\n   💰 ${rupees(k.price_paise)} │ 📅 ${istStamp(k.created_at)}\n━━━━━━━━━━━━━━━━━━━━━━`
+      // An item without a plan takes the line that names the plan away with it.
+      : screenText({ ...look, text: plan ? look.text : look.text.replace(/^.*\{plan\}.*\n?/gm, '') },
+        { product, PRODUCT: product.toUpperCase(), plan, key: k.key_text, paid: rupees(k.price_paise), date: istStamp(k.created_at) }, book);
+    if (lines.length && used + line.length > KEYS_ROOM) break;
+    lines.push(line); used += line.length + 1;
+  }
+  return lines;
+}
 async function keysScreen(ctx) {
-  const keys = (await ctx.pool.query("SELECT item,key_text,guild_id,created_at FROM bot_purchases WHERE bot_id=$1 AND tg_user_id=$2 AND status='completed' ORDER BY created_at DESC,id LIMIT 10", [ctx.bot.id, ctx.user.tg_user_id])).rows;
-  const lines = [];
-  if (!keys.length) lines.push('No keys yet. Buy your first product from the shop.');
-  for (const k of keys) lines.push(`— 📦 ${escapeHtml(k.item.toUpperCase())} · ${istDay(k.created_at)}`, k.guild_id ? `🛡 Guild <code>${escapeHtml(k.guild_id)}</code> — launch done` : `<code>${escapeHtml(k.key_text)}</code>`, '');
-  return paint(ctx, 'keys', {}, { more: `\n\n${lines.join('\n').trimEnd()}` });
+  const keys = (await ctx.pool.query("SELECT item,key_text,guild_id,price_paise,created_at FROM bot_purchases WHERE bot_id=$1 AND tg_user_id=$2 AND status='completed' ORDER BY created_at DESC,id LIMIT 10", [ctx.bot.id, ctx.user.tg_user_id])).rows;
+  const list = lines => `\n\n${keys.length ? lines.join('\n') : 'No keys yet. Buy your first product from the shop.'}`;
+  const look = screenLook(ctx.bot, 'keyline');
+  if (!look.custom) return paint(ctx, 'keys', {}, { more: list(keyLines(keys, look)) });
+  // An order design Telegram refuses can never hide the customer's keys: the standard lines are shown instead and the owner is told in the bot's log.
+  try { return await paint(ctx, 'keys', {}, { more: list(keyLines(keys, look, usesEmojis(look) ? await emojiBook(ctx.pool, ctx.bot.id) : null)) }); }
+  catch (error) {
+    await logEvent(ctx.pool, ctx.bot.id, `Your design for "My Keys — one order" could not be shown, so the standard one was used: ${error.message}`.slice(0, 480)).catch(() => {});
+    return paint(ctx, 'keys', {}, { more: list(keyLines(keys, screenLook(ctx.bot, 'keyline', true))) });
+  }
 }
 
 /* Guild Glory status: the real shop moves a launch through pending, running, done or failed. */
@@ -433,7 +456,7 @@ const plainRupees = paise => (Number(paise) % 100 === 0 ? `₹${Number(paise) / 
 const RETURNED = paise => `Your ${plainRupees(paise)} has been returned to your wallet.`;
 const outOfStockText = money => ['📦 <b>Out of Stock!</b>', DIVIDER, 'This product is currently out of stock.', '', money, 'Please check back later or contact admin.'].join('\n');
 // What the customer is told about one purchase: the key, a wait, or their money back.
-export function purchaseMessage(outcome, settings) {
+export function purchaseMessage(outcome, settings, design = null) {
   const p = outcome.purchase; const contact = contactRow(settings);
   if (p.guild_id && outcome.state !== 'refunded') {
     const done = outcome.state === 'completed';
@@ -441,10 +464,15 @@ export function purchaseMessage(outcome, settings) {
       ...(done ? ['Your launch is complete.'] : ['Your launch request has been sent. You will get a message here when it is done.', 'Please do not buy the same plan again while you wait.'])].join('\n'), keyboard: done ? [BACK_MENU] : [[blue('Check Status', 'gst')], BACK_MENU] };
   }
   if (outcome.state === 'completed') {
-    // The owner's own wording for every delivered key (UPI or wallet). `item` is "Product — Plan"; the key is in <code> so a tap copies it.
+    // Every delivered key (UPI or wallet) is the "Key message" of the bot's design (design.js): the standard wording, or the bot owner's own.
+    // Owner's rule (2026-12-22): it has no button under it. `item` is "Product — Plan"; in the standard text the key is in <code> so a tap copies it.
     const cut = p.item.lastIndexOf(' — ');
-    return { text: ['✅ Payment Successful!', `🎮 Game: ${escapeHtml(cut < 0 ? p.item : p.item.slice(0, cut))}`, ...(cut < 0 ? [] : [`⏳ Duration: ${escapeHtml(p.item.slice(cut + 3))}`]), '📦Quantity :1',
-      `🔑 Key: <code>${escapeHtml(p.key_text)}</code>`, '🙏 Thank you for your purchase!'].join('\n\n'), keyboard: [[green('My Keys', 'keys')], BACK_MENU] };
+    const product = cut < 0 ? p.item : p.item.slice(0, cut); const plan = cut < 0 ? '' : p.item.slice(cut + 3);
+    const look = screenLook(design?.bot, 'key', Boolean(design?.standard));
+    const shop = design?.bot ? shopName(design.bot) : '';
+    // An item without a plan takes the lines that name the plan away with it.
+    const text = plan ? look.text : look.text.replace(/^.*\{plan\}.*\n?\n?/gm, '');
+    return { text: screenText({ ...look, text }, { product, PRODUCT: product.toUpperCase(), plan, key: p.key_text, paid: rupees(p.price_paise), shop, SHOP: shop.toUpperCase() }, design?.book ?? null), keyboard: undefined, custom: look.custom };
   }
   if (outcome.state === 'pending') return { text: [header('⏳', 'ORDER PROCESSING / PENDING'), '', 'Your payment has been received, but the supplier is taking longer than usual to generate your key. Our team has been alerted and your key will be delivered shortly. Your funds are 100% safe.', '', `📦 ${escapeHtml(p.item.toUpperCase())}`, `💵 Paid: ${rupees(p.price_paise)}`,
     `🧾 Order ID: <code>${escapeHtml(p.id)}</code>`, '📊 Status: <b>Pending — awaiting confirmation</b>', '',
@@ -455,11 +483,27 @@ export function purchaseMessage(outcome, settings) {
     `💼 ${rupees(p.price_paise)} is back in your wallet. Balance: ${rupees(outcome.wallet)}`].join('\n'), keyboard: [contact, [green('Shop Now', 'shop')], BACK_MENU] };
 }
 // After a UPI payment for a plan: the money is in the wallet, then the plan is bought from it.
-export function paidPlanMessage(deposit, outcome, settings) {
-  if (outcome.state !== 'kept') return purchaseMessage(outcome, settings);
+export function paidPlanMessage(deposit, outcome, settings, design = null) {
+  if (outcome.state !== 'kept') return purchaseMessage(outcome, settings, design);
   if (outcome.problem === 'stock') return { text: outOfStockText(`Your ${plainRupees(deposit.amount_paise)} has been added to your wallet.`), keyboard: [contactRow(settings)] };
   const why = outcome.problem === 'short' ? 'The price changed, so the plan was not bought.' : 'This plan is not available right now, so it was not bought.';
   return { text: `${depositPaidText(deposit.amount_paise, outcome.wallet ?? 0)}\n\n⚠️ ${why} Your money is safe in your wallet.`, keyboard: [[green('Shop Now', 'shop')], BACK_MENU] };
+}
+
+/**
+ * Sends what `build(design)` makes, in the bot's own design of the key message. `sendIt(message)` sends one message.
+ * A design Telegram refuses can never keep a paid key from its customer: the standard key message is sent instead and the owner is told in the bot's log.
+ */
+export async function tellResult(pool, bot, build, sendIt) {
+  const look = screenLook(bot, 'key');
+  if (!look.custom) return sendIt(build({ bot }));
+  const made = build({ bot, book: usesEmojis(look) ? await emojiBook(pool, bot.id).catch(() => null) : null });
+  try { return await sendIt(made); }
+  catch (error) {
+    if (!made.custom) throw error;
+    await logEvent(pool, bot.id, `Your design for the key message could not be sent, so the standard one was used: ${error.message}`.slice(0, 480)).catch(() => {});
+    return sendIt(build({ bot, standard: true }));
+  }
 }
 
 // Result messages (out of stock, a waiting order, a key) are always new messages, so the customer gets a notification
@@ -481,12 +525,11 @@ async function buyPlan(ctx, arg) {
   if (reserved.problem === 'stock') return send(ctx, outOfStockText(RETURNED(reserved.price)), [contactRow(ctx.settings)]);
   if (reserved.problem) return show(ctx, `${header('❌', 'PURCHASE FAILED')}\n\nThis plan is no longer available.`, [[red('Back', 'shop')]]);
   const outcome = await fulfilPurchase(ctx.pool, ctx.fetcher, ctx.bot, reserved.purchase);
-  const done = purchaseMessage(outcome, ctx.settings);
   // The plan bubble becomes a short receipt; the key, the wait or the refund comes in a message of its own.
   const outOfStock = outcome.state === 'refunded' && !outcome.purchase.guild_id;
   if (!outOfStock) await closeBubble(ctx, outcome.state === 'completed' && !outcome.purchase.guild_id
     ? [`✅ <b>Paid ${rupees(outcome.purchase.price_paise)} from your wallet.</b>`, `💼 New balance: ${rupees(outcome.wallet)}`].join('\n') : SEE_BELOW);
-  return send(ctx, done.text, done.keyboard);
+  return tellResult(ctx.pool, ctx.bot, design => purchaseMessage(outcome, ctx.settings, design), done => send(ctx, done.text, done.keyboard));
 }
 
 async function payWithUpi(ctx, planId) {
@@ -504,8 +547,8 @@ async function depositStatus(ctx, id) {
   const seen = await checkDeposit(ctx.pool, ctx.fetcher, ctx.bot, deposit);
   if (seen.state === 'paid') {
     if (seen.credited && deposit.plan_id) {
-      const done = paidPlanMessage(deposit, await buyAfterPayment(ctx.pool, ctx.fetcher, ctx.bot, ctx.user.tg_user_id, deposit.plan_id, deposit.guild_id), ctx.settings);
-      return send(ctx, done.text, done.keyboard);
+      const outcome = await buyAfterPayment(ctx.pool, ctx.fetcher, ctx.bot, ctx.user.tg_user_id, deposit.plan_id, deposit.guild_id);
+      return tellResult(ctx.pool, ctx.bot, design => paidPlanMessage(deposit, outcome, ctx.settings, design), done => send(ctx, done.text, done.keyboard));
     }
     const wallet = seen.wallet ?? (await ctx.pool.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [ctx.bot.id, ctx.user.tg_user_id])).rows[0].wallet_paise;
     return send(ctx, depositPaidText(deposit.amount_paise, wallet), [BACK_MENU]);

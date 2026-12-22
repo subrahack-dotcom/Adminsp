@@ -2,7 +2,21 @@
 export const PRESET_NAME_MAX = 40;
 export type PresetRow = { plan_id: string; product: string; label: string; own_cents: number };
 export type SavedPrice = { plan_id: string; price_cents: number | null };
-export type Preset = { id: string; name: string; plans: number };
+/** `share_code` is the preset's own code: pasted elsewhere, it adds a copy of the preset. An older server sends none. */
+export type Preset = { id: string; name: string; plans: number; share_code?: string | null };
+
+/**
+ * A typed share code, ready to send; an error text when it cannot be one. Mirrors `readShareCode` in server/src/preset-share.js:
+ * a sub-seller preset's code starts with SP, a bot preset's with BP, and one kind is never added as the other.
+ */
+export function shareCode(text: string, kind: "sub" | "bot"): { ok: true; code: string } | { ok: false; error: string } {
+  const code = text.trim().toUpperCase().replace(/\s+/g, "");
+  if (!code) return { ok: false, error: "Paste a preset code first" };
+  if (kind === "sub" && code.startsWith("BP-")) return { ok: false, error: "This code is for a bot price preset. Add it in your bot: Products → Price presets." };
+  if (kind === "bot" && code.startsWith("SP-")) return { ok: false, error: "This code is for a sub-seller price preset. Add it in Sub-sellers → prices." };
+  if (!new RegExp(`^${kind === "sub" ? "SP" : "BP"}-[A-HJ-NP-Z2-9]{10}$`).test(code)) return { ok: false, error: "This code is not right. Check it and try again." };
+  return { ok: true, code };
+}
 
 const short = (cents: number) => String(cents / 100);
 const PRICE = /^(0|[1-9]\d{0,7})(\.\d{1,2})?$/;

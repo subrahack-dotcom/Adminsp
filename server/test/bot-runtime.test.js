@@ -911,6 +911,8 @@ test('Pay with Wallet takes the price once, delivers a key from own stock throug
   assert.match(lastEdit().text, /Paid ₹120\.00 from your wallet/); assert.match(lastEdit().text, /New balance: ₹380\.00/); assert.equal(lastEdit().reply_markup, undefined);
   assert.match(t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id).at(-1).body.text,
     /^✅ Payment Successful!\n\n🎮 Game: [^\n]+\n\n⏳ Duration: [^\n]+\n\n📦Quantity :1\n\n🔑 Key: <code>KEY-1<\/code>\n\n🙏 Thank you for your purchase!$/);
+  // Owner's rule (2026-12-22): the key message is a new message with no button under it.
+  assert.equal(t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id).at(-1).body.reply_markup, undefined);
   assert.equal(await walletOf(t, t.from.id), 38000); assert.equal(await sellerCents(t), 700);
   // Pressing the same button again buys nothing more: the plan is just shown again.
   await t.update(t.press(confirm)).expect(200);
@@ -919,7 +921,7 @@ test('Pay with Wallet takes the price once, delivers a key from own stock throug
   assert.equal(await walletOf(t, t.from.id), 38000); assert.equal(await sellerCents(t), 700);
   // The key is under My Keys and the sale is in the owner's figures.
   await t.update(t.press('keys')).expect(200);
-  assert.match(lastEdit().text, /WINDOWS KEY — 1 DAY/); assert.match(lastEdit().text, /<code>KEY-1<\/code>/);
+  assert.match(lastEdit().text, /🎮 Windows Key\n   ⏳ 1 Day\n   🔑 <code>KEY-1<\/code>\n   💰 ₹120\.00 │ 📅 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d/);
   const orders = (await t.pool.query('SELECT item,price_paise FROM bot_orders WHERE bot_id=$1', [t.bot.id])).rows;
   assert.deepEqual(orders.map(o => [o.item, Number(o.price_paise)]), [['Windows Key — 1 Day', 12000]]);
   // A coupon is applied automatically, and comes back with the money when the key cannot be delivered.

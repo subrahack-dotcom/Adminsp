@@ -3,7 +3,7 @@ import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
 import { useEffect, useState, type ReactNode } from "react";
 import { ListState, Pager, SaveSwitches, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, useSwitches, type Paged } from "@/components/admin/core";
 import { takeBackLimit } from "@/lib/sub-payment";
-import { PRESET_NAME_MAX, changedFromPreset, fillPrices, lowPlans, lowWarning, matchesPlan, presetName, presetPrices, type Preset, type SavedPrice } from "@/lib/price-presets";
+import { PRESET_NAME_MAX, changedFromPreset, fillPrices, lowPlans, lowWarning, matchesPlan, presetName, presetPrices, shareCode, type Preset, type SavedPrice } from "@/lib/price-presets";
 import { SubPaymentCard } from "./user-sub-funds";
 
 export type SubSeller = {
@@ -49,6 +49,7 @@ export function PricesModal({ title, intro, path, others = [] }: { title: string
   const [typed, setTyped] = useState<Record<string, string> | null>(null);
   const [picked, setPicked] = useState("");
   const [name, setName] = useState("");
+  const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
   // The preset whose prices are in the boxes now, with exactly what it filled in.
@@ -90,6 +91,15 @@ export function PricesModal({ title, intro, path, others = [] }: { title: string
     if (typeof list === "string") return toast(list, "bad");
     const done = await run(() => call<Preset>("POST", "/sub-sellers/presets", { body: { name: named.name, prices: list } }), `Preset “${named.name}” saved`);
     if (done) { setName(""); setPicked(done.id); setUsed({ name: named.name, filled: typed }); }
+  }
+  // Every preset has a code: pasted under "Preset code" by any seller, it adds a copy of the preset there.
+  const pickedPreset = saved.find((item) => item.id === picked);
+  const copyCode = (text: string) => void navigator.clipboard?.writeText(text).then(() => toast("Code copied", "ok"), () => toast("Could not copy. Select the code and copy it.", "bad"));
+  async function addShared() {
+    const checked = shareCode(code, "sub");
+    if (!checked.ok) return toast(checked.error, "bad");
+    const made = await run(() => call<Preset>("POST", "/sub-sellers/presets/import", { body: { code: checked.code } }));
+    if (made) { setCode(""); toast(`Preset “${made.name}” added. Pick it in the list to use it`, "ok"); }
   }
   async function removePreset() {
     const preset = saved.find((item) => item.id === picked);
@@ -139,6 +149,12 @@ export function PricesModal({ title, intro, path, others = [] }: { title: string
             </select>
             {picked ? <button type="button" className="ss-line" disabled={busy} onClick={() => void removePreset()}>DELETE</button> : null}
           </div>
+          {pickedPreset?.share_code ? (
+            <div className="ss-preset-row" data-testid="preset-code">
+              <p className="ss-intro" style={{ alignSelf: "center" }}>Code: <b style={{ userSelect: "all", overflowWrap: "anywhere" }}>{pickedPreset.share_code}</b></p>
+              <button type="button" className="ss-line" onClick={() => copyCode(pickedPreset.share_code ?? "")}>COPY CODE</button>
+            </div>
+          ) : null}
           {others.length ? (
             <select className="tx" aria-label="Copy prices from a sub-seller" value="" disabled={loading} onChange={(event) => copyFrom(event.target.value)}>
               <option value="">Copy prices from a sub-seller…</option>
@@ -150,6 +166,11 @@ export function PricesModal({ title, intro, path, others = [] }: { title: string
             <button type="button" className="ss-line" disabled={busy} onClick={() => void savePreset()}>SAVE PRESET</button>
           </div>
           <p className="ss-intro">A preset stays saved even when you delete a sub-seller. The same name again replaces it.</p>
+          <div className="ss-preset-row">
+            <input className="tx" aria-label="Preset code" placeholder="Paste a preset code, like SP-ABCDE23456" maxLength={40} autoComplete="off" autoCapitalize="characters" value={code} onChange={(event) => setCode(event.target.value)} />
+            <button type="button" className="ss-line" disabled={busy} onClick={() => void addShared()}>ADD PRESET</button>
+          </div>
+          <p className="ss-intro">Every preset has its own code. Copy it and paste it here to get that preset. Nobody's price changes until you press SAVE ALL.</p>
         </div>
       ) : null}
       {rows?.length && typed ? (

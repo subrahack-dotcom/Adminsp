@@ -8,7 +8,7 @@ import { checkDeposit, LATE_MINUTES } from './deposits.js';
 import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
 import { fontButtons } from './fonts.js';
-import { depositExpiredMessage, depositPaidText, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage } from './screens.js';
+import { depositExpiredMessage, depositPaidText, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage, tellResult } from './screens.js';
 import { tg, TelegramError } from './telegram.js';
 
 // Where Telegram can reach this server. Railway provides RAILWAY_PUBLIC_DOMAIN by itself; PUBLIC_URL overrides it.
@@ -26,6 +26,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   const urlFor = bot => (base ? `${base}/api/telegram/${bot.id}` : '');
   // Every message of a bot goes through here, so its owner's button style (Design) reaches every button the bot shows.
   const call = (bot, method, body) => tg(fetcher, bot.bot_token, method, fontButtons(body, bot.button_font));
+  // One result message to a customer; a message without buttons (the key) is sent with nothing under it.
+  const say = (bot, chatId) => done => call(bot, 'sendMessage', { chat_id: Number(chatId), text: done.text, parse_mode: 'HTML', ...(done.keyboard?.length ? { reply_markup: { inline_keyboard: done.keyboard } } : {}) });
   const sending = new Set();
 
   const fail = async (bot, text, tokenProblem) => {
@@ -134,8 +136,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
         const seen = await checkDeposit(pool, fetcher, bot, d);
         if (seen.credited && d.plan_id) {
           // The payment was for a plan: buy it from the wallet now and send the key.
-          const done = paidPlanMessage(d, await buyAfterPayment(pool, fetcher, bot, d.tg_user_id, d.plan_id, d.guild_id), bot.settings);
-          await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: done.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: done.keyboard } }).catch(() => {});
+          const outcome = await buyAfterPayment(pool, fetcher, bot, d.tg_user_id, d.plan_id, d.guild_id);
+          await tellResult(pool, bot, design => paidPlanMessage(d, outcome, bot.settings, design), say(bot, d.tg_user_id)).catch(() => {});
         } else if (seen.credited) await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: depositPaidText(d.amount_paise, seen.wallet), parse_mode: 'HTML',
           reply_markup: { inline_keyboard: [[{ text: 'Back', callback_data: 'menu', style: 'danger' }]] } }).catch(() => {});
         else if (seen.closed) {
@@ -160,9 +162,10 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       try {
         const seen = await reconcilePurchase(pool, fetcher, bot, p);
         if (!seen.changed && !seen.step) continue;
-        const done = seen.changed ? purchaseMessage(seen, bot.settings) : launchStepMessage(seen.purchase, seen.step);
+        if (seen.changed) { await tellResult(pool, bot, design => purchaseMessage(seen, bot.settings, design), say(bot, p.tg_user_id)).catch(() => {}); continue; }
+        const done = launchStepMessage(seen.purchase, seen.step);
         if (!done) continue;
-        await call(bot, 'sendMessage', { chat_id: Number(p.tg_user_id), text: done.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: done.keyboard } }).catch(() => {});
+        await say(bot, p.tg_user_id)(done).catch(() => {});
       } catch (error) { console.error(`bot_purchase_check_failed ${p.id} ${error.message}`); }
     }
   }
@@ -295,8 +298,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   const refresh = id => once(id).catch(error => console.error(`bot_sync_failed ${id} ${error.message}`));
   // Tells a customer how their order ended after the bot owner settled it on the website.
   const tellPurchase = async (bot, outcome) => {
-    const done = purchaseMessage(outcome, bot.settings);
-    await call(bot, 'sendMessage', { chat_id: Number(outcome.purchase.tg_user_id), text: done.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: done.keyboard } }).catch(() => {});
+    await tellResult(pool, bot, design => purchaseMessage(outcome, bot.settings, design), say(bot, outcome.purchase.tg_user_id)).catch(() => {});
     if (takeFresh()) kickNotices();
     if (takeFreshAlert()) kickAlerts();
   };

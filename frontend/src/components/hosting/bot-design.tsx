@@ -198,7 +198,7 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
 
     <div className="card"><h3>📱 How it looks: {screen.title}</h3>
       <Preview screen={screen} draft={draft} emojis={emojis} font={data.button_font} known={(id) => data.screens.some((s) => s.id === id)} onOpen={go} />
-      <div className="note" style={{ marginTop: 8 }}>Buttons with › open another screen you can design: tap one to go there.{screen.sample_rows.length ? " The faded buttons are examples of what your bot adds by itself." : ""}</div>
+      <div className="note" style={{ marginTop: 8 }}>{screen.no_buttons ? "This message has no buttons under it." : <>Buttons with › open another screen you can design: tap one to go there.{screen.sample_rows.length ? " The faded buttons are examples of what your bot adds by itself." : ""}</>}</div>
     </div>
 
     <div className="card"><h3>✏️ Message</h3>
@@ -217,7 +217,9 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
       </> : null}
     </div>
 
-    <div className="card"><h3>🔘 Buttons</h3>
+    {screen.no_buttons ? <div className="card"><h3>↩️ Reset</h3>
+      <button type="button" className="ib" style={small} disabled={isStandard(screen, draft)} onClick={() => { set(standardDraft(screen)); setOpenId(null); }}>Put this message back to {plain}</button>
+    </div> : <div className="card"><h3>🔘 Buttons</h3>
       <div className="note" style={{ marginBottom: 10 }}>Hold ⠿ and drag a button to its new place, or use the arrows. Press Edit to change its name, emoji, color and width.</div>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={dropped}>
         <SortableContext items={draft.items.map((b) => b.id)} strategy={verticalListSortingStrategy}>
@@ -234,7 +236,7 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
         <div className="note" style={{ marginTop: 4 }}>Add your own button that opens a link (your channel, group or website). Up to {data.max_links} on each screen.</div>
       </div>}
       <button type="button" className="ib" style={{ ...small, marginTop: 10 }} disabled={isStandard(screen, draft)} onClick={() => { set(standardDraft(screen)); setOpenId(null); }}>Put this screen back to {plain}</button>
-    </div>
+    </div>}
 
     {dirty ? <div className="note" data-testid="design-unsaved" style={{ color: "#fcd34d", marginBottom: 8 }}>{shared ? "Not saved yet. New bots still get the old default until you press Save design." : "Not saved yet. Your bot still shows the old design until you press Save design."}</div> : null}
     <button className="btn" disabled={busy !== null} onClick={() => void save()}><Busy on={busy === "save"} text="SAVING">💾 Save design</Busy></button>

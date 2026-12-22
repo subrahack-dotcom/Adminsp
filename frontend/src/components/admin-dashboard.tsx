@@ -11,9 +11,10 @@ import { CustomPricesPage, ProductsPage, ResetPage, SourcesPage } from "@/compon
 import { AdminComplaintsPage, ComplaintsHomeCard, useUnreadComplaints } from "@/components/admin/complaints";
 import { AdminNotificationsPage, NotificationsHomeCard } from "@/components/admin/notifications";
 import { NotificationBell, NotificationPopups } from "@/components/user-notifications";
+import { AdminPresetsPage } from "@/components/admin/presets";
 import { OrderHistory } from "./order-history";
 
-const PAGES: PageId[] = ["a-home", "a-users", "a-prod", "a-keys", "a-dep", "a-host", "a-mgr", "a-api", "a-src", "a-reset", "a-set", "a-log", "a-acct", "a-cp", "a-comp", "a-notif"];
+const PAGES: PageId[] = ["a-home", "a-users", "a-prod", "a-keys", "a-dep", "a-host", "a-mgr", "a-api", "a-src", "a-reset", "a-set", "a-log", "a-acct", "a-cp", "a-comp", "a-notif", "a-presets"];
 
 // Screens show only real data from the owner's server; a screen that is not wired yet says so instead of showing samples.
 function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: string }) {
@@ -46,6 +47,7 @@ function PageView({ page, name, tiles }: { page: PageId; name: string; tiles: st
   if (page === "a-acct") return <AccountPage />;
   if (page === "a-comp") return <AdminComplaintsPage />;
   if (page === "a-notif") return <AdminNotificationsPage />;
+  if (page === "a-presets") return <AdminPresetsPage />;
   return <PageHead page={page} />;
 }
 
@@ -78,7 +80,7 @@ const dashboardRoute = getRouteApi("/dashboard");
 export function AdminDashboardLayout() {
   const data = dashboardRoute.useLoaderData();
   const [current, setCurrent] = useState<PageId>("a-home");
-  // The saved original menus have no entry for the newer Complaints page; it falls back to the home menu.
+  // The saved original menus have no entry for the newer pages (Complaints, Send Notification, Presets); they fall back to the home menu.
   const bottomNav: Record<string, string | undefined> = data.bottomNavigation;
   const drawerNav: Record<string, string | undefined> = data.navigation;
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -206,6 +208,7 @@ export function AdminDashboardLayout() {
         </div>
         {data.role === "admin" ? <ComplaintsMenuItem on={current === "a-comp"} open={() => openPage("a-comp")} /> : null}
         {data.role === "admin" ? <button className={current === "a-notif" ? "mi on" : "mi"} aria-current={current === "a-notif" ? "page" : undefined} onClick={() => openPage("a-notif")}><i aria-hidden="true">🔔</i>Send Notification</button> : null}
+        {data.role === "admin" ? <button className={current === "a-presets" ? "mi on" : "mi"} aria-current={current === "a-presets" ? "page" : undefined} onClick={() => openPage("a-presets")}><i aria-hidden="true">🏷</i>Presets</button> : null}
         <nav
           id="d-nav"
           ref={drawerNavRef}

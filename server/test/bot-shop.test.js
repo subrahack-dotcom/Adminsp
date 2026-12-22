@@ -349,3 +349,27 @@ test('the admin\'s default categories are made in a bot by Load, with only the c
   await write(agent, 'delete', `${D}/${games.id}`).expect(204);
   assert.equal((await pool.query('SELECT count(*) AS n FROM bot_categories')).rows[0].n, '3');
 });
+test('every bot price preset has a code: pasted in another bot it adds a copy, and using it never sets a price below that owner\'s cost', async () => {
+  const { agent, as, other, base, product, pool } = await shopWithBot();
+  const planId = product.plans[0].id;   // costs a bot owner ₹50
+  await as.post(`${base}/ctl/plans/${planId}`, { price: 80, reseller_price: 60 }).expect(200);
+  await as.post(`${base}/ctl/presets`, { name: 'Sale rates' }).expect(201);
+  const hosting = (await write(agent, 'post', '/api/admin/hosting-plans', { label: '2 Days', days: 2, price: '1.00' }).expect(201)).body;
+  const bot2 = (await other.post('/api/me/hosting/bots', { planId: hosting.id, name: 'Second Shop', token: TOKEN2, adminId: '8200000002', idempotencyKey: 'shop-buy-2' }).expect(201)).body.bot;
+  const base2 = `/api/me/hosting/bots/${bot2.id}`;
+  const code = (await as.get(`${base}/ctl/presets`).expect(200)).body.presets[0].share_code;
+  assert.match(code, /^BP-[A-Z2-9]{10}$/);
+  assert.equal((await as.get(`${base}/ctl/presets`).expect(200)).body.presets[0].share_code, code);
+  await other.post(`${base2}/ctl/presets/import`, { code: 'SP-AAAAAAAAAA' }).expect(400);   // a sub-seller preset's code
+  await other.post(`${base2}/ctl/presets/import`, { code: 'BP-AAAAAAAAAA' }).expect(404);
+  // The other bot gets a copy; nothing is on sale there until its owner uses it.
+  const plan2 = async () => (await other.get(`${base2}/ctl/products`).expect(200)).body.products[0].plans[0];
+  const copy = (await other.post(`${base2}/ctl/presets/import`, { code }).expect(201)).body;
+  assert.deepEqual([copy.name, copy.plans], ['Sale rates', 1]);
+  assert.deepEqual([(await plan2()).price, (await plan2()).reseller_price], [0, 0]);
+  assert.notEqual((await other.get(`${base2}/ctl/presets`).expect(200)).body.presets[0].share_code, code);
+  // A price below the taker's cost is raised to the cost when used.
+  await pool.query('UPDATE bot_price_preset_prices SET reseller_price_paise=1000 WHERE preset_id=$1', [copy.id]);
+  await other.post(`${base2}/ctl/presets/${copy.id}/apply`, {}).expect(200);
+  assert.deepEqual([(await plan2()).price, (await plan2()).reseller_price], [80, 50]);
+});

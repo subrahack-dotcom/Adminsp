@@ -5,6 +5,7 @@ import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
 import { relinkPresetPrices } from '../master-presets.js';
+import { freeName, matchShared, readShareCode, shareInput, sharedPrices, withCodes } from '../preset-share.js';
 import { ownPrices, tellPriceChange } from '../shop-news.js';
 import { hashPassword } from '../security.js';
 import { subPaymentSettingsRoutes, takeBackLimit } from '../sub-funds.js';
@@ -95,9 +96,9 @@ export function subSellersRouter(pool) {
   const relink = () => relinkPresetPrices(pool, 'sub_price_preset_prices');
   router.get('/presets', async (req, res) => {
     await relink();
-    const rows = await pool.query(`SELECT p.id,p.name,(SELECT count(*) FROM sub_price_preset_prices x WHERE x.preset_id=p.id) AS plans
+    const rows = await pool.query(`SELECT p.id,p.name,p.share_code,(SELECT count(*) FROM sub_price_preset_prices x WHERE x.preset_id=p.id) AS plans
       FROM sub_price_presets p WHERE p.user_id=$1 ORDER BY lower(p.name)`, [req.me.id]);
-    res.json({ data: rows.rows.map(row => ({ ...row, plans: Number(row.plans) })), max: MAX_PRICE_PRESETS });
+    res.json({ data: (await withCodes(pool, 'sub', rows.rows)).map(row => ({ ...row, plans: Number(row.plans) })), max: MAX_PRICE_PRESETS });
   });
   // Saving under a name that already exists replaces that preset's prices.
   router.post('/presets', async (req, res) => {
@@ -128,6 +129,27 @@ export function subSellersRouter(pool) {
       return { id, name: input.name, plans: prices.size };
     });
     res.status(201).json(saved);
+  });
+  // A preset's code (preset-share.js): pasted here, it adds a copy of that preset, whoever saved it.
+  // The copy keeps only the plans this seller can price, and sets nobody's price: it fills the price boxes like any preset.
+  router.post('/presets/import', async (req, res) => {
+    const code = readShareCode('sub', shareInput.parse(req.body).code);
+    await relink();
+    const made = await transaction(pool, async client => {
+      await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [req.me.id]);
+      const shared = await sharedPrices(client, 'sub', code);
+      const plans = (await plansFor(client, req.me)).map(row => ({ id: row.plan.id, product: row.plan.product_name, label: row.plan.label }));
+      const rows = matchShared(shared.rows, plans);
+      if (!rows.length) throw new ApiError(400, 'None of the plans in this preset are in your shop, so there is nothing to add.');
+      const mine = (await client.query('SELECT name FROM sub_price_presets WHERE user_id=$1', [req.me.id])).rows.map(r => r.name);
+      if (mine.length >= MAX_PRICE_PRESETS) throw new ApiError(409, `You can save up to ${MAX_PRICE_PRESETS} presets. Delete one first.`);
+      const id = randomUUID(); const name = freeName(shared.name, mine);
+      await client.query('INSERT INTO sub_price_presets(id,user_id,name) VALUES ($1,$2,$3)', [id, req.me.id, name]);
+      for (const row of rows) await client.query('INSERT INTO sub_price_preset_prices(preset_id,plan_id,price_cents,product_name,plan_label) VALUES ($1,$2,$3,$4,$5)', [id, row.plan.id, row.price_cents, row.plan.product, row.plan.label]);
+      await audit(client, req, 'sub_price_preset_import', 'user', req.me.id, { name, count: rows.length });
+      return { id, name, plans: rows.length };
+    });
+    res.status(201).json(made);
   });
   router.get('/presets/:id', async (req, res) => {
     const preset = await presetOf(pool, req);

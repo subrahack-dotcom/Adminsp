@@ -145,3 +145,30 @@ test('original price: the admin lets one seller pay the supplier price; their su
   await write(agent, 'patch', `/api/admin/users/${parent.id}`, { atCost: false }).expect(200);
   assert.equal(await price(as), 500);
 });
+
+test('every preset has a code: whoever pastes it gets a copy of their own, and the copy is a snapshot', async () => {
+  const { as, plan, api, agent } = await family();
+  const preset = (await as.post('/api/me/sub-sellers/presets', { name: 'VIP Rates', prices: [{ planId: plan.id, price: '6.25' }] }).expect(201)).body;
+  const other = await createUser(agent, 'fam_taker', { startingBalance: '20' });
+  const taker = asUser(api, (await login(api, other.username)).token);
+  // The code is there by itself and stays the same.
+  const code = (await as.get('/api/me/sub-sellers/presets').expect(200)).body.data[0].share_code;
+  assert.match(code, /^SP-[A-Z2-9]{10}$/);
+  assert.equal((await as.get('/api/me/sub-sellers/presets').expect(200)).body.data[0].share_code, code);
+  // A wrong code and a bot preset's code are refused.
+  await taker.post('/api/me/sub-sellers/presets/import', { code: 'SP-AAAAAAAAAA' }).expect(404);
+  await taker.post('/api/me/sub-sellers/presets/import', { code: 'BP-AAAAAAAAAA' }).expect(400);
+  await taker.post('/api/me/sub-sellers/presets/import', { code: 'hello' }).expect(400);
+  // The taker gets a copy with a code of its own; pasting again gives a second name.
+  const copy = (await taker.post('/api/me/sub-sellers/presets/import', { code: ` ${code.toLowerCase()} ` }).expect(201)).body;
+  assert.deepEqual([copy.name, copy.plans], ['VIP Rates', 1]);
+  assert.deepEqual((await taker.get(`/api/me/sub-sellers/presets/${copy.id}`).expect(200)).body.prices, [{ plan_id: plan.id, price_cents: 625 }]);
+  assert.equal((await taker.post('/api/me/sub-sellers/presets/import', { code }).expect(201)).body.name, 'VIP Rates (2)');
+  const codes = (await taker.get('/api/me/sub-sellers/presets').expect(200)).body.data.map(row => row.share_code);
+  assert.equal(new Set([...codes, code]).size, 3);
+  // The owner's later change does not reach the copy, and a deleted preset's code stops working.
+  await as.post('/api/me/sub-sellers/presets', { name: 'VIP Rates', prices: [{ planId: plan.id, price: '9' }] }).expect(201);
+  assert.equal((await taker.get(`/api/me/sub-sellers/presets/${copy.id}`).expect(200)).body.prices[0].price_cents, 625);
+  await as.delete(`/api/me/sub-sellers/presets/${preset.id}`).expect(204);
+  await taker.post('/api/me/sub-sellers/presets/import', { code }).expect(404);
+});

@@ -310,4 +310,25 @@ describe("Your stock: add keys and view keys on any plan (owner's rule, 2026-12-
     fireEvent.click(screen.getByRole("button", { name: "View keys of Netflix — 1 Month" }));
     expect(mocks.openModal.mock.calls[0]?.[0]?.type).toBe(KeysBox);
   });
+  it("shows each preset's code to copy, and adds a preset from a pasted code", async () => {
+    mocks.data[`${base}/ctl/presets`] = { max: 20, presets: [{ id: "ps2", name: "Sale", plans: 2, share_code: "BP-ABCDE23456" }] };
+    mocks.call.mockResolvedValue({ name: "VIP", plans: 3 });
+    const write = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    show(<PricePresets base={base} unsaved={false} onUsed={vi.fn()} />);
+    expect(screen.getByTestId("code-ps2").textContent).toContain("BP-ABCDE23456");
+    fireEvent.click(screen.getByRole("button", { name: "Copy code of Sale" }));
+    expect(write).toHaveBeenCalledWith("BP-ABCDE23456");
+    // There is no sharing to switch on or off.
+    expect(screen.queryByRole("button", { name: /share/i })).toBeNull();
+    // A sub-seller preset's code is refused before anything is sent.
+    fireEvent.change(screen.getByLabelText("Preset code"), { target: { value: "SP-ABCDE23456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add preset" }));
+    expect(mocks.toast).toHaveBeenLastCalledWith("This code is for a sub-seller price preset. Add it in Sub-sellers → prices.", "bad");
+    expect(mocks.call).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Preset code"), { target: { value: " bp-zzzzz99999 " } });
+    fireEvent.click(screen.getByRole("button", { name: "Add preset" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/presets/import`, { body: { code: "BP-ZZZZZ99999" } }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenLastCalledWith('Preset "VIP" added with 3 plan prices. Press Use to set them.', "ok"));
+  });
 });
