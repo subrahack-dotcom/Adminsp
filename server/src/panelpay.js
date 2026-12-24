@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { readFetch } from './net.js';
 
 // PanelPay (the owner's own gateway). Documentation: https://panelpaygateway.vercel.app/documentation
 const PANELPAY_HOST = 'https://panlpe-production.up.railway.app';
@@ -46,9 +47,11 @@ const warned = new Set();
  * Nothing else in a reply is relied on. Whatever cannot be read is treated as "not paid", never as paid.
  */
 export function createPanelPay(key, fetcher) {
-  async function call(path, init = {}) {
+  async function call(path, init = {}, timeout = 15000) {
     let response;
-    try { response = await fetcher(`${PANELPAY_API}${path}`, { ...init, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000) }); }
+    // A question about an order (no method = GET) goes down the kept-open connection; creating an order never does.
+    const ask = init.method && init.method !== 'GET' ? fetcher : (url, options) => readFetch(fetcher, url, options);
+    try { response = await ask(`${PANELPAY_API}${path}`, { ...init, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeout) }); }
     catch { throw new PanelPayError('unreachable', 'the gateway did not answer'); }
     if (response.status === 401 || response.status === 403) throw new PanelPayError('bad_key');
     const body = await response.json().catch(() => null);
@@ -89,7 +92,7 @@ export function createPanelPay(key, fetcher) {
     // 'paid' only when the gateway says the order was captured, for this order, and names exactly this amount.
     // Owner's rule (2026-12-21): a reply without a readable amount is never paid; the payment waits and the owner's log says why.
     async check(id, amountPaise) {
-      const o = await call(`/orders/${encodeURIComponent(id)}`);
+      const o = await call(`/orders/${encodeURIComponent(id)}`, {}, 8000);   // a hung check is asked again, never waited for
       const status = String(o.status ?? '').toLowerCase();
       if ((status === 'captured' || status === 'paid') && orderId(o) === id) {
         const verdict = amountVerdict(o, amountPaise);

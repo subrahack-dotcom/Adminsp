@@ -1,7 +1,7 @@
 import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createUser, closeAll, harness, REAL, write } from './helper.js';
-import { subStartCents } from '../src/sub-funds.js';
+import { checkOpenSubDeposits, subStartCents } from '../src/sub-funds.js';
 
 after(closeAll);
 const test = (name, fn) => nodeTest(name, { skip: !REAL && 'set TEST_DATABASE_URL to a disposable PostgreSQL database' }, fn);
@@ -191,4 +191,19 @@ test("the seller's rate stays hidden and the admin's rupee rate is charged until
   await write(agent, 'patch', `/api/admin/users/${parent.id}`, { subOwnRate: true }).expect(200);
   const again = (await as.get('/api/me/sub-sellers/payment').expect(200)).body;
   assert.equal(again.own_rate, true); assert.equal(again.rate, ''); assert.equal(again.rate_in_use, 25);
+});
+
+test("a sub-seller's payment made after the pay screen was closed is still added by the server's own round", async () => {
+  const { as, kid, child, gw, pool } = await family();
+  await as.patch(`/api/me/sub-sellers/${child.id}`, { canAddFunds: true }).expect(200);
+  await as.put('/api/me/sub-sellers/payment', { apiKey: 'pp-seller-key', rate: '25' }).expect(200);
+  const before = Number(await balance(kid));
+  const order = (await kid.post('/api/me/sub-payments', { amount: '5' }).expect(201)).body;
+  await kid.post(`/api/me/sub-payments/${order.id}/cancel`).expect(200);
+  gw.pay(); await pool.query("UPDATE sub_deposits SET checked_at=now()-interval '1 minute'");
+  assert.equal(await checkOpenSubDeposits(pool, { fetcher: gw.fetcher }), 1);
+  assert.equal(Number(await balance(kid)), before + Number(order.credit_cents));
+  await pool.query("UPDATE sub_deposits SET checked_at=now()-interval '1 minute'");
+  assert.equal(await checkOpenSubDeposits(pool, { fetcher: gw.fetcher }), 0);
+  assert.equal(Number(await balance(kid)), before + Number(order.credit_cents));
 });

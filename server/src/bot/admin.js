@@ -142,30 +142,46 @@ async function amountConfirmed(ctx, arg) {
 const audience = async ctx => Number((await ctx.pool.query('SELECT count(*) AS total FROM bot_users WHERE bot_id=$1 AND is_banned=false', [ctx.bot.id])).rows[0].total);
 const sendingNow = async ctx => (await ctx.pool.query("SELECT total,sent FROM bot_broadcasts WHERE bot_id=$1 AND state='running' LIMIT 1", [ctx.bot.id])).rows[0];
 const busyText = job => [header('📣', 'BROADCAST'), '', `⏳ A broadcast is already being sent (${Number(job.sent)} of ${Number(job.total)}).`, 'Wait for it to finish, then send the next one.'].join('\n');
-const savePending = (ctx, text) => ctx.pool.query('UPDATE hosted_bots SET settings=settings||$2::jsonb WHERE id=$1', [ctx.bot.id, JSON.stringify({ adm_broadcast: text })]);
+// One broadcast waits for Confirm at a time: typed text (adm_broadcast) or a message to copy (adm_broadcast_copy), never both.
+const PENDING = "settings-'adm_broadcast'-'adm_broadcast_copy'";
+const savePending = (ctx, pending) => ctx.pool.query(`UPDATE hosted_bots SET settings=(${PENDING})||$2::jsonb WHERE id=$1`, [ctx.bot.id, JSON.stringify(pending)]);
+const MEDIA_KINDS = [['photo', 'photo'], ['video', 'video'], ['animation', 'GIF'], ['document', 'file'], ['audio', 'audio'], ['voice', 'voice message'], ['video_note', 'video message'], ['sticker', 'sticker']];
+const CONFIRM_KEYS = [[green('Send To All', 'abs')], [red('Cancel', 'abx')]];
 
 async function broadcastPrompt(ctx) {
   const job = await sendingNow(ctx);
   if (job) { await setWait(ctx, ''); return show(ctx, busyText(job), [[red('Back', 'adm')]]); }
-  return send(ctx, `✍️ Type the message to send to all <b>${await audience(ctx)}</b> customers of this bot:`, [[red('Cancel', 'adm')]]);
+  return send(ctx, [`✍️ Type the message to send to all <b>${await audience(ctx)}</b> customers of this bot,`, 'or send or forward here one photo, video or file (with its caption).'].join('\n'), [[red('Cancel', 'adm')]]);
 }
 async function broadcastTyped(ctx, text) {
   const body = text.slice(0, 3500);
-  await savePending(ctx, body);
+  await savePending(ctx, { adm_broadcast: body });
   const preview = body.length > 1200 ? `${body.slice(0, 1200)}…` : body;
-  return send(ctx, [header('📣', 'CONFIRM BROADCAST'), `👥 Goes to <b>${await audience(ctx)}</b> customers.`, '', escapeHtml(preview)].join('\n'), [[green('Send To All', 'abs')], [red('Cancel', 'abx')]]);
+  return send(ctx, [header('📣', 'CONFIRM BROADCAST'), `👥 Goes to <b>${await audience(ctx)}</b> customers.`, '', escapeHtml(preview)].join('\n'), CONFIRM_KEYS);
+}
+/** Whether a message the admin sent while the bot waits for a broadcast is something to copy to every customer (anything but typed text). */
+export const isBroadcastMedia = (waiting, msg) => waiting === 'adm_bc' && !msg?.text && Number.isInteger(msg?.message_id);
+// A photo, video, file or forwarded message: customers get a copy of this very message, caption included, without a "forwarded from" line.
+export async function broadcastMedia(ctx, msg) {
+  await savePending(ctx, { adm_broadcast_copy: { chat: ctx.chatId, message: msg.message_id } });
+  const kind = MEDIA_KINDS.find(([key]) => msg[key])?.[1] ?? 'message';
+  return send(ctx, [header('📣', 'CONFIRM BROADCAST'), `👥 Goes to <b>${await audience(ctx)}</b> customers.`, '', `📎 The ${kind} you just sent goes out exactly as it is${msg.caption ? ', with its caption' : ''}.`,
+    'Do not delete it from this chat until the broadcast has finished.'].join('\n'), CONFIRM_KEYS);
 }
 // Queued exactly like a broadcast from the website; the runtime sends it. The saved text is taken once, so a second press sends nothing.
 async function broadcastSend(ctx) {
   const queued = await transaction(ctx.pool, async client => {
     const bot = (await client.query('SELECT settings FROM hosted_bots WHERE id=$1 FOR UPDATE', [ctx.bot.id])).rows[0];
     const body = String(bot?.settings?.adm_broadcast ?? '').trim();
-    if (!body) return { problem: 'none' };
+    const copy = bot?.settings?.adm_broadcast_copy;
+    const copied = Number.isSafeInteger(copy?.chat) && Number.isSafeInteger(copy?.message) ? copy : null;
+    if (!body && !copied) return { problem: 'none' };
     const job = (await client.query("SELECT total,sent FROM bot_broadcasts WHERE bot_id=$1 AND state='running' LIMIT 1", [ctx.bot.id])).rows[0];
     if (job) return { problem: 'busy', job };
     const total = Number((await client.query('SELECT count(*) AS total FROM bot_users WHERE bot_id=$1 AND is_banned=false', [ctx.bot.id])).rows[0].total);
-    await client.query('INSERT INTO bot_broadcasts(id,bot_id,body,state,total) VALUES ($1,$2,$3,$4,$5)', [randomUUID(), ctx.bot.id, body, total ? 'running' : 'done', total]);
-    await client.query("UPDATE hosted_bots SET settings=settings-'adm_broadcast' WHERE id=$1", [ctx.bot.id]);
+    await client.query('INSERT INTO bot_broadcasts(id,bot_id,body,state,total,copy_chat_id,copy_message_id) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [randomUUID(), ctx.bot.id, copied ? '' : body, total ? 'running' : 'done', total, copied?.chat ?? null, copied?.message ?? null]);
+    await client.query(`UPDATE hosted_bots SET settings=${PENDING} WHERE id=$1`, [ctx.bot.id]);
     await logEvent(client, ctx.bot.id, `Broadcast queued for ${total} users by the bot admin in Telegram`);
     return { total };
   });
@@ -174,7 +190,7 @@ async function broadcastSend(ctx) {
   return show(ctx, [header('📣', 'BROADCAST STARTED'), '', `✅ Your message is being sent to <b>${queued.total}</b> customers.`, 'It goes out in small batches, so a big list takes a few minutes.'].join('\n'), [[red('Back', 'adm')]]);
 }
 async function broadcastCancel(ctx) {
-  await ctx.pool.query("UPDATE hosted_bots SET settings=settings-'adm_broadcast' WHERE id=$1", [ctx.bot.id]);
+  await ctx.pool.query(`UPDATE hosted_bots SET settings=${PENDING} WHERE id=$1`, [ctx.bot.id]);
   return adminPanel(ctx);
 }
 

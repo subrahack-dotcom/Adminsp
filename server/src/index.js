@@ -9,6 +9,8 @@ import { purgeReadNotices } from './notices.js';
 import { autoLoadTick } from './auto-load.js';
 import { announceShop } from './shop-news.js';
 import { drainPush } from './push.js';
+import { checkOpenPayments } from './payments.js';
+import { checkOpenSubDeposits } from './sub-funds.js';
 
 let pool;
 try {
@@ -42,15 +44,27 @@ try {
   void sweepBots();
   const botTimer = setInterval(sweepBots, 20000);
   botTimer.unref();
-  // Waiting QR payments are checked every few seconds, so a customer gets the key right after paying.
+  // Waiting QR payments are checked every second, so a customer gets the key right after paying. Only the checks are waited for:
+  // a key that takes long to arrive never delays the next round.
   let paying = 0;
   const checkPayments = async () => {
     if (!bots.enabled || (paying && Date.now() - paying < 60000)) return;
     const mine = paying = Date.now();
-    try { await bots.payments(); } catch (error) { console.error(`Payment check failed (${describeDbError(error)})`); } finally { if (paying === mine) paying = 0; }
+    try { await bots.paymentChecks(); } catch (error) { console.error(`Payment check failed (${describeDbError(error)})`); } finally { if (paying === mine) paying = 0; }
   };
-  const payTimer = setInterval(checkPayments, 5000);
+  const payTimer = setInterval(checkPayments, 1000);
   payTimer.unref();
+  // Website Add Funds (the shop's own and a sub-seller's): unpaid orders are asked about here too, so a payment is found
+  // even when the user closed the pay screen, reloaded or cancelled after paying.
+  let webPaying = 0;
+  const checkWebPayments = async () => {
+    if (webPaying && Date.now() - webPaying < 60000) return;
+    const mine = webPaying = Date.now();
+    try { await Promise.all([checkOpenPayments(pool), checkOpenSubDeposits(pool)]); }
+    catch (error) { console.error(`Website payment check failed (${describeDbError(error)})`); } finally { if (webPaying === mine) webPaying = 0; }
+  };
+  const webPayTimer = setInterval(checkWebPayments, 2000);
+  webPayTimer.unref();
   // Automatic Load: asked every minute, done once every 30 minutes (the time of the last round is kept in the database,
   // so a restart neither skips nor repeats one).
   let loading = 0;
@@ -83,7 +97,7 @@ try {
   pushTimer.unref();
   let stopping = false;
   const shutdown = () => {
-    if (stopping) return; stopping = true; clearInterval(cleanup); clearInterval(botTimer); clearInterval(payTimer); clearInterval(loadTimer); clearInterval(newsTimer); clearInterval(pushTimer);
+    if (stopping) return; stopping = true; clearInterval(cleanup); clearInterval(botTimer); clearInterval(payTimer); clearInterval(webPayTimer); clearInterval(loadTimer); clearInterval(newsTimer); clearInterval(pushTimer);
     const timeout = setTimeout(() => process.exit(1), 10000); timeout.unref();
     server.close(async () => { await pool.end(); clearTimeout(timeout); process.exit(0); });
   };

@@ -49,6 +49,11 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
       allowedHeaders: ['Content-Type','Authorization','X-Session-Mode'] });
   }));
   app.post('/api/webhooks/famgateway', ...paymentWebhook(pool, env));
+  const bots = createBotRuntime({ pool, fetcher, env });
+  app.locals.botRuntime = bots;
+  // A bot's payment gateway says "this payment arrived": the bot then asks the gateway itself (nothing in the call is trusted or read,
+  // so it sits before the JSON parser and takes any body).
+  app.post('/api/webhooks/bot-pay/:id', (req, res, next) => bots.payHook(req, res).catch(next));
   // The one request that carries a file: an old bot's backup, read by the main admin only (checked in its route).
   app.use(/^\/api\/admin\/hosted-bots\/[0-9a-f-]{36}\/import-file$/, express.json({ limit: '12mb', strict: true }));
   // A preset built on the Presets page carries a price for every plan of the shop (main admin only, checked in its route).
@@ -60,8 +65,6 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
     // Where Railway runs this server (not a secret): the closer to Telegram (Europe), the faster every bot answers.
     region: String(env.RAILWAY_REPLICA_REGION ?? '').slice(0, 40) }));
   // Hosted Telegram bots: Telegram calls this address for each bot; the handler checks that bot's own secret.
-  const bots = createBotRuntime({ pool, fetcher, env });
-  app.locals.botRuntime = bots;
   app.post('/api/telegram/:botId', bots.webhook);
   // The "Pay by link" button under a bot's payment QR.
   app.get('/pay/:id', (req, res, next) => payPage(pool)(req, res).catch(next));

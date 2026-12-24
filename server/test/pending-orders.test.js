@@ -147,3 +147,26 @@ test('a hosted bot\'s admin is alerted once, with the reason, when a customer\'s
   assert.equal((await alerts()).length, 1);
   assert.equal(Number((await h.pool.query('SELECT count(*) AS n FROM purchase_orders')).rows[0].n), 1);
 });
+
+test('a bot customer gets the money back when the key service is temporarily unavailable; only the bot owner reads the exact answer', { skip: !REAL }, async () => {
+  const { fulfilPurchase } = await import('../src/bot/purchases.js');
+  const h = await setup();
+  const DOWN = 'Key service is temporarily unavailable. Please try again in a few minutes.';
+  const botId = '55555555-5555-4555-8555-555555555555', purchaseId = '66666666-6666-4666-8666-666666666666';
+  await h.pool.query(`INSERT INTO hosted_bots(id,user_id,name,bot_username,bot_token,admin_telegram_id,expires_at,alerts_allowed,alerts)
+    VALUES ($1,$2,'Demo bot','demo_shop_bot','123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','5400113187',now()+interval '30 days',true,$3)`,
+    [botId, h.user.id, JSON.stringify({ on: true, token: '987654321:BBHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw', send_admin: true })]);
+  await h.pool.query("INSERT INTO bot_users(bot_id,tg_user_id,name,username,wallet_paise) VALUES ($1,777000111,'Ravi','ravi_k',0)", [botId]);
+  const purchase = (await h.pool.query("INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise) VALUES ($1,$2,777000111,$3,'Key — 1 day',2300) RETURNING *", [purchaseId, botId, h.product.plans[0].id])).rows[0];
+  const bot = (await h.pool.query('SELECT * FROM hosted_bots WHERE id=$1', [botId])).rows[0];
+  const outcome = await fulfilPurchase(h.pool, async () => ({ ok: false, status: 503, json: async () => ({ ok: false, error: { message: DOWN } }) }), bot, purchase);
+  assert.equal(outcome.state, 'refunded'); assert.equal(outcome.wallet, 2300);
+  // The owner's shop wallet got its money back too.
+  assert.equal(Number((await h.pool.query('SELECT balance_cents FROM users WHERE id=$1', [h.user.id])).rows[0].balance_cents), 1000);
+  // The bot owner's log and alert carry the exact answer...
+  assert.ok((await h.pool.query('SELECT line FROM bot_events WHERE bot_id=$1', [botId])).rows.some(r => r.line.includes(DOWN)));
+  assert.ok((await h.pool.query("SELECT body FROM bot_admin_alerts WHERE bot_id=$1 AND kind='refund'", [botId])).rows[0].body.includes('Key service is temporarily unavailable'));
+  // ...and the customer's message is the usual one.
+  const told = purchaseMessage(outcome, {}).text;
+  assert.doesNotMatch(told, /Key service/); assert.match(told, /Your ₹23 has been returned to your wallet\./);
+});

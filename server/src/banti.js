@@ -1,4 +1,4 @@
-import { refusalKind, refusalTexts } from './refusals.js';
+import { refusalKind, refusalMessage, refusalTexts, shownRefusal } from './refusals.js';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from './errors.js';
 import { readSettings, writeSetting } from './settings.js';
@@ -52,7 +52,9 @@ export async function bantiCall(cfg, fields, fetcher = fetch, timeout = 30000) {
   let json; try { json = await response.json(); } catch { throw new ApiError(502, UNAVAILABLE, 'Bantibhaiya Shop sent an unreadable answer'); }
   if (!response.ok || json?.status !== 'success') {
     const error = new ApiError(502, UNAVAILABLE, `Bantibhaiya Shop: ${json?.msg ?? json?.message ?? json?.error ?? `HTTP ${response.status}`}`.slice(0, 300));
-    if (response.status < 500) error.refusal = refusalKind(refusalTexts(json));   // see refusals.js
+    const kind = refusalKind(refusalTexts(json));   // see refusals.js
+    if (response.status < 500 || kind === 'unavailable') error.refusal = kind;
+    error.said = shownRefusal(kind, refusalMessage(json));
     throw error;
   }
   return json;

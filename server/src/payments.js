@@ -6,6 +6,8 @@ import { ApiError } from './errors.js';
 import { publicSettings } from './settings.js';
 import { audit, balanceAfter, idSchema, money, one, toCents } from './validation.js';
 import { readFamOrder } from './famgateway.js';
+import { readFetch } from './net.js';
+import { systemNotice } from './notices.js';
 
 const GATEWAY = 'https://famgateway.in';
 // Paying $1 always costs this many rupees; the admin only sets how many rupees buy $1 of balance.
@@ -42,7 +44,8 @@ export function createGateway(env, fetcher) {
   const key = env.FAMGATEWAY_API_KEY;
   async function call(url, init, expiredOk = false) {
     let response;
-    try { response = await fetcher(url, { ...init, signal: AbortSignal.timeout(15000) }); }
+    // A question about an order (GET) goes down the kept-open connection; creating an order never does.
+    try { response = await (init.method === 'GET' ? readFetch(fetcher, url, { ...init, signal: AbortSignal.timeout(15000) }) : fetcher(url, { ...init, signal: AbortSignal.timeout(15000) })); }
     catch { throw new ApiError(502, 'The payment service could not be reached. Try again.'); }
     // The gateway answers 408 for an order whose time to pay ran out.
     if (expiredOk && response.status === 408) { const gone = new ApiError(502, 'The payment has expired.'); gone.expired = true; throw gone; }
@@ -110,6 +113,59 @@ export async function settle(pool, { gatewayOrderId, amount, utr }) {
   });
 }
 
+/**
+ * Asks the gateway about one unpaid order and credits it when the money has arrived. Shared by the pay screen (GET /:id)
+ * and the server's own timer (checkOpenPayments), so a payment is found whether or not the user kept the screen open.
+ */
+export async function checkOrder(pool, gateway, order) {
+  await pool.query('UPDATE payment_orders SET checked_at=now() WHERE id=$1', [order.id]);
+  const seen = await gateway.verify(order.gateway_order_id);
+  if (seen.state === 'paid') {
+    const done = await settle(pool, { gatewayOrderId: order.gateway_order_id, amount: seen.amount, utr: seen.utr });
+    if (done.outcome === 'mismatch' || done.outcome === 'unverified') await amountProblem(pool, done.outcome, order.gateway_order_id, seen.amount);
+    return done.order ?? order;
+  }
+  if (seen.state === 'expired' && order.status === 'pending') {
+    return (await pool.query("UPDATE payment_orders SET status='expired' WHERE id=$1 AND status='pending' RETURNING *", [order.id])).rows[0] ?? order;
+  }
+  return order;
+}
+
+/** Money arrived but nothing was credited (another amount, or no amount named): the main admin is told once per order, so nobody's payment sits unseen. */
+async function amountProblem(pool, outcome, gatewayOrderId, amount) {
+  const id = String(gatewayOrderId).slice(0, 64);
+  console.error(`payment_amount_${outcome} order=${id}`);
+  try {
+    const order = (await pool.query('SELECT o.payable_inr,u.username FROM payment_orders o JOIN users u ON u.id=o.user_id WHERE o.gateway_order_id=$1', [id])).rows[0];
+    if (!order) return;
+    const tag = `Order ${id}`;
+    if ((await pool.query("SELECT 1 FROM notices WHERE auto AND title='Payment needs a look' AND position($1::text in body)>0 LIMIT 1", [tag])).rowCount) return;
+    const paid = outcome === 'mismatch' ? `the gateway reports ₹${String(amount).slice(0, 20)}` : 'the gateway did not name the amount paid';
+    await systemNotice(pool, { title: 'Payment needs a look', body: `${tag}: ${order.username} was asked to pay ₹${order.payable_inr}, but ${paid}. Nothing was added to the balance. Check it at the gateway and add the balance by hand if the money arrived.` });
+  } catch (error) { console.error(`payment_alert_failed order=${id} (${error.message})`); }
+}
+
+// How long after it was opened an order is still asked about by the server's own timer (a QR lives about 10 minutes; late payers get the rest).
+const WATCH_MINUTES = 45;
+/**
+ * The server's own round for website Add Funds: every unpaid order of the last WATCH_MINUTES is asked about without anyone
+ * holding the pay screen open - also one the user cancelled or replaced, because they may have paid that QR already.
+ * A waiting order is asked about every 4 seconds, a closed one every 20.
+ */
+export async function checkOpenPayments(pool, { fetcher = fetch, env = process.env } = {}) {
+  const gateway = createGateway(env, fetcher);
+  if (!gateway.ready) return 0;
+  const open = (await pool.query(`SELECT * FROM payment_orders WHERE status IN ('pending','cancelled','expired') AND created_at > now() - make_interval(mins => $1)
+    AND (checked_at IS NULL OR checked_at < now() - make_interval(secs => CASE WHEN status='pending' THEN 4 ELSE 20 END))
+    ORDER BY checked_at NULLS FIRST LIMIT 20`, [WATCH_MINUTES])).rows;
+  let credited = 0;
+  for (let i = 0; i < open.length; i += 5) {
+    const round = await Promise.allSettled(open.slice(i, i + 5).map(order => checkOrder(pool, gateway, order)));
+    credited += round.filter(r => r.status === 'fulfilled' && r.value.status === 'paid').length;
+  }
+  return credited;
+}
+
 const view = (o, balance) => ({ id: o.id, status: o.status, pay_cents: String(o.pay_cents), credit_cents: String(o.credit_cents), inr: String(o.payable_inr),
   upi_id: o.upi_id, upi_intent: o.upi_intent, qr_url: `${GATEWAY}/api/qr-image.php?order_id=${encodeURIComponent(o.gateway_order_id)}`,
   expires_at: o.expires_at, ...(balance !== undefined ? { balance_cents: String(balance) } : {}) });
@@ -143,18 +199,8 @@ export function paymentsRouter(pool, { fetcher = fetch, env = process.env } = {}
     const id = idSchema.parse(req.params.id);
     let order = one(await pool.query('SELECT * FROM payment_orders WHERE id=$1 AND user_id=$2', [id, req.admin.id]));
     const recent = Date.now() - new Date(order.created_at).getTime() < 24 * 3600000;
-    const due = !order.checked_at || Date.now() - new Date(order.checked_at).getTime() > 2500;
-    if (order.status !== 'paid' && gateway.ready && recent && due) {
-      await pool.query('UPDATE payment_orders SET checked_at=now() WHERE id=$1', [id]);
-      const seen = await gateway.verify(order.gateway_order_id);
-      if (seen.state === 'paid') {
-        const done = await settle(pool, { gatewayOrderId: order.gateway_order_id, amount: seen.amount, utr: seen.utr });
-        if (done.outcome === 'mismatch' || done.outcome === 'unverified') console.error(`payment_amount_${done.outcome} order=${order.gateway_order_id}`);
-        if (done.order) order = done.order;
-      } else if (seen.state === 'expired' && order.status === 'pending') {
-        order = one(await pool.query("UPDATE payment_orders SET status='expired' WHERE id=$1 AND status='pending' RETURNING *", [id]));
-      }
-    }
+    const due = !order.checked_at || Date.now() - new Date(order.checked_at).getTime() > 1500;
+    if (order.status !== 'paid' && gateway.ready && recent && due) order = await checkOrder(pool, gateway, order);
     const balance = one(await pool.query('SELECT balance_cents FROM users WHERE id=$1', [req.admin.id])).balance_cents;
     res.json(view(order, balance));
   });
@@ -180,7 +226,7 @@ export function paymentWebhook(pool, env = process.env) {
     if (event?.status !== 'success' || typeof event.order_id !== 'string') return res.json({ ok: true, ignored: true });
     const done = await settle(pool, { gatewayOrderId: event.order_id, amount: event.payable_amount ?? event.amount, utr: event.utr ?? event.transaction_id });
     // A callback without a readable amount credits nothing; the order is still credited when the gateway itself confirms the amount (GET /:id).
-    if (done.outcome === 'mismatch' || done.outcome === 'unverified') console.error(`payment_amount_${done.outcome} order=${String(event.order_id).slice(0, 64)}`);
+    if (done.outcome === 'mismatch' || done.outcome === 'unverified') await amountProblem(pool, done.outcome, event.order_id, event.payable_amount ?? event.amount);
     res.json({ ok: true, outcome: done.outcome });
   }];
 }

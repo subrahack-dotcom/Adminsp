@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), toast: vi.fn() }));
 vi.mock("@/components/admin/core", () => ({ money: (c: string | number) => `$${(Number(c) / 100).toFixed(2)}`, useAdmin: () => ({ call: mocks.call, toast: mocks.toast }) }));
-import { PaymentScreen, type PayOrder } from "@/components/user-payment";
+import { PaymentScreen, timeLeft, type PayOrder } from "@/components/user-payment";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
@@ -43,5 +43,22 @@ describe("Cancelling a UPI order asks first", () => {
     fireEvent.click(screen.getByRole("button", { name: "YES, CANCEL" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(cancels()).toEqual([["POST", "/payments/o1/cancel"]]);
+  });
+});
+
+describe("A waiting payment keeps the user informed", () => {
+  it("shows the time left to pay and nothing once it is over", () => {
+    expect(timeLeft("2030-01-01T00:09:05Z", Date.parse("2030-01-01T00:00:00Z"))).toBe("9:05");
+    expect(timeLeft("2030-01-01T00:00:00Z", Date.parse("2030-01-01T00:00:01Z"))).toBe("");
+  });
+
+  it("says so when the payment could not be checked, and checks again on request", async () => {
+    mocks.call.mockRejectedValue(new Error("The payment service could not be reached. Try again."));
+    render(<QueryClientProvider client={new QueryClient()}><PaymentScreen order={order} onClose={vi.fn()} /></QueryClientProvider>);
+    expect(await screen.findByRole("alert")).toHaveTextContent("We could not check your payment just now. If you have paid, do not pay again");
+    mocks.call.mockResolvedValue({ ...order, status: "paid", balance_cents: "1200" });
+    fireEvent.click(screen.getByRole("button", { name: "I HAVE PAID - CHECK NOW" }));
+    expect(await screen.findByText("Payment received")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

@@ -20,10 +20,17 @@ export const orderInput = z.object({
 // Owner's rule (2026-12-20): when the supplier itself answers "out of stock" or "insufficient balance", the buyer's money goes back by itself.
 // What the buyer may read stays neutral; the real reason is in upstream_state for the main admin (no_funds = top up the supplier account).
 export const NO_STOCK = 'no_stock', NO_FUNDS = 'no_funds';
-const AUTO_REFUND = { stock: { state: NO_STOCK, note: 'Refunded automatically: out of stock' }, balance: { state: NO_FUNDS, note: 'Refunded automatically: could not be delivered' } };
+// Owner's rule (2026-12-23): the supplier's "Key service is temporarily unavailable" goes back by itself too.
+export const NO_SERVICE = 'unavailable';
+const AUTO_REFUND = { stock: { state: NO_STOCK, note: 'Refunded automatically: out of stock' }, balance: { state: NO_FUNDS, note: 'Refunded automatically: could not be delivered' },
+  unavailable: { state: NO_SERVICE, note: 'Refunded automatically: the key service was temporarily unavailable' } };
 
-/** Why an order is still waiting, in words the main admin can act on. Raw supplier errors are never stored, so they are never shown. */
+/** Why an order is still waiting, in words the main admin can act on, with the supplier's own answer when it gave one. */
 export function pendingReason(row) {
+  const why = waitingWhy(row);
+  return why && row.supplier_message ? `${why} Supplier answered: "${row.supplier_message}"` : why;
+}
+function waitingWhy(row) {
   if (row.status !== 'pending') return '';
   const state = String(row.upstream_state ?? '');
   if (state === 'delivered') return 'Key received from the supplier, but finishing the order failed. Complete it with the saved key.';
@@ -114,11 +121,15 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
           String(launch?.state ?? 'uncertain').slice(0,30), launch?.id == null ? null : String(launch.id).slice(0,100)]);
       }
     } catch (error) {
-      // The supplier itself said "out of stock" or "insufficient balance": nothing was made or charged there, so the money goes back at once.
+      // The supplier itself said "out of stock", "insufficient balance" or "key service is temporarily unavailable": nothing was made or charged there, so the money goes back at once.
       const auto = AUTO_REFUND[error?.refusal];
+      // Owner's rule (2026-12-23): the supplier's own sentence is kept with the order for the main admin and the bot owner only; buyers and bot
+      // customers keep their usual message. upstream.js / banti.js leave it empty for "insufficient balance". Only that sentence: never a token or a raw body.
+      const said = String(error?.said ?? '').slice(0, 300);
+      if (said) await pool.query('UPDATE purchase_orders SET supplier_message=$2 WHERE id=$1', [row.id, said]).catch(() => {});
       const refunded = auto ? await settleOrder(pool, row.id, { action: 'refund', note: auto.note, auto: true }, null)
         .then(() => pool.query('UPDATE purchase_orders SET upstream_state=$2 WHERE id=$1', [row.id, auto.state])).then(() => true).catch(() => false) : false;
-      // Anything else, and no answer at all: no rollback, refund or retry; the order waits for a person. Do not persist raw provider errors/tokens. A saved key ('delivered') is kept.
+      // Anything else, and no answer at all: no rollback, refund or retry; the order waits for a person. A saved key ('delivered') is kept.
       if (!refunded) await pool.query("UPDATE purchase_orders SET upstream_state='uncertain',updated_at=now() WHERE id=$1 AND status='pending' AND upstream_state<>'delivered'", [row.id]).catch(() => {});
     }
     row = one(await pool.query('SELECT * FROM purchase_orders WHERE id=$1', [row.id]));

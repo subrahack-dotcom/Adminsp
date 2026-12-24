@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
-import { refusalKind, refusalTexts } from '../refusals.js';
+import { refusalKind, refusalMessage, refusalTexts } from '../refusals.js';
 import { isDisabled, UPSTREAM_TIMEOUT_MS, upstreamConfig, usdCents } from '../upstream.js';
 
 // The real shop's default user / reseller price is in rupees; kept in paise, 0 when it sent none (or something unreadable).
@@ -20,18 +20,22 @@ export async function directConfig(db, bot) {
 /**
  * One call to the real shop with the bot owner's token. Three outcomes, kept apart because money depends on them:
  *  { data }               the real shop answered yes;
- *  { refused, message, kind }   the real shop clearly said no (4xx, or ok: false); kind is 'stock' or 'balance' when it said out of stock
- *                         or insufficient balance (refusals.js), else ''. `unsent: true` when nothing was sent at all;
+ *  { refused, message, kind }   the real shop clearly said no (4xx, or ok: false); kind is 'stock', 'balance' or 'unavailable' when it said out of stock,
+ *                         insufficient balance or key service temporarily unavailable (refusals.js), else ''. `unsent: true` when nothing was sent at all;
  *  throws                 no clear answer (unreachable, timeout, 5xx, unreadable): the order may or may not exist there.
  */
 export async function directCall(cfg, method, path, body, fetcher = fetch) {
   if (!cfg.url || !cfg.token) return { refused: true, unsent: true, kind: '', message: 'The real admin shop API is not connected' };
   const response = await fetcher(`${cfg.url}${path}`, { method, headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
     ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
-  if (response.status >= 500 || response.status < 200 || (response.status >= 300 && response.status < 400)) throw new Error(`real shop HTTP ${response.status}`);
-  const json = await response.json();
+  if (response.status < 200 || (response.status >= 300 && response.status < 400)) throw new Error(`real shop HTTP ${response.status}`);
+  const failed = response.status >= 500;
+  const json = failed ? await response.json().catch(() => null) : await response.json();
+  const kind = json && typeof json === 'object' ? refusalKind(refusalTexts(json)) : '';
+  // A 5xx is no clear answer, except the real shop's own "Key service is temporarily unavailable" (refusals.js): no key was made.
+  if (failed && kind !== 'unavailable') { const error = new Error(`real shop HTTP ${response.status}`); error.said = json && typeof json === 'object' ? refusalMessage(json) : ''; throw error; }
   if (!json || typeof json !== 'object') throw new Error('real shop sent an unreadable answer');
-  if (response.status >= 400 || json.ok === false) return { refused: true, kind: refusalKind(refusalTexts(json)), message: String(json?.error?.message ?? json?.error ?? json?.message ?? `HTTP ${response.status}`).slice(0, 200) };
+  if (response.status >= 400 || json.ok === false) return { refused: true, kind, message: String(json?.error?.message ?? json?.error ?? json?.message ?? `HTTP ${response.status}`).slice(0, 200) };
   return { data: json.data ?? json };
 }
 

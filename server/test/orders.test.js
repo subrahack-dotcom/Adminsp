@@ -237,3 +237,29 @@ test('the supplier answering out of stock or insufficient balance refunds the bu
   }
   assert.equal(await h.balance(),0);
 });
+
+test('the supplier answering "Key service is temporarily unavailable" refunds the buyer at once, whatever its HTTP status; the exact answer is kept for the admin only',{skip:!REAL},async()=>{
+  const {pendingReason}=await import('../src/orders.js');
+  const h=await setup();
+  const DOWN='Key service is temporarily unavailable. Please try again in a few minutes.';
+  const refuse=(message,status)=>async()=>({ok:false,status,json:async()=>({ok:false,error:{message}})});
+  for(const [i,status] of [503,400].entries()) {
+    const done=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:`down-${i}`},refuse(DOWN,status));
+    assert.equal(done.status,'refunded',`HTTP ${status}`);assert.equal(done.key,'');
+    // The buyer's own message stays the usual one.
+    assert.equal(done.message,'This order was not delivered. The amount was returned to your balance.');assert.ok(!JSON.stringify(done).includes('Key service'));
+  }
+  assert.equal(await h.balance(),1000);
+  let rows=(await h.pool.query('SELECT upstream_state,supplier_message FROM purchase_orders ORDER BY created_at')).rows;
+  assert.deepEqual(rows,[{upstream_state:'unavailable',supplier_message:DOWN},{upstream_state:'unavailable',supplier_message:DOWN}]);
+  assert.equal(Number((await h.pool.query("SELECT count(*) AS n FROM balance_transactions WHERE note LIKE 'Automatic order refund%'")).rows[0].n),2);
+  // Another refusal still waits for a person; the admin reads the supplier's exact words in the waiting reason, the buyer does not.
+  const held=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'held-token'},refuse('Invalid token',401));
+  assert.equal(held.status,'pending');assert.equal(held.message,'Order pending admin review. Do not place a new order or expect an automatic refund.');
+  const row=(await h.pool.query("SELECT * FROM purchase_orders WHERE idempotency_key='held-token'")).rows[0];
+  assert.equal(row.supplier_message,'Invalid token');assert.match(pendingReason(row),/Supplier answered: "Invalid token"$/);
+  // Insufficient balance is refunded as before and its words are never kept.
+  await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'low'},refuse('Insufficient balance',402));
+  assert.equal((await h.pool.query("SELECT supplier_message FROM purchase_orders WHERE idempotency_key='low'")).rows[0].supplier_message,'');
+  assert.equal(await h.balance(),750);
+});

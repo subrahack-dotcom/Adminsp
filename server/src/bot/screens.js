@@ -5,13 +5,13 @@ import { botCatalog, customerPricePaise, findPlan as planOf, productRows } from 
 import { upstreamCall, upstreamConfig } from '../upstream.js';
 import { directConfig } from './direct.js';
 import { bestCoupon, buyAfterPayment, couponPricePaise, fulfilPurchase, newBuyNonce, reconcilePurchase, reservePurchase } from './purchases.js';
-import { queueAlert } from './alerts.js';
+import { orderRef, queueAlert } from './alerts.js';
 import { MIN_DEPOSIT_PAISE, checkDeposit, depositGateway, openDeposit, parseAmountPaise, paymentBlock } from './deposits.js';
 import { qrPng } from './qr.js';
 import { sendRoleBanner } from './role-banner.js';
 import { istDate, parseOdds, pickPrize, referralPct, resellerFeePaise, buyReseller, spinOnce, spinOpen } from './rewards.js';
 import { DIVIDER, escapeHtml, header, istDay, istMonth, istStamp, maskName, rupees, smallCaps } from './format.js';
-import { ADMIN_ACTIONS, adminAction, adminText, adminWait } from './admin.js';
+import { ADMIN_ACTIONS, adminAction, adminText, adminWait, broadcastMedia, isBroadcastMedia } from './admin.js';
 import { latestOpenTicket, openTicket, ticketMessage } from './tickets.js';
 import { BACK_MENU, blue, green, isAdmin, message, red, send, show } from './ui.js';
 import { isOwner } from './owners.js';
@@ -101,7 +101,8 @@ const orderStats = async ctx => (await ctx.pool.query(`SELECT (SELECT count(*) F
   (SELECT COALESCE(sum(price_paise),0) FROM bot_orders WHERE bot_id=$1 AND tg_user_id=$2) AS spent,
   (SELECT count(*) FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 AND status='paid') AS deposits,
   (SELECT COALESCE(sum(amount_paise),0) FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 AND status='paid') AS deposited`, [ctx.bot.id, ctx.user.tg_user_id])).rows[0];
-const recentOrders = async ctx => (await ctx.pool.query('SELECT item,price_paise,created_at FROM bot_orders WHERE bot_id=$1 AND tg_user_id=$2 ORDER BY created_at DESC,id LIMIT 10', [ctx.bot.id, ctx.user.tg_user_id])).rows;
+const recentOrders = async ctx => (await ctx.pool.query(`SELECT o.id,o.item,o.price_paise,o.created_at,(SELECT p.old_ref FROM bot_purchases p WHERE p.id=o.id) AS old_ref FROM bot_orders o
+  WHERE o.bot_id=$1 AND o.tg_user_id=$2 ORDER BY o.created_at DESC,o.id LIMIT 10`, [ctx.bot.id, ctx.user.tg_user_id])).rows;
 
 async function profileScreen(ctx) {
   const s = await orderStats(ctx); const u = ctx.user;
@@ -177,7 +178,7 @@ async function historyScreen(ctx) {
   const deposits = (await ctx.pool.query('SELECT amount_paise,status,created_at FROM bot_deposits WHERE bot_id=$1 AND tg_user_id=$2 ORDER BY created_at DESC,id LIMIT 10', [ctx.bot.id, ctx.user.tg_user_id])).rows;
   // Wallet lines brought from the owner's old bot that are neither an order nor a deposit above: credits by the admin and refunds.
   const wallet = (await ctx.pool.query('SELECT delta_paise,note,created_at FROM bot_wallet_lines WHERE bot_id=$1 AND tg_user_id=$2 AND in_history ORDER BY created_at DESC,id LIMIT 10', [ctx.bot.id, ctx.user.tg_user_id])).rows;
-  const rows = [...orders.map(o => ({ at: o.created_at, line: `— 🛒 ${istDay(o.created_at)} · ${escapeHtml(o.item.toUpperCase())} · −${rupees(o.price_paise)}` })),
+  const rows = [...orders.map(o => ({ at: o.created_at, line: `— 🛒 ${istDay(o.created_at)} · ${escapeHtml(o.item.toUpperCase())} · −${rupees(o.price_paise)}\n   🆔 <code>${escapeHtml(o.old_ref || orderRef(o.id))}</code>` })),
     ...deposits.map(d => ({ at: d.created_at, line: `— 📥 ${istDay(d.created_at)} · Deposit ${rupees(d.amount_paise)} · ${d.status === 'paid' ? 'approved' : d.status}` })),
     ...wallet.map(w => ({ at: w.created_at, line: `— 💼 ${istDay(w.created_at)} · ${escapeHtml(w.note.slice(0, 60) || 'Wallet change')} · ${Number(w.delta_paise) < 0 ? '−' : '+'}${rupees(Math.abs(Number(w.delta_paise)))}` }))]
     .sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 10);
@@ -341,7 +342,7 @@ export function depositExpiredMessage(deposit) {
 async function payScreen(ctx, amountPaise, fresh, item = null) {
   const back = item ? [red('Back', `plan:${item.planId}`)] : BACK_MENU;
   const title = item ? `PAYMENT FOR ${escapeHtml(item.title)}` : 'ADD BALANCE';
-  const made = await openDeposit(ctx.pool, ctx.fetcher, ctx.bot, ctx.user, amountPaise, item ? item.title : '');
+  const made = await openDeposit(ctx.pool, ctx.fetcher, ctx.bot, ctx.user, amountPaise, item ? item.title : '', ctx.payBase);
   if (made.problem) {
     // The shop owner sees why in Manage My Shop; the customer never sees gateway details.
     if (made.problem === 'bad_key') await logEvent(ctx.pool, ctx.bot.id, 'Add Balance failed: the payment gateway rejected your API key. Check it in Payment.');
@@ -654,6 +655,8 @@ export async function handleUpdate(pool, bot, update, tg, fetcher = fetch, optio
   const waiting = ctx.user.input_state; const next = !cb ? '' : action === 'amtc' ? 'amount' : isAdmin(ctx) ? adminWait(action, arg) : '';
   if (waiting !== next) await pool.query('UPDATE bot_users SET input_state=$3 WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, ctx.user.tg_user_id, next]);
   if (cb) return route(ctx, action, arg);
+  // Right after the Broadcast button, a photo, video or file from the admin is the broadcast itself (not the How To Buy video).
+  if (isAdmin(ctx) && isBroadcastMedia(waiting, msg)) return broadcastMedia(ctx, msg);
   if (msg.video && isAdmin(ctx)) return offerGuideVideo(ctx, msg.video);
   // Premium emojis the bot admin sends (while the bot is not waiting for a typed answer) are kept for the owner's design.
   if (isAdmin(ctx) && !waiting) { const found = emojisInMessage(msg); if (found.length) return keepEmojis(ctx, found); }

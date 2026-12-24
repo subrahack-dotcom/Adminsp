@@ -18,10 +18,12 @@ export const settingSchema = {
   api_default_limit: z.number().int().min(1).max(6000),
   // The admin's switch for the 30-minute automatic Load (auto-load.js). Off: no round runs until it is turned on again.
   auto_load_on: z.boolean(),
+  // The admin's switch for browser push (push.js). Off: nothing is pushed to any phone or browser; the bell list still fills.
+  push_on: z.boolean(),
 };
 export const settingDefaults = { shop_name: 'Admin Shops', subseller_start_balance: null, inr_per_usd: null, usdt_to_inr: null,
   pro_inr_per_usd: null, add_funds_map: '', maintenance_on: false, maintenance_message: '', hosting_enabled: false,
-  hosting_max_bots: 3, hosting_markup_user: null, hosting_markup_reseller: null, api_default_limit: 60, auto_load_on: true };
+  hosting_max_bots: 3, hosting_markup_user: null, hosting_markup_reseller: null, api_default_limit: 60, auto_load_on: true, push_on: true };
 
 export async function readSettings(db, keys) {
   const result = await db.query('SELECT key,value FROM settings');

@@ -69,8 +69,9 @@ const problemAlert = (pool, bot, user, amountPaise, problem, detail, note) => (P
 /**
  * Opens one payment with the bot owner's gateway. Returns { deposit, paymentUrl, upiLink } or { problem }.
  * `note` says what the payment is for (the plan's name; empty for Add Balance); the bot admin's alerts carry it.
+ * `hookBase` is this server's public address: the gateway is asked to call it the moment the payment arrives (payHook in runtime.js).
  */
-export async function openDeposit(pool, fetcher, bot, user, amountPaise, note = '') {
+export async function openDeposit(pool, fetcher, bot, user, amountPaise, note = '', hookBase = '') {
   const kind = depositGateway(bot);
   const block = paymentBlock(bot.settings ?? {}, kind);
   if (block) { await problemAlert(pool, bot, user, amountPaise, block, '', note); return { problem: block }; }
@@ -84,7 +85,7 @@ export async function openDeposit(pool, fetcher, bot, user, amountPaise, note = 
   let made; let paise = amountPaise;
   try {
     for (let tried = 1; ; tried += 1) {
-      try { made = await gateway.create(paise, id); break; }
+      try { made = await gateway.create(paise, id, hookBase ? `${hookBase}/api/webhooks/bot-pay/${id}` : ''); break; }
       catch (error) {
         if (!(error instanceof PanelPayError) || error.code !== 'busy' || tried >= BUSY_TRIES || paise >= MAX_DEPOSIT_PAISE) throw error;
         paise += 1;

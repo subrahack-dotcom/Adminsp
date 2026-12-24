@@ -1,4 +1,4 @@
-import { refusalKind, refusalTexts } from './refusals.js';
+import { refusalKind, refusalMessage, refusalTexts, shownRefusal } from './refusals.js';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from './errors.js';
 import { readSettings, writeSetting } from './settings.js';
@@ -54,7 +54,9 @@ export async function upstreamCall(cfg, method, path, body, fetcher = fetch) {
   if (!response.ok || json?.ok === false) {
     const error = new ApiError(502, UNAVAILABLE, `Parent shop: ${json?.error?.message ?? json?.error ?? `HTTP ${response.status}`}`.slice(0, 300));
     // A clear "out of stock" / "insufficient balance" from the supplier itself (never a 5xx): the one case an order is refunded by itself.
-    if (response.status < 500) error.refusal = refusalKind(refusalTexts(json));
+    const kind = refusalKind(refusalTexts(json));
+    if (response.status < 500 || kind === 'unavailable') error.refusal = kind;
+    error.said = shownRefusal(kind, refusalMessage(json));   // the supplier's exact answer, shown with the order (refusals.js)
     throw error;
   }
   return json.data ?? json;

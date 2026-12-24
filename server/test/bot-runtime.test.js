@@ -24,7 +24,7 @@ function telegram() {
   // Stands in for the bot owner's PanelPay account: remembers orders and reports the status the test sets.
   const gateway = { key: '', orders: new Map(), created: [], busy: new Set(), checks: 0, pages: 0, pageUpi: false };
   // Stands in for the bot owner's famgateway.in account.
-  const fam = { key: '', orders: new Map(), created: [], extraPaise: 0 };
+  const fam = { key: '', orders: new Map(), created: [], hooks: [], extraPaise: 0 };
   const f = async (url, init) => {
     if (String(url).startsWith('https://famgateway.in/')) {
       const reply = body => ({ ok: true, status: 200, json: async () => body });
@@ -33,7 +33,7 @@ function telegram() {
         const amount = JSON.parse(init.body).amount; const id = `fg_T${fam.orders.size + 1}`;
         const payable = (amount + fam.extraPaise / 100).toFixed(2);
         fam.orders.set(id, { order_id: id, status: 'pending', amount: amount.toFixed(2), payable_amount: payable });
-        fam.created.push(amount);
+        fam.created.push(amount); fam.hooks.push(JSON.parse(init.body).webhook_url);
         return reply({ status: 'success', data: { order_id: id, upi_id: 'owner@fam', amount: amount.toFixed(2), payable_amount: payable, upi_intent: `upi://pay?pa=owner@fam&am=${payable}&tr=${id}`, expires_at_ist: '01-01-2099 10:00:00' } });
       }
       return reply({ status: 'success', data: fam.orders.get(new URL(String(url)).searchParams.get('order_id')) ?? { status: 'not_found' } });
@@ -826,6 +826,40 @@ test('only the bot admin gets the Admin Panel: user details, add and cut balance
   await t.app.locals.botRuntime.sweep();
   const sale = t.fetcher.of('sendMessage').filter(c => c.body.text === 'Sale today');
   assert.deepEqual(sale.map(c => c.body.chat_id).sort(), [t.from.id, ADMIN.id].sort());
+});
+
+test('a photo or video sent to the bot after the Broadcast button is copied once to every customer, and a video sent at any other time is not', async () => {
+  const t = await hostedBot();
+  const admin = person(ADMIN);
+  const media = (id, extra) => ({ message: { message_id: id, chat: { id: ADMIN.id, type: 'private' }, from: ADMIN, ...extra } });
+  const sentTo = id => t.fetcher.of('sendMessage').filter(c => c.body.chat_id === id);
+  const rows = async () => (await t.pool.query('SELECT body,copy_chat_id,copy_message_id FROM bot_broadcasts WHERE bot_id=$1 ORDER BY created_at', [t.bot.id])).rows;
+  await t.update(t.text('/start')).expect(200);
+  await t.update(admin.text('/start')).expect(200);
+  // A video outside a broadcast is the How To Buy video offer, as before: nothing is queued.
+  await t.update(media(41, { video: { file_id: 'V0' } })).expect(200);
+  await t.update(admin.press('abs')).expect(200);
+  assert.equal((await rows()).length, 0);
+  // Broadcast button, then a forwarded video with a caption: confirm, and every customer gets a copy of that message.
+  await t.update(admin.press('admb')).expect(200);
+  await t.update(media(42, { video: { file_id: 'V1' }, caption: 'New panel', forward_origin: { type: 'user' } })).expect(200);
+  assert.match(sentTo(ADMIN.id).at(-1).body.text, /Goes to <b>2<\/b> customers[\s\S]*The video you just sent[\s\S]*with its caption/);
+  assert.equal((await rows()).length, 0);
+  await t.update(admin.press('abs')).expect(200);
+  await t.update(admin.press('abs')).expect(200);   // a second press sends nothing more
+  assert.deepEqual(await rows(), [{ body: '', copy_chat_id: String(ADMIN.id), copy_message_id: '42' }]);
+  await t.app.locals.botRuntime.sweep();
+  const copies = t.fetcher.of('copyMessage').map(c => c.body);
+  assert.deepEqual(copies.map(c => c.chat_id).sort(), [t.from.id, ADMIN.id].sort());
+  assert.ok(copies.every(c => c.from_chat_id === ADMIN.id && c.message_id === 42));
+  // A photo works the same way; typed text after it replaces it, so only the text goes out.
+  await t.update(admin.press('admb')).expect(200);
+  await t.update(media(43, { photo: [{ file_id: 'P1' }] })).expect(200);
+  assert.match(sentTo(ADMIN.id).at(-1).body.text, /The photo you just sent/);
+  await t.update(admin.press('admb')).expect(200);
+  await t.update(admin.text('Only text')).expect(200);
+  await t.update(admin.press('abs')).expect(200);
+  assert.deepEqual((await rows()).at(-1), { body: 'Only text', copy_chat_id: null, copy_message_id: null });
 });
 
 const sellerCents = async t => Number((await t.pool.query("SELECT balance_cents FROM users WHERE username='bot_owner'")).rows[0].balance_cents);
@@ -1834,6 +1868,13 @@ test('details brought from an old bot show up: the admin sees phone, orders and 
   // The customer's own History shows the admin credit, not the line that only repeats a purchase.
   await t.update(t.press('orders')).expect(200);
   assert.match(lastEdit().text, /Admin credit · \+₹300\.00/); assert.doesNotMatch(lastEdit().text, /Purchase PA-7DA4/);
+  // Every order in the customer's History carries its Order ID: the old bot's own ID for an order brought from it, else the ID the admin's alert shows.
+  await t.pool.query(`INSERT INTO bot_orders(id,bot_id,tg_user_id,plan_id,item,price_paise) SELECT id,bot_id,tg_user_id,plan_id,item,price_paise FROM bot_purchases WHERE old_ref='PA-7DA4'`);
+  await t.pool.query(`INSERT INTO bot_orders(id,bot_id,tg_user_id,plan_id,item,price_paise) VALUES ('1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d',$1,$2,gen_random_uuid(),'Hiji Root - 7 Days',9000)`, me);
+  await t.update(t.press('profile')).expect(200);
+  await t.update(t.press('orders')).expect(200);
+  assert.match(lastEdit().text, /HIJI ROOT - 1 DAYS · −₹50\.00\n   🆔 <code>PA-7DA4<\/code>/);
+  assert.match(lastEdit().text, /HIJI ROOT - 7 DAYS · −₹90\.00\n   🆔 <code>ORD-1A2B3C4D5E6F4A7B<\/code>/);
 });
 
 // Owner's rule (2026-12-20): the customer's money comes back by itself only when the API answers out of stock or insufficient balance.
@@ -1897,4 +1938,35 @@ test('the reseller banner is sent only when the bot owner switched it on: upgrad
   const sent = t.fetcher.of('sendPhoto').filter(c => String(c.body.chat_id) === String(other.id));
   assert.equal(sent.length, 1); assert.match(sent[0].body.caption, /ROLE UPGRADED/);
   assert.equal(sent[0].body.photo.type, 'image/jpeg'); assert.ok(sent[0].body.photo.size > 50000);
+});
+
+test('the gateway\'s own call delivers the key at once without waiting for the next round; the call itself is never trusted', async () => {
+  const t = await hostedBot();
+  const fam = t.fetcher.fam; fam.key = 'owner-famgateway-key';
+  const planId = t.product.plans[0].id; const base = `/api/me/hosting/bots/${t.bot.id}`;
+  await write(t.agent, 'put', '/api/admin/settings', { inr_per_usd: 15 }).expect(200);
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 40, reseller_price: 35 }).expect(200);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/famgateway`, { on: true }).expect(200);
+  await t.as.post(`${base}/ctl/settings`, { values: { famgateway_api_key: 'owner-famgateway-key' } }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  await t.update(t.press(`payu:${planId}`)).expect(200);
+  const deposit = (await t.pool.query('SELECT * FROM bot_deposits')).rows[0];
+  // The gateway was given this payment's own address on this server.
+  assert.deepEqual(fam.hooks, [`${BASE}/api/webhooks/bot-pay/${deposit.id}`]);
+  const keys = async () => Number((await t.pool.query("SELECT count(*) AS n FROM bot_purchases WHERE status='completed'")).rows[0].n);
+  const hook = body => t.api.post(`/api/webhooks/bot-pay/${deposit.id}`).send(body).expect(200);
+  // A call that claims "paid" while the gateway itself says unpaid gives nothing.
+  await t.pool.query('UPDATE bot_deposits SET checked_at=NULL');
+  await hook({ status: 'success', order_id: deposit.gateway_order_id, amount: '40.00', utr: 'FAKE' });
+  assert.equal(await keys(), 0); assert.equal(await walletOf(t, t.from.id), 0);
+  // Really paid: the call alone (no timer round) credits and delivers, once.
+  Object.assign(fam.orders.get(deposit.gateway_order_id), { status: 'success', utr: 'UTR9', amount: '40.00', payable_amount: '40.00' });
+  await t.pool.query('UPDATE bot_deposits SET checked_at=NULL');
+  await hook('not even json');
+  await t.app.locals.botRuntime.payments();   // waits for the key that the call started
+  assert.equal(await keys(), 1); assert.match(said(t).text, /KEY-1/);
+  await hook({}); await t.app.locals.botRuntime.payments();
+  assert.equal(await keys(), 1);
+  await t.api.post('/api/webhooks/bot-pay/not-an-id').send({}).expect(200);
+  await t.api.post('/api/webhooks/bot-pay/00000000-0000-4000-8000-000000000000').send({}).expect(200);
 });

@@ -18,6 +18,7 @@ export function publicUrl(env) {
 }
 const safeEqual = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const CHECKS_AT_ONCE = 10;   // payments asked about at the same time
 const NO_ADDRESS = 'The server has no public address yet; ask the admin';
 
 export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pause = 1100 }) {
@@ -105,7 +106,12 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
         if (!users.length) break;
         let sent = 0; let failed = 0; let blocked = 0;
         for (const u of users) {
-          try { await call(bot, 'sendMessage', { chat_id: Number(u.tg_user_id), text: job.body, ...(job.buttons?.length ? { reply_markup: { inline_keyboard: [job.buttons] } } : {}) }); sent += 1; }
+          try {
+            // A photo, video or file broadcast is a copy of the message the bot admin sent; a text broadcast is sent as text.
+            if (job.copy_message_id) await call(bot, 'copyMessage', { chat_id: Number(u.tg_user_id), from_chat_id: Number(job.copy_chat_id), message_id: Number(job.copy_message_id) });
+            else await call(bot, 'sendMessage', { chat_id: Number(u.tg_user_id), text: job.body, ...(job.buttons?.length ? { reply_markup: { inline_keyboard: [job.buttons] } } : {}) });
+            sent += 1;
+          }
           catch (error) { if (error instanceof TelegramError && error.status === 403) blocked += 1; else failed += 1; }
         }
         cursor = users.at(-1).tg_user_id;
@@ -119,35 +125,73 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   }
 
   // Asks each bot owner's gateway about payments still open, and tells the customer the moment money is added.
-  // A waiting QR is asked about every few seconds; one that ran out is asked about quietly for a while longer
+  // A waiting QR is asked about every second for its first two minutes (when nearly everybody pays), then every few seconds; one that ran out is asked about quietly for a while longer
   // (see checkDeposit), so money paid late on that very QR still reaches the customer.
   async function deposits() {
     const open = await pool.query(`SELECT d.* FROM bot_deposits d JOIN hosted_bots b ON b.id=d.bot_id
       WHERE b.running AND (
-        (d.status='pending' AND (d.checked_at IS NULL OR d.checked_at<now()-(CASE WHEN d.expires_at>now()-interval '1 minute' THEN interval '4 seconds' ELSE interval '30 seconds' END)))
+        (d.status='pending' AND (d.checked_at IS NULL OR d.checked_at<now()-(CASE WHEN d.created_at>now()-interval '2 minutes' THEN interval '900 milliseconds' WHEN d.expires_at>now()-interval '1 minute' THEN interval '3 seconds' ELSE interval '30 seconds' END)))
         OR (d.status='expired' AND d.gateway_order_id<>'' AND d.created_at>now()-interval '2 hours' AND d.expires_at>now()-make_interval(mins => $1)
           AND (d.checked_at IS NULL OR d.checked_at<now()-interval '30 seconds')))
-      ORDER BY d.checked_at NULLS FIRST LIMIT 40`, [LATE_MINUTES]);
+      ORDER BY d.checked_at NULLS FIRST LIMIT 80`, [LATE_MINUTES]);
+    // Owner's report (2026-12-23): a payment took 10-12 seconds to be seen, and some were never told. The payments are asked about
+    // several at a time, so one slow gateway or one slow key cannot hold up everybody else's payment.
     const bots = new Map();
-    for (const d of open.rows) {
-      if (!bots.has(d.bot_id)) bots.set(d.bot_id, (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [d.bot_id])).rows[0]);
-      const bot = bots.get(d.bot_id);
-      try {
-        const seen = await checkDeposit(pool, fetcher, bot, d);
-        if (seen.credited && d.plan_id) {
-          // The payment was for a plan: buy it from the wallet now and send the key.
-          const outcome = await buyAfterPayment(pool, fetcher, bot, d.tg_user_id, d.plan_id, d.guild_id);
-          await tellResult(pool, bot, design => paidPlanMessage(d, outcome, bot.settings, design), say(bot, d.tg_user_id)).catch(() => {});
-        } else if (seen.credited) await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: depositPaidText(d.amount_paise, seen.wallet), parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: [[{ text: 'Back', callback_data: 'menu', style: 'danger' }]] } }).catch(() => {});
-        else if (seen.closed) {
-          // Five minutes passed unpaid: the QR is taken away and the customer is told once.
-          if (d.message_id) await call(bot, 'deleteMessage', { chat_id: Number(d.tg_user_id), message_id: Number(d.message_id) }).catch(() => {});
-          const gone = depositExpiredMessage(d);
-          await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: gone.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: gone.keyboard } }).catch(() => {});
-        }
-      } catch (error) { console.error(`bot_deposit_check_failed ${d.id} ${error.message}`); }
+    const botOf = id => { if (!bots.has(id)) bots.set(id, pool.query('SELECT * FROM hosted_bots WHERE id=$1', [id]).then(r => r.rows[0])); return bots.get(id); };
+    const queue = [...open.rows];
+    const worker = async () => {
+      for (let d = queue.shift(); d; d = queue.shift()) {
+        try { await checkOne(await botOf(d.bot_id), d); } catch (error) { console.error(`bot_deposit_check_failed ${d.id} ${error.message}`); }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CHECKS_AT_ONCE, queue.length) }, worker));
+  }
+  // One payment: the gateway is asked, and the customer is told what changed.
+  async function checkOne(bot, d) {
+    const seen = await checkDeposit(pool, fetcher, bot, d);
+    // The payment was for a plan: it is bought from the wallet and the key sent, without making other payments wait for it.
+    if (seen.credited && d.plan_id) deliver(bot, d, seen.wallet);
+    else if (seen.credited) await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: depositPaidText(d.amount_paise, seen.wallet), parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [[{ text: 'Back', callback_data: 'menu', style: 'danger' }]] } }).catch(() => {});
+    else if (seen.closed) {
+      // Five minutes passed unpaid: the QR is taken away and the customer is told once.
+      if (d.message_id) await call(bot, 'deleteMessage', { chat_id: Number(d.tg_user_id), message_id: Number(d.message_id) }).catch(() => {});
+      const gone = depositExpiredMessage(d);
+      await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: gone.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: gone.keyboard } }).catch(() => {});
     }
+  }
+  // Keys being bought right now for payments that just arrived. Each runs by itself; `payments()` waits for them, the quick timer does not.
+  const delivering = new Set();
+  function deliver(bot, d, wallet) {
+    const job = (async () => {
+      try {
+        const outcome = await buyAfterPayment(pool, fetcher, bot, d.tg_user_id, d.plan_id, d.guild_id);
+        await tellResult(pool, bot, design => paidPlanMessage(d, outcome, bot.settings, design), say(bot, d.tg_user_id)).catch(() => {});
+      } catch (error) {
+        // The money is in the wallet already; a customer who paid is never left without a word.
+        console.error(`bot_paid_plan_failed ${d.id} ${error.message}`);
+        await say(bot, d.tg_user_id)(paidPlanMessage(d, { state: 'kept', problem: 'failed', wallet }, bot.settings)).catch(() => {});
+      }
+      if (takeFresh()) kickNotices();
+      if (takeFreshAlert()) kickAlerts();
+    })();
+    delivering.add(job);
+    job.finally(() => delivering.delete(job));
+  }
+  // The gateway's own call the moment a payment arrives (famgateway.in, see openDeposit). Its words are never trusted and nothing is read
+  // from it: it only makes this server ask the gateway about that one payment now instead of at the next round.
+  const hooked = new Set();
+  async function payHook(req, res) {
+    const id = idSchema.safeParse(req.params.id);
+    if (id.success && !hooked.has(id.data)) {
+      hooked.add(id.data);
+      try {
+        const d = (await pool.query(`SELECT d.* FROM bot_deposits d JOIN hosted_bots b ON b.id=d.bot_id WHERE d.id=$1 AND b.running AND d.status IN ('pending','expired')
+          AND d.created_at>now()-interval '2 hours' AND (d.checked_at IS NULL OR d.checked_at<now()-interval '1 second')`, [id.data])).rows[0];
+        if (d) { await checkOne((await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [d.bot_id])).rows[0], d); if (takeFreshAlert()) kickAlerts(); }
+      } catch (error) { console.error(`bot_pay_hook_failed ${id.data} ${error.message}`); } finally { hooked.delete(id.data); }
+    }
+    res.json({ ok: true });
   }
 
   // Orders the API left unfinished: when the shop owner completes or refunds one, or the real shop finishes a Glory launch, the customer is told.
@@ -253,7 +297,9 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   // One pass at a time: the quick payment timer and the sweep share it.
   let paying = null;
   // An alert made by a payment check (expired, gateway silent, money received) goes out at once, not on the next sweep.
-  const payments = () => (paying ??= deposits().finally(() => { paying = null; if (takeFreshAlert()) kickAlerts(); }));
+  const paymentChecks = () => (paying ??= deposits().finally(() => { paying = null; if (takeFreshAlert()) kickAlerts(); }));
+  // The same round, and the keys it started as well: for the sweep and for tests.
+  const payments = async () => { await paymentChecks(); while (delivering.size) await Promise.allSettled([...delivering]); };
 
   // Runs at startup and every few seconds: starts, restarts and stops bots, then sends waiting broadcasts.
   async function sweep() {
@@ -302,5 +348,5 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     if (takeFresh()) kickNotices();
     if (takeFreshAlert()) kickAlerts();
   };
-  return { sync: refresh, stop, sweep, payments, webhook, tellPurchase, notices, alerts, enabled: Boolean(base) };
+  return { sync: refresh, stop, sweep, payments, paymentChecks, payHook, webhook, tellPurchase, notices, alerts, enabled: Boolean(base) };
 }

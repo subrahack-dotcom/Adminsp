@@ -217,29 +217,7 @@ export function subPaymentsRouter(pool, { fetcher = fetch } = {}) {
       [id, user.id, parent.id, credit, paise, kind, made.orderId, made.upiLink ?? '', made.paymentUrl ?? '', made.minutes ?? ORDER_MINUTES]));
     res.status(201).json(await view(row));
   });
-  // Asks the gateway about one unpaid order and settles it when the money has arrived.
-  async function refresh(order) {
-    if (order.status === 'held') return (await settleSubDeposit(pool, order.id)).deposit ?? order;
-    const recent = Date.now() - new Date(order.created_at).getTime() < 24 * 3600000;
-    const due = !order.checked_at || Date.now() - new Date(order.checked_at).getTime() > 2500;
-    if (order.status === 'paid' || !recent || !due) return order;
-    await pool.query('UPDATE sub_deposits SET checked_at=now() WHERE id=$1', [order.id]);
-    const parent = one(await pool.query('SELECT * FROM users WHERE id=$1', [order.parent_id]));
-    // A payment of the gateway that is hidden now is closed, never asked about: that gateway does not work here any more.
-    if (order.gateway !== subGateway(parent)) {
-      return (await pool.query("UPDATE sub_deposits SET status='cancelled' WHERE id=$1 AND status IN ('pending','cancelled','expired') RETURNING *", [order.id])).rows[0] ?? order;
-    }
-    const key = saved(parent)[KEY_OF[order.gateway]];
-    let seen = 'unknown';
-    if (key) { try { seen = await gatewayFor(order.gateway, key, fetcher).check(order.gateway_order_id, order.amount_paise); } catch { seen = 'unknown'; } }
-    if (seen === 'paid') return (await settleSubDeposit(pool, order.id)).deposit ?? order;
-    // An unanswered check never closes a payment: the sub-seller may have paid.
-    const late = Date.now() - new Date(order.expires_at).getTime();
-    if (order.status === 'pending' && (seen === 'expired' || (seen === 'pending' && late > 3 * 60000))) {
-      return (await pool.query("UPDATE sub_deposits SET status='expired' WHERE id=$1 AND status='pending' RETURNING *", [order.id])).rows[0] ?? order;
-    }
-    return order;
-  }
+  const refresh = order => refreshSubDeposit(pool, fetcher, order);
   router.get('/:id', async (req, res) => {
     const id = idSchema.parse(req.params.id);
     const order = await refresh(one(await pool.query('SELECT * FROM sub_deposits WHERE id=$1 AND user_id=$2', [id, req.admin.id])));
@@ -254,3 +232,42 @@ export function subPaymentsRouter(pool, { fetcher = fetch } = {}) {
   return router;
 }
 
+// Asks the gateway about one unpaid order and settles it when the money has arrived.
+export async function refreshSubDeposit(pool, fetcher, order) {
+  if (order.status === 'held') return (await settleSubDeposit(pool, order.id)).deposit ?? order;
+  const recent = Date.now() - new Date(order.created_at).getTime() < 24 * 3600000;
+  const due = !order.checked_at || Date.now() - new Date(order.checked_at).getTime() > 1500;
+  if (order.status === 'paid' || !recent || !due) return order;
+  await pool.query('UPDATE sub_deposits SET checked_at=now() WHERE id=$1', [order.id]);
+  const parent = one(await pool.query('SELECT * FROM users WHERE id=$1', [order.parent_id]));
+  // A payment of the gateway that is hidden now is closed, never asked about: that gateway does not work here any more.
+  if (order.gateway !== subGateway(parent)) {
+    return (await pool.query("UPDATE sub_deposits SET status='cancelled' WHERE id=$1 AND status IN ('pending','cancelled','expired') RETURNING *", [order.id])).rows[0] ?? order;
+  }
+  const key = saved(parent)[KEY_OF[order.gateway]];
+  let seen = 'unknown';
+  if (key) { try { seen = await gatewayFor(order.gateway, key, fetcher).check(order.gateway_order_id, order.amount_paise); } catch { seen = 'unknown'; } }
+  if (seen === 'paid') return (await settleSubDeposit(pool, order.id)).deposit ?? order;
+  // An unanswered check never closes a payment: the sub-seller may have paid.
+  const late = Date.now() - new Date(order.expires_at).getTime();
+  if (order.status === 'pending' && (seen === 'expired' || (seen === 'pending' && late > 3 * 60000))) {
+    return (await pool.query("UPDATE sub_deposits SET status='expired' WHERE id=$1 AND status='pending' RETURNING *", [order.id])).rows[0] ?? order;
+  }
+  return order;
+}
+
+/**
+ * The server's own round for sub-seller payments: every unpaid one of the last 45 minutes is asked about without the
+ * sub-seller holding the pay screen open (waiting ones every 4 seconds, closed ones every 20).
+ */
+export async function checkOpenSubDeposits(pool, { fetcher = fetch } = {}) {
+  const open = (await pool.query(`SELECT * FROM sub_deposits WHERE status IN ('pending','cancelled','expired') AND created_at > now() - interval '45 minutes'
+    AND (checked_at IS NULL OR checked_at < now() - make_interval(secs => CASE WHEN status='pending' THEN 4 ELSE 20 END))
+    ORDER BY checked_at NULLS FIRST LIMIT 20`)).rows;
+  let credited = 0;
+  for (let i = 0; i < open.length; i += 5) {
+    const round = await Promise.allSettled(open.slice(i, i + 5).map(order => refreshSubDeposit(pool, fetcher, order)));
+    credited += round.filter(r => r.status === 'fulfilled' && r.value.status === 'paid').length;
+  }
+  return credited;
+}

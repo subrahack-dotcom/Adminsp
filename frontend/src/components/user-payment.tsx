@@ -15,6 +15,12 @@ export function upiAmount(inr: string) {
   const value = Number(inr);
   return `₹${value.toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`;
 }
+/** Time left to pay as "9:05"; empty once the time is over or unknown. */
+export function timeLeft(expiresAt: string, now: number) {
+  const seconds = Math.floor((new Date(expiresAt).getTime() - now) / 1000);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
 const STATUS: Record<PayOrder["status"], string> = { pending: "Waiting for your payment", paid: "Payment received", held: "Payment received - waiting for your seller", expired: "This order has expired", cancelled: "Order cancelled" };
 
 /** Full-screen UPI payment: shows the gateway's QR and keeps asking the server until the money is confirmed. */
@@ -27,11 +33,21 @@ export function PaymentScreen({ order: opened, onClose, path = "/payments" }: { 
   const live = useQuery({
     queryKey: ["portal-payment", opened.id],
     queryFn: () => call<PayOrder>("GET", `${path}/${opened.id}`),
-    refetchInterval: (query) => (query.state.data && !["pending", "held"].includes(query.state.data.status) ? false : 4000),
+    refetchInterval: (query) => (query.state.data && !["pending", "held"].includes(query.state.data.status) ? false : 2000),
     retry: false,
   });
   const order = live.data ?? opened;
   const paid = order.status === "paid";
+  const waiting = order.status === "pending";
+  // The last check did not get an answer: the screen says so instead of looking as if nothing was paid.
+  const unanswered = live.isError || live.isRefetchError;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [waiting]);
+  const left = timeLeft(order.expires_at, now);
   useEffect(() => {
     if (paid) void queryClient.invalidateQueries({ queryKey: ["portal"] });
   }, [paid, queryClient]);
@@ -74,7 +90,10 @@ export function PaymentScreen({ order: opened, onClose, path = "/payments" }: { 
         </div>
         {order.status === "pending" ? (
           <>
+            {left ? <p className="pay-note pay-left">Time left to pay: <b>{left}</b></p> : null}
             <p className="pay-note">Your balance updates by itself, usually within a minute. Keep this screen open.</p>
+            {unanswered ? <p className="pay-note pay-warn" role="alert">We could not check your payment just now. If you have paid, do not pay again - we keep checking.</p> : null}
+            <button className="pay-recheck" disabled={live.isFetching} onClick={() => void live.refetch()}>{live.isFetching ? "CHECKING…" : "I HAVE PAID - CHECK NOW"}</button>
             <button className="pay-cancel" disabled={busy} onClick={() => setAsking(true)}>Cancel this order</button>
           </>
         ) : (

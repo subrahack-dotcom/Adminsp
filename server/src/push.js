@@ -47,6 +47,8 @@ export async function drainPush(pool, send = sendOne) {
     (SELECT id FROM user_notices WHERE pushed_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING id,notice_id,user_id,for_admin,read_at`, [PUSH.batch])).rows
     .filter(c => !c.read_at);   // already seen on the website: no need to ring
   if (!copies.length) return 0;
+  // Switched off by the admin: the copies above stay marked, so turning it on again does not ring for old notifications.
+  if ((await readSettings(pool, ['push_on'])).push_on === false) return 0;
   const subs = (await pool.query('SELECT id,user_id,for_admin,endpoint,p256dh,auth FROM push_subscriptions WHERE (for_admin AND $2) OR user_id = ANY($1::uuid[])',
     [copies.filter(c => c.user_id).map(c => c.user_id), copies.some(c => c.for_admin)])).rows;
   if (!subs.length) return 0;

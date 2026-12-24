@@ -201,6 +201,10 @@ body.user-portal-body { --portal-gold: oklch(0.79 0.1 70); --portal-white: oklch
 .user-portal .pay-steps b { display: block; margin-top: 10px; font-size: 12.5px; color: var(--acc2); }
 .user-portal .pay-steps.paid .on i { border-color: var(--ok); color: var(--ok); }
 .user-portal .pay-note { margin: 12px 4px 0; color: var(--mut); font-size: 13px; line-height: 1.25; }
+.user-portal .pay-left b { color: var(--txt); font-variant-numeric: tabular-nums; }
+.user-portal .pay-warn { color: #f0877c; }
+.user-portal .pay-recheck { margin-top: 16px; min-height: 44px; padding: 0 18px; border: 1.5px solid var(--line); border-radius: 14px; background: #150c05; color: var(--txt); font-weight: 700; font-size: 13.5px; cursor: pointer; }
+.user-portal .pay-recheck:disabled { opacity: .6; cursor: default; }
 .user-portal .pay-cancel { margin-top: 28px; border: 0; background: none; color: #f0877c; font-weight: 700; font-size: 14px; cursor: pointer; }
 .user-portal .pay-done { margin-top: 22px; }
 .user-portal .pay-confirm-veil { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 20px; background: rgba(0,0,0,.72); }

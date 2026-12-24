@@ -12,6 +12,7 @@ import { ApiError } from '../errors.js';
 import { placeOrder, settleOrder } from '../orders.js';
 import { logEvent } from '../routes/bot-shop.js';
 import { publicSettings } from '../settings.js';
+import { shownRefusal } from '../refusals.js';
 import { SERVER_VERSION } from '../version.js';
 import { upstreamCall, upstreamConfig } from '../upstream.js';
 import { PENDING_REASON, queuePurchaseAlert } from './alerts.js';
@@ -94,14 +95,14 @@ export async function completePurchase(pool, bot, id, sellerOrderId, key) {
   return done;
 }
 
-/** Gives a pending purchase's money (and coupon) back to the customer, once. */
-export async function refundPurchase(pool, id, reason) {
+/** Gives a pending purchase's money (and coupon) back to the customer, once. `said` is the supplier's exact answer, kept for the bot owner ('' = none). */
+export async function refundPurchase(pool, id, reason, said = '') {
   const done = await transaction(pool, async client => {
     const p = (await client.query('SELECT * FROM bot_purchases WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!p || p.status !== 'pending') return { state: p?.status ?? 'refunded', purchase: p, changed: false };
     const wallet = Number((await client.query('UPDATE bot_users SET wallet_paise=LEAST($4::bigint,wallet_paise+$3) WHERE bot_id=$1 AND tg_user_id=$2 RETURNING wallet_paise', [p.bot_id, p.tg_user_id, p.price_paise, WALLET_MAX])).rows[0]?.wallet_paise ?? 0);
     if (p.coupon_code) await client.query('UPDATE bot_coupons SET used_at=NULL WHERE bot_id=$1 AND code=$2', [p.bot_id, p.coupon_code]);
-    const purchase = (await client.query("UPDATE bot_purchases SET status='refunded',settled_at=now() WHERE id=$1 RETURNING *", [id])).rows[0];
+    const purchase = (await client.query("UPDATE bot_purchases SET status='refunded',settled_at=now(),supplier_message=$2 WHERE id=$1 RETURNING *", [id, String(said ?? '').slice(0, 300)])).rows[0];
     await logEvent(client, p.bot_id, `Order not delivered, ₹${(Number(p.price_paise) / 100).toFixed(2)} returned to user ${p.tg_user_id} (${p.item}): ${reason}`);
     return { state: 'refunded', purchase, wallet, changed: true };
   });
@@ -150,14 +151,18 @@ async function fulfil(pool, fetcher, bot, purchase) {
   }
   if (result.status === 'completed' && result.key) return completePurchase(pool, bot, purchase.id, result.order_id, result.key);
   // The shop gave the owner's money back by itself (out of stock there): the customer gets theirs back at once too.
-  if (result.status === 'refunded') return refundPurchase(pool, purchase.id, 'The shop could not deliver this key right now (out of stock). Nothing was taken from your shop wallet.');
-  await pool.query("UPDATE bot_purchases SET seller_order_id=$2 WHERE id=$1 AND status='pending'", [purchase.id, result.order_id]);
+  // The supplier's exact answer, for the bot owner's log and alert only (owner's rule 2026-12-23); the customer's message does not change.
+  const said = String((await pool.query('SELECT supplier_message FROM purchase_orders WHERE id=$1', [result.order_id])).rows[0]?.supplier_message ?? '');
+  if (result.status === 'refunded') return refundPurchase(pool, purchase.id, said ? `The shop answered: ${said} Nothing was taken from your shop wallet.` : 'The shop could not deliver this key right now (out of stock). Nothing was taken from your shop wallet.', said);
+  await pool.query("UPDATE bot_purchases SET seller_order_id=$2,supplier_message=$3 WHERE id=$1 AND status='pending'", [purchase.id, result.order_id, said]);
+  purchase = { ...purchase, supplier_message: said };
+  if (said && !purchase.guild_id) await logEvent(pool, bot.id, `The shop answered for ${purchase.item} (user ${purchase.tg_user_id}): ${said} The customer's money is held; the order waits in Waiting orders.`.slice(0, 480));
   if (purchase.guild_id) {
     // The real shop may have finished the launch in its very first answer.
     const seen = await reconcilePurchase(pool, fetcher, bot, { ...purchase, seller_order_id: result.order_id });
     if (seen.changed) return seen;
   }
-  return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: purchase.guild_id ? 'Guild Glory launch awaiting confirmation' : 'Parent shop timeout / awaiting key delivery' };
+  return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: purchase.guild_id ? 'Guild Glory launch awaiting confirmation' : said ? `Shop answered: ${said}`.slice(0, 200) : 'Parent shop timeout / awaiting key delivery' };
 }
 
 const LAUNCH_RECHECK_MS = 15000;
@@ -173,12 +178,18 @@ async function fulfilDirect(pool, fetcher, bot, purchase) {
   } catch (error) {
     // No clear answer: the real shop may have made the key. Nothing is retried or refunded; the bot owner decides in Manage My Shop.
     console.error(`bot_direct_unclear ${purchase.id} ${error.message}`);
-    await logEvent(pool, bot.id, `The real admin shop gave no clear answer for ${purchase.item} (user ${purchase.tg_user_id}). Check it in Products → Waiting orders.`);
-    return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: 'Parent shop timeout / no clear answer' };
+    const said = shownRefusal('', error?.said);
+    if (said) await pool.query("UPDATE bot_purchases SET supplier_message=$2 WHERE id=$1 AND status='pending'", [purchase.id, said]);
+    await logEvent(pool, bot.id, `The real admin shop gave no clear answer for ${purchase.item} (user ${purchase.tg_user_id})${said ? `: ${said}` : ''}. Check it in Products → Waiting orders.`.slice(0, 480));
+    return { state: 'pending', purchase: { ...purchase, supplier_message: said }, wallet: await walletOf(pool, purchase), reason: said ? `Supplier answered: ${said}`.slice(0, 200) : 'Parent shop timeout / no clear answer' };
   }
-  // Owner's rule (2026-12-20): money goes back by itself only when the real shop says out of stock or insufficient balance (or nothing was sent at all).
-  if (answer.refused && (answer.unsent || answer.kind)) return refundPurchase(pool, purchase.id, `Real admin shop: ${answer.message}`);
+  // Owner's rule (2026-12-20, widened 2026-12-23): money goes back by itself only when the real shop says out of stock, insufficient balance
+  // or "Key service is temporarily unavailable" (or nothing was sent at all).
+  const shown = answer.refused && !answer.unsent ? shownRefusal(answer.kind, answer.message) : '';
+  if (answer.refused && (answer.unsent || answer.kind)) return refundPurchase(pool, purchase.id, `Real admin shop: ${answer.message}`, shown);
   if (answer.refused) {
+    if (shown) await pool.query("UPDATE bot_purchases SET supplier_message=$2 WHERE id=$1 AND status='pending'", [purchase.id, shown]);
+    purchase = { ...purchase, supplier_message: shown };
     // Any other refusal waits for the bot owner, like an unclear answer.
     await logEvent(pool, bot.id, `The real admin shop refused ${purchase.item} (user ${purchase.tg_user_id}): ${answer.message}. The customer's money is held; check it in Products → Waiting orders.`);
     return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: `Supplier refused: ${answer.message}` };
@@ -271,7 +282,7 @@ export async function reconcilePurchase(pool, fetcher, bot, purchase) {
   if (purchase.guild_id) ({ order, step } = await followLaunch(pool, fetcher, order));
   // A Glory launch has no key: it is done when the owner's order is completed.
   if (order.status === 'completed' && (order.delivery?.key || purchase.guild_id)) return completePurchase(pool, bot, purchase.id, order.id, order.delivery?.key ?? '');
-  if (order.status === 'refunded') return refundPurchase(pool, purchase.id, purchase.guild_id && order.upstream_state === 'failed' ? 'The launch failed in the shop' : 'The order was refunded by the shop');
+  if (order.status === 'refunded') return refundPurchase(pool, purchase.id, purchase.guild_id && order.upstream_state === 'failed' ? 'The launch failed in the shop' : 'The order was refunded by the shop', purchase.guild_id ? '' : String(order.supplier_message ?? ''));
   if (!purchase.seller_order_id) await pool.query("UPDATE bot_purchases SET seller_order_id=$2 WHERE id=$1 AND status='pending'", [purchase.id, order.id]);
   return { state: 'pending', changed: false, step, purchase };
 }

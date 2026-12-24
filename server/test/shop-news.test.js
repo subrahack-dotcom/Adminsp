@@ -118,6 +118,17 @@ test('a notification is pushed once to the browsers its owner allowed, and a bro
   await me.post('/api/me/notifications/push/off', { endpoint: device(1).endpoint }).expect(200);
   await write(agent, 'post', '/api/admin/notifications', { body: 'Second', userId: target.id }).expect(201);
   assert.equal(await drainPush(pool, send), 0); assert.equal(calls.length, 3);
+
+  // The admin's switch: while it is off nothing is pushed to anybody, and turning it on again does not ring for what was missed.
+  await me.post('/api/me/notifications/push', device(1)).expect(201);   // allowed again, so there is a browser to ring
+  assert.equal((await agent.get('/api/admin/settings').expect(200)).body.push_on, true);
+  await write(agent, 'put', '/api/admin/settings', { push_on: false }).expect(200);
+  await write(agent, 'post', '/api/admin/notifications', { title: 'Quiet', body: 'Not pushed.' }).expect(201);
+  assert.equal(await drainPush(pool, send), 0); assert.equal(calls.length, 3);
+  await write(agent, 'put', '/api/admin/settings', { push_on: true }).expect(200);
+  assert.equal(await drainPush(pool, send), 0); assert.equal(calls.length, 3);
+  await write(agent, 'post', '/api/admin/notifications', { title: 'Loud', body: 'Pushed again.' }).expect(201);
+  assert.equal(await drainPush(pool, send), 1); assert.equal(calls.at(-1)[1].title, 'Loud');
 });
 
 nodeTest('a long notification is cut for the push, and one without a title still gets one', () => {

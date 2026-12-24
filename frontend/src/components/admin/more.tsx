@@ -127,7 +127,7 @@ export function DepositsPage() {
 type Settings = { shop_name: string; subseller_start_balance: number | null; inr_per_usd: number | null; usdt_to_inr: number | null; pro_inr_per_usd: number | null; add_funds_map: string;
   maintenance_on: boolean; maintenance_message: string; hosting_enabled: boolean; hosting_max_bots: number; hosting_markup_user: number | null; hosting_markup_reseller: number | null; api_default_limit: number;
   /** Missing on a server that does not know the switch yet. */
-  auto_load_on?: boolean };
+  auto_load_on?: boolean; push_on?: boolean };
 function useSettings() { return useAdminQuery<Settings>("/settings"); }
 function NumField({ label, value, onSave, integer }: { label: string; value: number | null; onSave: (v: number | null) => void; integer?: boolean }) {
   const { toast } = useAdmin();
@@ -159,6 +159,28 @@ export function AutoLoadHomeCard() {
       <button className={on ? "btn sm ghost" : "btn sm"} style={{ marginTop: 8 }} disabled={busy}
         onClick={() => void run(() => call("PUT", "/settings", { body: { auto_load_on: !on } }), on ? "Auto load turned off" : "Auto load turned on")}>
         {busy ? "SAVING…" : on ? "TURN OFF AUTO LOAD" : "TURN ON AUTO LOAD"}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Owner's rule (2026-12-24): the main admin can stop all push notifications (phones and browsers) from the home screen and start them again.
+ * Notifications still appear under the bell. Mirrors settings.push_on in server/src/settings.js and the check in server/src/push.js; change both together.
+ */
+export function PushHomeCard() {
+  const { call, role } = useAdmin();
+  const { run, busy } = useAction();
+  const s = useAdminQuery<Settings>("/settings", undefined, role === "admin").data;
+  if (role !== "admin" || typeof s?.push_on !== "boolean") return null;
+  const on = s.push_on;
+  return (
+    <div className="card" data-testid="push-home">
+      <div className="h2"><h3>🔔 Push notifications</h3><span className={on ? "tag g" : "tag r"}>{on ? "ON" : "OFF"}</span></div>
+      <div className="note">{on ? "Every notification is also pushed to the phones and browsers that allowed it." : "Stopped. Nothing is pushed to anyone; notifications still show under the bell."}</div>
+      <button className={on ? "btn sm ghost" : "btn sm"} style={{ marginTop: 8 }} disabled={busy}
+        onClick={() => void run(() => call("PUT", "/settings", { body: { push_on: !on } }), on ? "Push notifications turned off" : "Push notifications turned on")}>
+        {busy ? "SAVING…" : on ? "TURN OFF PUSH NOTIFICATIONS" : "TURN ON PUSH NOTIFICATIONS"}
       </button>
     </div>
   );

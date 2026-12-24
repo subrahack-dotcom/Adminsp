@@ -8,7 +8,7 @@ vi.mock("@/components/admin/core", () => ({
   useAction: () => ({ busy: false, run: async (job: () => Promise<unknown>) => job() }),
 }));
 vi.mock("@/components/admin/users", () => ({ Confirm: () => null }));
-import { AutoLoadHomeCard } from "@/components/admin/more";
+import { AutoLoadHomeCard, PushHomeCard } from "@/components/admin/more";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); mocks.role = "admin"; });
 
@@ -32,5 +32,26 @@ describe("Admin home: the 30-minute auto load button", () => {
     expect(render(<AutoLoadHomeCard />).container.innerHTML).toBe("");
     mocks.settings = { auto_load_on: true }; mocks.role = "manager";
     expect(render(<AutoLoadHomeCard />).container.innerHTML).toBe("");
+  });
+});
+
+describe("Admin home: the push notifications button", () => {
+  it("turns push notifications off when they are on, and on again when they are off", async () => {
+    mocks.settings = { push_on: true };
+    render(<PushHomeCard />);
+    fireEvent.click(screen.getByRole("button", { name: "TURN OFF PUSH NOTIFICATIONS" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("PUT", "/settings", { body: { push_on: false } }));
+    cleanup();
+    mocks.settings = { push_on: false };
+    render(<PushHomeCard />);
+    expect(screen.getByText("OFF")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "TURN ON PUSH NOTIFICATIONS" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("PUT", "/settings", { body: { push_on: true } }));
+  });
+  it("is hidden from managers and on a server that does not know the switch", () => {
+    mocks.settings = { shop_name: "Admin Shops" };
+    expect(render(<PushHomeCard />).container.innerHTML).toBe("");
+    mocks.settings = { push_on: true }; mocks.role = "manager";
+    expect(render(<PushHomeCard />).container.innerHTML).toBe("");
   });
 });

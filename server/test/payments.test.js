@@ -2,7 +2,7 @@ import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { createUser, closeAll, harness, REAL, write } from './helper.js';
-import { parseOffers, quote, amountAgrees } from '../src/payments.js';
+import { parseOffers, quote, amountAgrees, checkOpenPayments } from '../src/payments.js';
 
 after(closeAll);
 const test = (name, fn) => nodeTest(name, { skip: !REAL && 'set TEST_DATABASE_URL to a disposable PostgreSQL database' }, fn);
@@ -119,4 +119,32 @@ nodeTest('a payment is credited only for a readable amount equal to the amount a
   assert.equal(amountAgrees('100.00', '100.00'), true);
   assert.equal(amountAgrees(100, '100.00'), true);
   for (const amount of [undefined, null, '', ' ', 'abc', NaN, {}, [], true, '99.00', 1, 0]) assert.equal(amountAgrees(amount, '100.00'), false);
+});
+
+test('a payment made after the pay screen was closed is still added by the server\'s own round, exactly once', async () => {
+  const { as, gw, pool } = await setup();
+  const env = { FAMGATEWAY_API_KEY: KEY };
+  const order = (await as.post('/api/me/payments', { amount: '3' }).expect(201)).body;
+  // The user cancels after paying; nobody opens the pay screen again.
+  await as.post(`/api/me/payments/${order.id}/cancel`).expect(200);
+  Object.assign(gw.orders.get('fg_TEST1'), { status: 'success', utr: '428700000001' });
+  assert.equal(await checkOpenPayments(pool, { fetcher: gw.fetcher, env }), 1);
+  assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '1200');
+  await pool.query("UPDATE payment_orders SET checked_at=now()-interval '1 minute'");
+  assert.equal(await checkOpenPayments(pool, { fetcher: gw.fetcher, env }), 0);
+  assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '1200');
+});
+
+test('a payment of another amount adds nothing and the admin is told once', async () => {
+  const { as, gw, pool } = await setup();
+  const env = { FAMGATEWAY_API_KEY: KEY };
+  await as.post('/api/me/payments', { amount: '3' }).expect(201);
+  Object.assign(gw.orders.get('fg_TEST1'), { status: 'success', utr: '428700000002', paid: 299 });
+  for (let i = 0; i < 2; i += 1) {
+    await pool.query("UPDATE payment_orders SET checked_at=now()-interval '1 minute'");
+    assert.equal(await checkOpenPayments(pool, { fetcher: gw.fetcher, env }), 0);
+  }
+  assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '0');
+  const told = (await pool.query("SELECT n.body FROM notices n JOIN user_notices c ON c.notice_id=n.id WHERE c.for_admin AND n.title='Payment needs a look'")).rows;
+  assert.equal(told.length, 1); assert.match(told[0].body, /fg_TEST1: payer_one was asked to pay ₹300\.00, but the gateway reports ₹299/);
 });

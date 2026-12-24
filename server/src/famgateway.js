@@ -1,8 +1,11 @@
 import { PanelPayError as GatewayError } from './panelpay.js';
+import { readFetch } from './net.js';
 
 // famgateway.in for a hosted bot: the same calls the website's own Add Funds uses (see payments.js), but with the
 // bot owner's key, so the money reaches the bot owner's account. Problems use the same codes as PanelPay.
 const FAMGATEWAY = 'https://famgateway.in';
+// A payment check that hangs must not hold up the checks of other payments (bot/runtime.js); it is simply asked again.
+export const CHECK_TIMEOUT_MS = 8000;
 const toPaise = value => (/^\d{1,9}(\.\d{1,2})?$/.test(String(value ?? '')) ? Math.round(Number(value) * 100) : null);
 
 /** Whole minutes until the gateway's "DD-MM-YYYY HH:MM:SS" India time, or 10 when it cannot be read. */
@@ -48,9 +51,11 @@ export function readFamOrder(body, id) {
 }
 
 export function createFamGateway(key, fetcher) {
-  async function call(url, init) {
+  async function call(url, init, timeout = 15000) {
     let response;
-    try { response = await fetcher(url, { ...init, headers: { ...(init.headers ?? {}), 'X-Api-Key': key }, signal: AbortSignal.timeout(15000) }); }
+    // A question about an order (GET) goes down the kept-open connection; creating an order never does.
+    const ask = init.method === 'GET' ? (address, options) => readFetch(fetcher, address, options) : fetcher;
+    try { response = await ask(url, { ...init, headers: { ...(init.headers ?? {}), 'X-Api-Key': key }, signal: AbortSignal.timeout(timeout) }); }
     catch { throw new GatewayError('unreachable', 'the gateway did not answer'); }
     // The gateway answers 408 for an order whose time to pay ran out: an ordinary unpaid ending, not a failure.
     if (response.status === 408 && init.method === 'GET') return { status: 'expired' };
@@ -61,8 +66,9 @@ export function createFamGateway(key, fetcher) {
   }
   return {
     // The gateway may ask for a slightly different amount (`payable_amount`); that is what the customer pays and is credited.
-    async create(amountPaise) {
-      const body = await call(`${FAMGATEWAY}/api/create-order`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: Number(amountPaise) / 100 }) });
+    // `hook` (optional) is this server's address the gateway calls the moment the order is paid; see payHook in bot/runtime.js.
+    async create(amountPaise, reference, hook = '') {
+      const body = await call(`${FAMGATEWAY}/api/create-order`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: Number(amountPaise) / 100, ...(hook ? { webhook_url: hook } : {}) }) });
       const d = body.data && typeof body.data === 'object' ? body.data : {};
       if (body.status !== 'success') {
         const said = [body.message, body.error].filter(v => typeof v === 'string').join(' · ').replace(/\s+/g, ' ').slice(0, 200);
@@ -77,7 +83,7 @@ export function createFamGateway(key, fetcher) {
     },
     // 'paid' only when the gateway reports success with a bank reference, for this very order and exactly this amount.
     async check(id, amountPaise) {
-      const seen = readFamOrder(await call(`${FAMGATEWAY}/api/verify-order.php?api_key=${encodeURIComponent(key)}&order_id=${encodeURIComponent(id)}`, { method: 'GET' }), id);
+      const seen = readFamOrder(await call(`${FAMGATEWAY}/api/verify-order.php?api_key=${encodeURIComponent(key)}&order_id=${encodeURIComponent(id)}`, { method: 'GET' }, CHECK_TIMEOUT_MS), id);
       if (seen.state === 'paid') return seen.amounts.includes(Number(amountPaise)) ? 'paid' : 'pending';
       return seen.state;
     },
