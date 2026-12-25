@@ -223,8 +223,8 @@ test('changing the token is checked with Telegram; deleting needs the confirmati
   assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '900'); // no refund
 });
 
-test('Load products puts every unpriced plan on sale at the seller\'s own shop price and keeps prices the seller already saved', async () => {
-  const { as, other, base, agent, product } = await shopWithBot();
+test('a new bot shows no shop product; saving its API key puts every plan on sale at the default price; Load keeps the prices the bot owner set and never leaves one below cost', async () => {
+  const { as, other, base, agent, pool, product } = await shopWithBot();
   const second = await createProduct(agent, { price: '4.00', name: 'Second Key' });
   await as.post(`${base}/ctl/plans/${product.plans[0].id}`, { price: 79.5, reseller_price: 60 }).expect(200);
   await other.post(`${base}/ctl/products/load`).expect(404);
@@ -232,13 +232,23 @@ test('Load products puts every unpriced plan on sale at the seller\'s own shop p
   const refused = (await as.post(`${base}/ctl/products/load`).expect(400)).body;
   assert.match(refused.error, /API key is not set/);
   assert.equal((await as.get(`${base}/ctl/products`).expect(200)).body.products.find(p => p.pid === second.id).plans[0].price, 0);
-  await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
-  const loaded = (await as.post(`${base}/ctl/products/load`).expect(200)).body;
-  assert.deepEqual([loaded.products, loaded.plans, loaded.added], [2, 2, 2]);
-  const products = (await as.get(`${base}/ctl/products`).expect(200)).body.products;
+  // Saving the key for the first time prices the plan that had no price; the one the owner typed is left alone.
+  assert.equal((await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200)).body.priced, 1);
+  let products = (await as.get(`${base}/ctl/products`).expect(200)).body.products;
   const price = id => products.find(p => p.pid === id).plans[0];
-  assert.deepEqual([price(product.id).price, price(product.id).reseller_price], [50, 60]);   // Load puts the shop's price back ($2.00 x ₹25); the reseller price stays
+  assert.deepEqual([price(product.id).price, price(product.id).reseller_price], [79.5, 60]);
   assert.deepEqual([price(second.id).price, price(second.id).visible], [100, true]);            // $4.00 x ₹25 = the seller's shop price
+  assert.equal((await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_5678' } }).expect(200)).body.priced, 0);   // changing the key prices nothing again
+  // Load: nothing new to price, and the owner's own user and reseller price stay.
+  const loaded = (await as.post(`${base}/ctl/products/load`).expect(200)).body;
+  assert.deepEqual([loaded.products, loaded.plans, loaded.added], [2, 2, 0]);
+  products = (await as.get(`${base}/ctl/products`).expect(200)).body.products;
+  assert.deepEqual([price(product.id).price, price(product.id).reseller_price], [79.5, 60]);
+  // The shop's price for the owner rises above both ($2 -> $4 = ₹100): the next Load lifts them to that cost, never below it.
+  await pool.query('UPDATE product_plans SET price_cents=400 WHERE id=$1', [product.plans[0].id]);
+  assert.equal((await as.post(`${base}/ctl/products/load`).expect(200)).body.added, 1);
+  products = (await as.get(`${base}/ctl/products`).expect(200)).body.products;
+  assert.deepEqual([price(product.id).price, price(product.id).reseller_price, price(product.id).cost], [100, 100, 100]);
   assert.equal((await as.post(`${base}/ctl/products/load`).expect(200)).body.added, 0);
 });
 
@@ -285,7 +295,7 @@ test('a product switched off in the main shop stays in Manage My Shop and is mar
 });
 
 test('the admin\'s default categories are made in a bot by Load, with only the chosen products loaded and filed', async () => {
-  const { as, other, base, agent, pool, product } = await shopWithBot();
+  const { as, other, base, agent, pool, product, bot } = await shopWithBot();
   const second = await createProduct(agent, { price: '4.00', name: 'Second Key' });
   const third = await createProduct(agent, { price: '6.00', name: 'Third Key' });
   const D = '/api/admin/hosted-bots/default-categories';
@@ -305,7 +315,7 @@ test('the admin\'s default categories are made in a bot by Load, with only the c
 
   // The pop-up list: every product, where it would go, and that nothing is loaded yet. It needs the API key like Load does.
   await as.post(`${base}/ctl/products/load/preview`).expect(400);
-  await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
+  await pool.query(`UPDATE hosted_bots SET settings=settings||'{"store_api_key":"ask_shop_key_1234"}'::jsonb WHERE id=$1`, [bot.id]);   // a key from before 2026-12-25: nothing was priced by itself
   await other.post(`${base}/ctl/products/load/preview`).expect(404);
   const preview = (await as.post(`${base}/ctl/products/load/preview`).expect(200)).body.products;
   assert.deepEqual(preview.map(p => [p.name, p.category, p.loaded]).sort(), [['Second Key', 'Games, Tools', false], ['Test Product', 'Games', false], ['Third Key', 'Tools', false]]);

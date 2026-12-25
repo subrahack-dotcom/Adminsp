@@ -11,12 +11,12 @@ import { qrPng } from './qr.js';
 import { sendRoleBanner } from './role-banner.js';
 import { istDate, parseOdds, pickPrize, referralPct, resellerFeePaise, buyReseller, spinOnce, spinOpen } from './rewards.js';
 import { DIVIDER, escapeHtml, header, istDay, istMonth, istStamp, maskName, rupees, smallCaps } from './format.js';
-import { ADMIN_ACTIONS, adminAction, adminText, adminWait, broadcastMedia, isBroadcastMedia } from './admin.js';
+import { ADMIN_ACTIONS, adminAction, adminText, adminWait, broadcastMedia, isBroadcastMedia, isUserMessage, userMessage } from './admin.js';
 import { latestOpenTicket, openTicket, ticketMessage } from './tickets.js';
 import { BACK_MENU, blue, green, isAdmin, message, red, send, show } from './ui.js';
 import { isOwner } from './owners.js';
 import { screenKeyboard, screenLook, screenText, shopName } from './design.js';
-import { emojiBook, emojisInMessage, keepEmojis, usesEmojis } from './emojis.js';
+import { emojiBook, emojisInMessage, keepEmojis, repeatsInMessage, usesEmojis } from './emojis.js';
 
 
 // A saved emoji is either a Telegram custom emoji ID (digits) or "unicode:<emoji>".
@@ -397,7 +397,7 @@ async function planScreen(ctx, planId) {
   const guild = plan.guild ? guildFor(ctx, plan) : '';
   if (plan.guild && !guild) return askGuild(ctx, found);
   const coupon = await bestCoupon(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
-  const total = rupees(coupon ? couponPricePaise(plan.paise, coupon.percent) : plan.paise);
+  const total = rupees(coupon ? couponPricePaise(plan.paise, coupon.percent, plan.floor) : plan.paise);
   const nonce = await newBuyNonce(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
   const price = rupees(plan.paise); const wallet = rupees(ctx.user.wallet_paise);
   const text = [`🎮 <b>${escapeHtml(product.name.toUpperCase())}</b>`, DIVIDER, `— 🔹 ${escapeHtml(plan.label)}`, '— 📊 Status: ✅ Online', `— 💵 Price: ${price}`, '',
@@ -657,9 +657,11 @@ export async function handleUpdate(pool, bot, update, tg, fetcher = fetch, optio
   if (cb) return route(ctx, action, arg);
   // Right after the Broadcast button, a photo, video or file from the admin is the broadcast itself (not the How To Buy video).
   if (isAdmin(ctx) && isBroadcastMedia(waiting, msg)) return broadcastMedia(ctx, msg);
+  // Right after Message User and the customer's ID, whatever the admin sends next is the message for that one customer.
+  if (isAdmin(ctx) && isUserMessage(waiting, msg)) return userMessage(ctx, waiting, msg);
   if (msg.video && isAdmin(ctx)) return offerGuideVideo(ctx, msg.video);
   // Premium emojis the bot admin sends (while the bot is not waiting for a typed answer) are kept for the owner's design.
-  if (isAdmin(ctx) && !waiting) { const found = emojisInMessage(msg); if (found.length) return keepEmojis(ctx, found); }
+  if (isAdmin(ctx) && !waiting) { const found = emojisInMessage(msg); if (found.length) return keepEmojis(ctx, found, repeatsInMessage(msg)); }
   if (isAdmin(ctx) && await adminText(ctx, waiting, text, msg)) return;
   if (waiting === 'guild' && text && !text.startsWith('/')) return guildTyped(ctx, text);
   if (waiting === 'amount' && text && !text.startsWith('/')) {

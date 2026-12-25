@@ -1,24 +1,21 @@
 import { transaction } from './db/pool.js';
 import { syncCatalog, upstreamConfig } from './upstream.js';
 import { BANTI, bantiConfig, bantiConnected, bantiSync } from './banti.js';
-import { reapplyActivePreset } from './master-presets.js';
-import { keepExceptions } from './price-exceptions.js';
 import { NOTICE, systemNotice } from './notices.js';
 import { publicSettings, readSettings } from './settings.js';
 import { costRupees, logEvent, shopCatalog, toPaise } from './routes/bot-shop.js';
 import { directOn, loadDirect } from './bot/direct.js';
 
 // Automatic Load (owner's rules, 2026-12-21). Every AUTO_LOAD_MINUTES:
-//  1. the shop refreshes, from each connected supplier, only the products the admin already loaded (never adds one),
-//     and prices them exactly as a Load by hand does: the saved "Supplier prices" choice (source-prices.js) decides which
-//     supplier price becomes each selling price and bot default, the margin where nothing is chosen;
-//     except the plans in the admin's exception list (price-exceptions.js), which are neither updated nor told about;
-//     a supplier original that went up or down is told to the main admin;
+//  1. from each connected supplier the shop takes the newest price of every product it has, and every selling price follows by its
+//     margin (margins.js). No margin is ever changed. A product the supplier did not offer before is added and put on sale at the
+//     default margin (owner's rule 2026-12-25); one the admin deleted or never chose is not brought back (loadGate in upstream.js).
+//     The main admin is told which supplier prices moved and which products were added;
 //  2. a hosted bot's own prices are NEVER changed by the round. For the plans a bot already sells, its owner is told when the
-//     price they pay (by their own role: user, reseller or pro reseller) went up or down, with a warning where the bot now
-//     sells below it, and is told about a product that is new in the shop (only announced, never put on sale by itself).
+//     price they pay (by their own role: user, reseller or pro reseller) went up or down, with a note where the bot's own
+//     price is now below it (the bot then sells at that cost, bot/catalog.js), and is told about a product that is new in the shop (only announced, never put on sale by itself).
 // A problem with one supplier or one bot is logged and never stops the others.
-export const AUTO_LOAD_MINUTES = 30;
+export const AUTO_LOAD_MINUTES = 15;
 
 const usd = cents => `$${(Number(cents) / 100).toFixed(2)}`;
 const inr = paise => `₹${(Number(paise) / 100).toFixed(2)}`;
@@ -41,19 +38,16 @@ const SUPPLIERS = [
 const costs = async (db, source) => new Map((await db.query(`SELECT pl.id,p.name,pl.label,pl.cost_cents FROM product_plans pl JOIN products p ON p.id=pl.product_id
   WHERE p.source=$1 ORDER BY p.name,pl.label`, [source])).rows.map(r => [r.id, r]));
 
-/** Refreshes one supplier's already loaded products. Returns the changed plans, or null when the supplier is not connected. */
+/** Refreshes one supplier. Returns { changes, fresh }: the plans whose supplier price moved and the products added; null when the supplier is not connected. */
 export async function refreshSupplier(pool, fetcher, supplier) {
   return transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [supplier.lock]);
     const cfg = await supplier.config(client);
     if (!supplier.ready(cfg)) return null;
     const before = await costs(client, supplier.source);
-    if (!before.size) return [];
-    // Plans in the admin's exception list come out exactly as they went in: not updated, so not told about below either.
-    await keepExceptions(client, supplier.source, async () => {
-      await supplier.sync(client, cfg, fetcher, { knownOnly: true });
-      await reapplyActivePreset(client, supplier.source);   // the active master preset keeps its prices, as after a Load by hand
-    });
+    // Nothing was ever loaded from this supplier: the admin starts it with a Load by hand.
+    if (!before.size) return { changes: [], fresh: [] };
+    const { fresh } = await supplier.sync(client, cfg, fetcher, { mode: 'auto' });
     const changes = [];
     for (const [id, now] of await costs(client, supplier.source)) {
       const old = before.get(id);
@@ -62,8 +56,10 @@ export async function refreshSupplier(pool, fetcher, supplier) {
       if (from !== to) changes.push({ name: now.name, label: now.label, from, to });
     }
     if (changes.length) await systemNotice(client, { title: `Price update: ${supplier.name}`,
-      body: fitBody(`${changes.length} plan price(s) changed at the supplier. Your shop prices were updated by your saved supplier price choice and margins.`, changeLines(changes, usd)) });
-    return changes;
+      body: fitBody(`${changes.length} plan price(s) changed at the supplier. Your selling prices moved with them; your margins stayed the same.`, changeLines(changes, usd)) });
+    if (fresh.length) await systemNotice(client, { title: `New products: ${supplier.name}`,
+      body: fitBody(`${fresh.length} new product(s) added and put on sale at your default margin.`, fresh.map(name => `• ${name}`)) });
+    return { changes, fresh };
   });
 }
 
@@ -91,7 +87,7 @@ export async function refreshBot(pool, fetcher, bot, settings) {
       const change = { name: p.name, label: pl.label, from: was, to: cost };
       changes.push(change);
       const low = [set.price_paise, set.reseller_price_paise].map(Number).filter(v => v > 0 && v < cost);
-      lines.push(`${changeLines([change], inr)[0]}${low.length ? ` ⚠ you sell at ${inr(Math.min(...low))}, below your cost` : ''}`);
+      lines.push(`${changeLines([change], inr)[0]}${low.length ? ` ⚠ your price ${inr(Math.min(...low))} is below your cost, so the bot sells at ${inr(cost)}` : ''}`);
     }
     // New in the shop: only announced. The first look at a bot just remembers what is there.
     const seen = new Set((await client.query('SELECT product_id FROM bot_seen_products WHERE bot_id=$1', [bot.id])).rows.map(r => r.product_id));
@@ -111,9 +107,9 @@ export async function refreshBot(pool, fetcher, bot, settings) {
 
 /** The whole round. Returns a short line of what happened (kept in auto_load_state for the admin). */
 export async function runAutoLoad(pool, fetcher = fetch) {
-  let moved = 0, failed = 0, bots = 0;
+  let moved = 0, added = 0, failed = 0, bots = 0;
   for (const supplier of SUPPLIERS) {
-    try { moved += (await refreshSupplier(pool, fetcher, supplier))?.length ?? 0; }
+    try { const r = await refreshSupplier(pool, fetcher, supplier); moved += r?.changes.length ?? 0; added += r?.fresh.length ?? 0; }
     catch (error) { failed++; console.warn(`Automatic load: ${supplier.name} failed:`, error?.detail ?? error?.message ?? error); }
   }
   const settings = await publicSettings(pool);
@@ -121,7 +117,7 @@ export async function runAutoLoad(pool, fetcher = fetch) {
     try { const r = await refreshBot(pool, fetcher, bot, settings); if (r.changes.length || r.fresh.length) bots++; }
     catch (error) { failed++; console.warn(`Automatic load: bot ${bot.id} failed:`, error?.message ?? error); }
   }
-  return `${moved} supplier price(s) changed, ${bots} bot(s) told, ${failed} problem(s)`;
+  return `${moved} supplier price(s) changed, ${added} product(s) added, ${bots} bot(s) told, ${failed} problem(s)`;
 }
 
 /** Called often by the server's timer; does the round only when AUTO_LOAD_MINUTES passed since the last one, on one server copy,

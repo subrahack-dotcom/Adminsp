@@ -1,6 +1,7 @@
+import { Ic } from "@/components/icon";
 import { BUTTON_COLORS, BUTTON_KINDS, buttonText, type ButtonColor, type NotifyButton } from "@/lib/purchase-notify";
 import type React from "react";
-import { em } from "./emoji";
+import { em, Ei } from "./emoji";
 
 /** The link buttons under a bot message (a purchase notification or a broadcast): name, what it does, and its username or link. */
 export function ButtonsEditor({ buttons, max, colors = [], onChange }: { buttons: NotifyButton[]; max: number; colors?: string[]; onChange: (next: NotifyButton[]) => void }) {
@@ -12,7 +13,7 @@ export function ButtonsEditor({ buttons, max, colors = [], onChange }: { buttons
     return color ? { ...rest, color } : rest;
   }));
   const setButton = (i: number, patch: Partial<NotifyButton>) => onChange(buttons.map((b, n) => (n === i ? { ...b, ...patch } : b)));
-  return <div className="card"><h3>{em("🔗")} Buttons under the message</h3>
+  return <div className="card"><h3><Ic n="tap" /> Buttons under the message</h3>
     <div className="note" style={{ marginBottom: 8 }}>Up to {max} buttons. Each one opens your bot, a chat with a username, or any link you choose.</div>
     {buttons.map((b, i) => <div className="card" style={{ margin: "0 0 8px" }} key={i}>
       <span className="lbl">Button {i + 1} name</span><input className="tx" aria-label={`Button ${i + 1} name`} maxLength={40} placeholder="Buy now" value={b.label} onChange={(e) => setButton(i, { label: e.target.value })} />
@@ -28,8 +29,8 @@ export function ButtonsEditor({ buttons, max, colors = [], onChange }: { buttons
             // The chosen colour is filled in, ticked and ringed; the others stay dark with only a small dot.
             return <button type="button" key={c.label} className="chip" aria-pressed={picked} data-picked={picked ? "yes" : "no"} onClick={() => setColor(i, c.id)}
               style={{ textTransform: "none", padding: "8px 12px", display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800,
-                ...(picked ? { background: c.shade, borderColor: "#fff", color: c.id === "yellow" ? "#1a1205" : "#fff", boxShadow: `0 0 0 2px #fff, 0 0 12px ${c.shade}`, transform: "scale(1.06)" } : { opacity: 0.6 }) }}>
-              {picked ? <span aria-hidden="true">✓</span> : <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, background: c.shade, flex: "0 0 auto" }} />}{c.label}</button>;
+                ...(picked ? { background: c.shade, borderColor: "var(--card)", color: c.id === "yellow" ? "#1a1205" : "#fff", boxShadow: `0 0 0 2px var(--txt), 0 0 12px ${c.shade}`, transform: "scale(1.06)" } : { opacity: 0.6 }) }}>
+              {picked ? <Ei of="✓" plain /> : <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, background: c.shade, flex: "0 0 auto" }} />}{c.label}</button>;
           })}
         </div>
         <div className="note" style={{ marginTop: 8 }}>Selected color: <b>{offered.find((c) => c.id === b.color)?.label ?? "Default"}</b></div>
@@ -45,6 +46,6 @@ export function ButtonsPreview({ buttons, testId, style }: { buttons: NotifyButt
   if (!buttons.length) return null;
   return <div style={{ display: "flex", gap: 6, ...style }} {...(testId ? { "data-testid": testId } : {})}>{buttons.map((b, i) => {
     const shade = BUTTON_COLORS.find((c) => c.id === b.color && c.id !== "yellow")?.shade;
-    return <span key={i} className="chip on" data-color={b.color ?? "default"} style={{ flex: "1 1 0", textAlign: "center", textTransform: "none", ...(shade ? { background: shade, borderColor: shade, color: "#fff" } : {}) }}>{buttonText(b)} ↗</span>;
+    return <span key={i} className="chip on" data-color={b.color ?? "default"} style={{ flex: "1 1 0", textAlign: "center", textTransform: "none", ...(shade ? { background: shade, borderColor: shade, color: "#fff" } : {}) }}>{buttonText(b)} <Ei of="↗" plain /></span>;
   })}</div>;
 }

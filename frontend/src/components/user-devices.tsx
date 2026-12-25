@@ -16,12 +16,12 @@ export function DevicesCard() {
         : list.error ? <div className="note acct-note">The list could not be loaded. Try again.</div>
         : !rows.length ? <div className="note acct-note">No signed-in devices to show.</div> : null}
       {rows.map((device) => (
-        <div key={device.id} data-testid="device" style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(228,173,109,.18)" }}>
+        <div key={device.id} data-testid="device" style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--line)" }}>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <b style={{ fontSize: 13.5, minWidth: 0, overflowWrap: "anywhere" }}>{deviceName(device.user_agent)}</b>
-            {device.current ? <span className="tag g">THIS DEVICE</span> : null}
+            {device.current ? <span className="tag g">This device</span> : null}
           </div>
-          <div className="note acct-note" style={{ marginTop: 4 }}>📍 {placeText(device)}{device.ip ? ` · ${device.ip}` : ""}</div>
+          <div className="note acct-note" style={{ marginTop: 4 }}>{placeText(device)}{device.ip ? ` · ${device.ip}` : ""}</div>
           <div className="note acct-note" style={{ marginTop: 2 }}>Signed in {when(device.created_at)} · Last active {when(device.last_seen_at)}</div>
         </div>
       ))}

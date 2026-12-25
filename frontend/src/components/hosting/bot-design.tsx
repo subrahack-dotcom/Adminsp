@@ -1,3 +1,5 @@
+import { Ic } from "@/components/icon";
+import { Ei, em } from "./emoji";
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -14,7 +16,7 @@ import { Busy, LoadError, Loading, useShopAction } from "./shared";
 const shadeOf = (color: DesignColor) => DESIGN_COLORS.find((c) => c.id === (color === "yellow" ? "none" : color))?.shade ?? "#3b4a5a";
 const small: CSSProperties = { height: 34, padding: "0 10px", flex: "none" };
 // The chosen one of a set of choices is filled in, so it is clear at a glance which is picked.
-const choice = (picked: boolean): CSSProperties => ({ textTransform: "none", padding: "8px 12px", fontWeight: 800, ...(picked ? { background: "#c98a4b", borderColor: "#fff", color: "#1a1205" } : { opacity: 0.75 }) });
+const choice = (picked: boolean): CSSProperties => ({ textTransform: "none", padding: "8px 12px", fontWeight: 800, ...(picked ? { background: "var(--acc)", borderColor: "var(--acc)", color: "var(--primary-foreground)" } : { opacity: 0.75 }) });
 
 const pill = (label: string, color: DesignColor, key: string, extra: { onClick?: () => void; dim?: boolean; id?: string; icon?: BotEmoji | undefined }) => (
     <button type="button" key={key} disabled={!extra.onClick} onClick={extra.onClick} data-color={color} {...(extra.id ? { "data-button": extra.id } : {})}
@@ -90,14 +92,14 @@ function ButtonRow({ item, index, count, open, locked, note, maxLabel, emojis, o
         const picked = item.color === c.id;
         return <button type="button" key={c.id} className="chip" aria-pressed={picked} onClick={() => onChange({ color: c.id })}
           style={{ textTransform: "none", padding: "8px 12px", display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800,
-            ...(picked ? { background: c.shade, borderColor: "#fff", color: c.id === "yellow" ? "#1a1205" : "#fff", boxShadow: "0 0 0 2px #fff" } : { opacity: 0.65 }) }}>
-          {picked ? <span aria-hidden="true">✓</span> : <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, background: c.shade, flex: "none" }} />}{c.label}</button>;
+            ...(picked ? { background: c.shade, borderColor: "var(--card)", color: c.id === "yellow" ? "#1a1205" : "#fff", boxShadow: "0 0 0 2px var(--txt)" } : { opacity: 0.65 }) }}>
+          {picked ? <Ei of="✓" plain /> : <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, background: c.shade, flex: "none" }} />}{c.label}</button>;
       })}</div>
       {item.color === "yellow" ? <div className="note" style={{ marginTop: 6 }}>Telegram has no yellow button, so a yellow dot is shown before the button's name.</div> : null}
       <span className="lbl">Width</span>
       <div role="group" aria-label="Width" style={{ display: "flex", gap: 8 }}>
         {([[false, "Full line"], [true, "Half line"]] as const).map(([half, label]) => <button type="button" key={label} className="chip" aria-pressed={item.half === half}
-          style={choice(item.half === half)} onClick={() => onChange({ half })}>{item.half === half ? "✓ " : ""}{label}</button>)}
+          style={choice(item.half === half)} onClick={() => onChange({ half })}>{item.half === half ? em("✓ ") : ""}{label}</button>)}
       </div>
       <div className="note" style={{ marginTop: 6 }}>Two half-line buttons one after the other sit side by side on the same line.</div>
       {locked ? <div className="note" style={{ marginTop: 10 }}>{note ? "This button always stays, so your customers can buy." : "This button always stays, so your customers can go back."}</div>
@@ -113,7 +115,9 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
   const [screenId, setScreenId] = useState(data.screens[0]?.id ?? "");
   const [openId, setOpenId] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const { emojis } = useBotEmojis(base);
+  // The default design stays without premium emojis, so its editor offers none.
+  const { emojis: saved } = useBotEmojis(base);
+  const emojis = shared ? [] : saved;
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const screen = data.screens.find((s) => s.id === screenId) ?? data.screens[0];
   if (!screen) return <div className="note">Nothing to design yet.</div>;
@@ -164,44 +168,44 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
   }
 
   return <>
-    <div className="card"><h3>{shared ? "🎨 Default design for new bots" : "🎨 Design your bot"}</h3>
+    <div className="card"><h3>{em(shared ? "🎨 Default design for new bots" : "🎨 Design your bot")}</h3>
       {shared ? <div className="note" style={{ marginBottom: 8 }}>Set how every new bot looks on each screen. A bot gets this design at the moment it is created, and its owner can still change it afterwards. Bots that already exist are not changed by themselves; when an owner resets a screen, it goes back to this design. Nothing is saved until you press <b>Save design</b>.</div>
         : <div className="note" style={{ marginBottom: 8 }}>Change what your customers read and how the buttons look on each screen of your bot. Only the look changes: every button keeps doing its own job. Nothing reaches your bot until you press <b>Save design</b>.</div>}
       <span className="lbl">Screen</span>
       <div role="tablist" aria-label="Screen" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{data.screens.map((s) =>
         <button type="button" key={s.id} role="tab" aria-selected={s.id === screen.id} className="chip" style={choice(s.id === screen.id)} onClick={() => go(s.id)}>
-          {s.title}{isStandard(s, draftFor(s)) ? "" : " ✎"}</button>)}</div>
+          {s.title}{isStandard(s, draftFor(s)) ? "" : em(" ✎")}</button>)}</div>
       <div className="note" style={{ marginTop: 8 }}>{screen.note}</div>
     </div>
 
-    {data.products_full_line === undefined ? null : <div className="card"><h3>📦 Product buttons</h3>
+    {data.products_full_line === undefined ? null : <div className="card"><h3><Ic n="grid" /> Product buttons</h3>
       <div className="note" style={{ marginBottom: 8 }}>One choice for every product in your bot's Shop, also the ones under maintenance. It is saved as soon as you tap it.</div>
       <div role="group" aria-label="Product button width" style={{ display: "flex", gap: 8 }}>
         {([[false, "Half line"], [true, "Full line"]] as const).map(([full, label]) => { const picked = data.products_full_line === full;
           return <button type="button" key={label} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
-            onClick={() => void act("line", () => call("POST", `${base}/ctl/design/products-line`, { body: { full } }), full ? "Every product is now on a full line" : "Every product is now on a half line")}>{picked ? "✓ " : ""}{label}</button>; })}
+            onClick={() => void act("line", () => call("POST", `${base}/ctl/design/products-line`, { body: { full } }), full ? "Every product is now on a full line" : "Every product is now on a half line")}>{picked ? em("✓ ") : ""}{label}</button>; })}
       </div>
       <div className="note" style={{ marginTop: 6 }}>{data.products_full_line ? "Full line: each product has a whole row to itself." : "Half line: two products sit side by side on each row."}</div>
     </div>}
 
-    {data.button_font === undefined ? null : <div className="card"><h3>🔤 Button style</h3>
+    {data.button_font === undefined ? null : <div className="card"><h3><Ic n="palette" /> Button style</h3>
       <div className="note" style={{ marginBottom: 8 }}>One letter style for the name of every button in your bot: products, plans and menus. It is saved as soon as you tap it, and your button names stay as you typed them.</div>
       <div role="group" aria-label="Button style" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
         {BUTTON_FONTS.filter((f) => !data.button_fonts || data.button_fonts.includes(f.id)).map((f) => { const picked = data.button_font === f.id;
           return <button type="button" key={f.id} className="chip" aria-pressed={picked} aria-label={f.label} title={f.label} disabled={busy !== null || picked} style={choice(picked)}
-            onClick={() => void act("font", () => call("POST", `${base}/ctl/design/button-font`, { body: { font: f.id } }), f.id === "none" ? "Your bot's buttons are back to normal letters" : "Every button of your bot now uses this style")}>{picked ? "✓ " : ""}{fontText("Product 1", f.id)}</button>; })}
+            onClick={() => void act("font", () => call("POST", `${base}/ctl/design/button-font`, { body: { font: f.id } }), f.id === "none" ? "Your bot's buttons are back to normal letters" : "Every button of your bot now uses this style")}>{picked ? em("✓ ") : ""}{fontText("Product 1", f.id)}</button>; })}
       </div>
       <div className="note" style={{ marginTop: 6 }}>Only English letters and numbers change. Emojis, ₹ and other languages stay as they are.</div>
     </div>}
 
-    {shared ? null : <EmojisCard base={base} />}
+    <EmojisCard base={base} adminOnly={shared} />
 
-    <div className="card"><h3>📱 How it looks: {screen.title}</h3>
+    <div className="card"><h3><Ic n="eye" /> How it looks: {screen.title}</h3>
       <Preview screen={screen} draft={draft} emojis={emojis} font={data.button_font} known={(id) => data.screens.some((s) => s.id === id)} onOpen={go} />
       <div className="note" style={{ marginTop: 8 }}>{screen.no_buttons ? "This message has no buttons under it." : <>Buttons with › open another screen you can design: tap one to go there.{screen.sample_rows.length ? " The faded buttons are examples of what your bot adds by itself." : ""}</>}</div>
     </div>
 
-    <div className="card"><h3>✏️ Message</h3>
+    <div className="card"><h3><Ic n="chat" /> Message</h3>
       <textarea ref={box} className="tx" aria-label="Screen message" maxLength={screen.max_text} style={{ minHeight: 170, paddingTop: 10 }} value={draft.text} onChange={(e) => set({ text: e.target.value })} />
       <div className="note" style={{ textAlign: "right", margin: "4px 0 8px" }}>{draft.text.length} / {screen.max_text}</div>
       <button type="button" className="ib" style={small} onClick={() => insert("<b>", "</b>")}><b>B</b>&nbsp; Make bold</button>
@@ -217,9 +221,9 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
       </> : null}
     </div>
 
-    {screen.no_buttons ? <div className="card"><h3>↩️ Reset</h3>
+    {screen.no_buttons ? <div className="card"><h3><Ic n="undo" /> Reset</h3>
       <button type="button" className="ib" style={small} disabled={isStandard(screen, draft)} onClick={() => { set(standardDraft(screen)); setOpenId(null); }}>Put this message back to {plain}</button>
-    </div> : <div className="card"><h3>🔘 Buttons</h3>
+    </div> : <div className="card"><h3><Ic n="tap" /> Buttons</h3>
       <div className="note" style={{ marginBottom: 10 }}>Hold ⠿ and drag a button to its new place, or use the arrows. Press Edit to change its name, emoji, color and width.</div>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={dropped}>
         <SortableContext items={draft.items.map((b) => b.id)} strategy={verticalListSortingStrategy}>
@@ -232,25 +236,25 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
           <button type="button" className="ib" style={small} aria-label={`Show ${b.label}`} onClick={() => unhide(b.id)}>Show again</button></div>)}</> : null}
       {data.max_links === undefined ? null : <div style={{ marginTop: 10 }}>
         <button type="button" className="ib" style={small} disabled={!newLinkButton(draft, data.max_links)}
-          onClick={() => { const made = newLinkButton(draft, data.max_links ?? 0); if (made) { set({ items: [...draft.items, made] }); setOpenId(made.id); } }}>➕ Add a link button</button>
+          onClick={() => { const made = newLinkButton(draft, data.max_links ?? 0); if (made) { set({ items: [...draft.items, made] }); setOpenId(made.id); } }}>{em("➕ Add a link button")}</button>
         <div className="note" style={{ marginTop: 4 }}>Add your own button that opens a link (your channel, group or website). Up to {data.max_links} on each screen.</div>
       </div>}
       <button type="button" className="ib" style={{ ...small, marginTop: 10 }} disabled={isStandard(screen, draft)} onClick={() => { set(standardDraft(screen)); setOpenId(null); }}>Put this screen back to {plain}</button>
     </div>}
 
-    {dirty ? <div className="note" data-testid="design-unsaved" style={{ color: "#fcd34d", marginBottom: 8 }}>{shared ? "Not saved yet. New bots still get the old default until you press Save design." : "Not saved yet. Your bot still shows the old design until you press Save design."}</div> : null}
-    <button className="btn" disabled={busy !== null} onClick={() => void save()}><Busy on={busy === "save"} text="SAVING">💾 Save design</Busy></button>
+    {dirty ? <div className="note" data-testid="design-unsaved" style={{ color: "var(--warn)", marginBottom: 8 }}>{shared ? "Not saved yet. New bots still get the old default until you press Save design." : "Not saved yet. Your bot still shows the old design until you press Save design."}</div> : null}
+    <button className="btn" disabled={busy !== null} onClick={() => void save()}><Busy on={busy === "save"} text="Saving">{em("💾 Save design")}</Busy></button>
     <button type="button" className="ib r" style={{ ...small, marginTop: 10 }} disabled={busy !== null} onClick={() => void resetAll()}>Reset every screen to the {plain} design</button>
   </>;
 }
 
 /**
  * Manage My Shop → Design: the bot owner's own texts and buttons for the screens of their bot. With `shared`, the same page edits
- * the admin's default design for new bots (no premium emojis: those belong to one bot each).
+ * the admin's default design for new bots (no premium emojis in it; the shared emoji list is shown below it for the main admin to tidy).
  */
 export function DesignTab({ base, shared = false }: { base: string; shared?: boolean }) {
   const q = useAdminQuery<DesignData>(`${base}/ctl/design`);
-  if (!q.data) return q.error ? <div className="card"><h3>{shared ? "🎨 Default design for new bots" : "🎨 Design your bot"}</h3><LoadError error={q.error} />
+  if (!q.data) return q.error ? <div className="card"><h3>{em(shared ? "🎨 Default design for new bots" : "🎨 Design your bot")}</h3><LoadError error={q.error} />
     <div className="note" style={{ marginTop: 6 }}>If this stays, the shop's server has not received its latest update yet. The Design page opens once it has.</div></div> : <Loading />;
   return <DesignForm base={base} data={q.data} shared={shared} />;
 }

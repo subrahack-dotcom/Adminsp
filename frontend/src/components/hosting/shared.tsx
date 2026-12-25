@@ -23,21 +23,21 @@ export function leftText(seconds: number) {
 export const secondsLeft = (expiresAt: string, now = Date.now()) => Math.floor((new Date(expiresAt).getTime() - now) / 1000);
 /** The badge on a bot card: a token problem first, then an ended plan, then whether the bot has reported in. */
 export function botTag(bot: Pick<HostedBot, "running" | "expires_at" | "token_problem">, now = Date.now()): { text: string; kind: "g" | "r" | "p" } {
-  if (bot.token_problem) return { text: "CHANGE TOKEN", kind: "r" };
-  if (secondsLeft(bot.expires_at, now) <= 0) return { text: "PLAN ENDED", kind: "r" };
-  return bot.running ? { text: "RUNNING", kind: "g" } : { text: "STARTING…", kind: "p" };
+  if (bot.token_problem) return { text: "Change token", kind: "r" };
+  if (secondsLeft(bot.expires_at, now) <= 0) return { text: "Plan ended", kind: "r" };
+  return bot.running ? { text: "Running", kind: "g" } : { text: "Starting…", kind: "p" };
 }
 
 /** The bot owner's clue that the original price moved since their last Load: a tag, no amounts. An older server sends nothing and no tag shows. */
 export function PriceMoveTag({ change }: { change?: string | undefined }) {
-  return change === "up" ? <span className="tag r" data-testid="price-move">▲ PRICE INCREASE</span> : change === "down" ? <span className="tag r" data-testid="price-move">▼ PRICE DECREASE</span> : null;
+  return change === "up" ? <span className="tag r" data-testid="price-move">{em("▲ Price up")}</span> : change === "down" ? <span className="tag r" data-testid="price-move">{em("▼ Price down")}</span> : null;
 }
 
 export function EmptyBox({ title, children }: { title: string; children?: ReactNode }) {
   return <div className="empty"><div style={{ fontSize: 34 }}>{em("📭")}</div><b>{title}</b>{children}</div>;
 }
 export const Loading = () => <div className="empty">Loading…</div>;
-export const LoadError = ({ error }: { error: unknown }) => <div className="note" style={{ color: "#fca5a5" }}>{error instanceof Error ? error.message : "Could not load"}</div>;
+export const LoadError = ({ error }: { error: unknown }) => <div className="note" style={{ color: "var(--bad)" }}>{error instanceof Error ? error.message : "Could not load"}</div>;
 /** A button's content: its label, or the busy text with a spinner. */
 export function Busy({ on, text = "", children }: { on: boolean; text?: string; children: ReactNode }) {
   return on ? <>{text} <span className="spin" /></> : <>{children}</>;

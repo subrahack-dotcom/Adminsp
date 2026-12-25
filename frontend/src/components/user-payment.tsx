@@ -93,13 +93,13 @@ export function PaymentScreen({ order: opened, onClose, path = "/payments" }: { 
             {left ? <p className="pay-note pay-left">Time left to pay: <b>{left}</b></p> : null}
             <p className="pay-note">Your balance updates by itself, usually within a minute. Keep this screen open.</p>
             {unanswered ? <p className="pay-note pay-warn" role="alert">We could not check your payment just now. If you have paid, do not pay again - we keep checking.</p> : null}
-            <button className="pay-recheck" disabled={live.isFetching} onClick={() => void live.refetch()}>{live.isFetching ? "CHECKING…" : "I HAVE PAID - CHECK NOW"}</button>
+            <button className="pay-recheck" disabled={live.isFetching} onClick={() => void live.refetch()}>{live.isFetching ? "Checking…" : "I have paid - check now"}</button>
             <button className="pay-cancel" disabled={busy} onClick={() => setAsking(true)}>Cancel this order</button>
           </>
         ) : (
           <>
             <p className="pay-note">{paid ? `${money(order.credit_cents)} was added to your balance.` : order.status === "held" ? "Your payment arrived. Your seller has to add balance to their wallet; your balance is added by itself after that." : order.status === "expired" ? "No payment was detected in time. Start a new order to try again." : "Nothing was added to your balance."}</p>
-            <button className="btn pay-done" onClick={onClose}>{paid ? "DONE" : "BACK"}</button>
+            <button className="btn pay-done" onClick={onClose}>{paid ? "Done" : "Back"}</button>
           </>
         )}
       </div>
@@ -109,8 +109,8 @@ export function PaymentScreen({ order: opened, onClose, path = "/payments" }: { 
             <h4 id="pay-confirm-title">Cancel this payment?</h4>
             <p id="pay-confirm-text">If you have already paid, do not cancel. Your balance is added automatically within a minute.</p>
             <div className="pay-confirm-row">
-              <button className="keep" autoFocus disabled={busy} onClick={() => setAsking(false)}>KEEP WAITING</button>
-              <button className="yes" disabled={busy} onClick={() => void cancel()}>YES, CANCEL</button>
+              <button className="keep" autoFocus disabled={busy} onClick={() => setAsking(false)}>Keep waiting</button>
+              <button className="yes" disabled={busy} onClick={() => void cancel()}>Yes, cancel</button>
             </div>
           </div>
         </div>

@@ -1,13 +1,15 @@
 // The admin menu inside a hosted bot. Only the bot's own admin (the Telegram ID its buyer gave) reaches it:
-// customer details, adding to or cutting a customer's wallet, a broadcast to every customer, and support tickets.
+// customer details, adding to or cutting a customer's wallet, a broadcast to every customer, a message to one customer, and support tickets.
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../db/pool.js';
 import { logEvent } from '../routes/bot-shop.js';
+import { emojiList } from './emojis.js';
 import { escapeHtml, header, istDay, rupees } from './format.js';
 import { TICKET_ID, adminReply, closeTicket, isTicketId, replyPrompt, ticketView, ticketsScreen } from './tickets.js';
+import { TelegramError } from './telegram.js';
 import { BACK_MENU, blue, green, red, send, show } from './ui.js';
 
-export const ADMIN_ACTIONS = new Set(['adm', 'admu', 'adu', 'auh', 'aba', 'abc', 'abk', 'admb', 'abs', 'abx', 'admt', 'tkv', 'tkr', 'tkc']);
+export const ADMIN_ACTIONS = new Set(['adm', 'admu', 'adu', 'auh', 'aba', 'abc', 'abk', 'admb', 'abs', 'abx', 'admm', 'amu', 'ams', 'aem', 'admt', 'tkv', 'tkr', 'tkc']);
 const MAX_WALLET_PAISE = 99999999999;
 const MAX_CHANGE_PAISE = 999999900;   // the same limit as the website: ₹99,99,999 at a time
 const isUserId = v => /^\d{1,15}$/.test(String(v));
@@ -16,6 +18,8 @@ const isUserId = v => /^\d{1,15}$/.test(String(v));
 export function adminWait(action, arg) {
   if (action === 'admu') return 'adm_user';
   if (action === 'admb') return 'adm_bc';
+  if (action === 'admm') return 'adm_mu';
+  if (action === 'amu' && isUserId(arg)) return `amu:${arg}`;
   if ((action === 'aba' || action === 'abc') && isUserId(arg)) return `${action}:${arg}`;
   if (action === 'tkr' && isTicketId(arg)) return `tkr:${arg}`;
   return '';
@@ -53,7 +57,7 @@ async function adminPanel(ctx, fresh = false) {
     (SELECT count(*) FROM bot_tickets t WHERE t.bot_id=$1 AND t.status='open' AND EXISTS (SELECT 1 FROM bot_ticket_messages m WHERE m.bot_id=t.bot_id AND m.ticket_id=t.id)) AS tickets`, [ctx.bot.id])).rows[0];
   const text = [header('👑', 'ADMIN PANEL'), '', `— 👥 Customers: ${Number(s.users)}`, `— 💼 Wallets total: ${rupees(s.wallets)}`, `— 📦 Orders: ${Number(s.orders)}`, `— 🎫 Open tickets: ${Number(s.tickets)}`, '',
     'Choose what to do:'].join('\n');
-  const keyboard = [[blue('Find User', 'admu')], [blue('Broadcast', 'admb')], [blue(`Open Tickets (${Number(s.tickets)})`, 'admt')], BACK_MENU];
+  const keyboard = [[blue('Find User', 'admu')], [blue('Broadcast', 'admb')], [blue('Message User', 'admm')], [blue('Saved Emojis', 'aem')], [blue(`Open Tickets (${Number(s.tickets)})`, 'admt')], BACK_MENU];
   return fresh ? send(ctx, text, keyboard) : show(ctx, text, keyboard);
 }
 
@@ -66,7 +70,7 @@ async function userCard(ctx, user, fresh = false) {
   const text = [header('👤', 'USER DETAILS'), `— 🆔 ID: <code>${user.tg_user_id}</code>`, `— 📛 Name: ${escapeHtml(user.name)}`, `— 🔗 Username: ${user.username ? `@${escapeHtml(user.username)}` : '—'}`, ...(user.phone ? [`— 📞 Phone: <code>${escapeHtml(user.phone)}</code>`] : []),
     `— 💼 Balance: ${rupees(user.wallet_paise)}`, `— 🎁 Ref Balance: ${rupees(user.ref_balance_paise)}`, `— 📦 Orders: ${Number(s.orders)}`, `— 💎 Lifetime spent: ${rupees(s.spent)}`,
     `— 📥 Total deposited: ${rupees(s.deposited)}`, `— 📅 Joined: ${istDay(user.created_at)} IST`, '', `${user.is_reseller ? '💎 Reseller' : '👤 Standard'} · ${user.is_banned ? '🚫 Blocked' : '✅ Active'}`].join('\n');
-  const keyboard = [[green('Add Balance', `aba:${user.tg_user_id}`), red('Cut Balance', `abc:${user.tg_user_id}`)], [blue('Orders & Wallet History', `auh:${user.tg_user_id}`)], [blue('Find Another User', 'admu')], [red('Back', 'adm')]];
+  const keyboard = [[green('Add Balance', `aba:${user.tg_user_id}`), red('Cut Balance', `abc:${user.tg_user_id}`)], [blue('Orders & Wallet History', `auh:${user.tg_user_id}`)], [blue('Message This User', `amu:${user.tg_user_id}`)], [blue('Find Another User', 'admu')], [red('Back', 'adm')]];
   return fresh ? send(ctx, text, keyboard) : show(ctx, text, keyboard);
 }
 
@@ -88,11 +92,16 @@ async function userHistory(ctx, user) {
   return show(ctx, lines.join('\n'), [[blue('User Details', `adu:${user.tg_user_id}`)], [red('Back', 'adm')]]);
 }
 
-async function userTyped(ctx, text) {
+// The customer a typed Telegram ID (numbers) or @username names, if this bot has one.
+async function lookUp(ctx, text) {
   const id = text.replace(/^@/, '');
-  let user;
-  if (isUserId(text)) user = await findUser(ctx, text);
-  else if (/^\w{4,64}$/.test(id)) user = (await ctx.pool.query('SELECT * FROM bot_users WHERE bot_id=$1 AND lower(username)=lower($2) ORDER BY created_at LIMIT 1', [ctx.bot.id, id])).rows[0];
+  if (isUserId(text)) return findUser(ctx, text);
+  if (/^\w{4,64}$/.test(id)) return (await ctx.pool.query('SELECT * FROM bot_users WHERE bot_id=$1 AND lower(username)=lower($2) ORDER BY created_at LIMIT 1', [ctx.bot.id, id])).rows[0];
+  return undefined;
+}
+
+async function userTyped(ctx, text) {
+  const user = await lookUp(ctx, text);
   if (user) return userCard(ctx, user, true);
   await setWait(ctx, 'adm_user');
   return send(ctx, '❌ No customer of this bot matches that. Send their Telegram ID (numbers) or @username:', [[red('Cancel', 'adm')]]);
@@ -194,6 +203,46 @@ async function broadcastCancel(ctx) {
   return adminPanel(ctx);
 }
 
+/* ───────────── message to one customer ───────────── */
+
+const who = user => `<b>${escapeHtml(user.name || 'this user')}</b> (<code>${user.tg_user_id}</code>)`;
+// Asks for the message itself; the bot now waits for it (amu:<id>).
+async function messagePrompt(ctx, user) {
+  await setWait(ctx, `amu:${user.tg_user_id}`);
+  return send(ctx, [`✍️ Type the message for ${who(user)},`, 'or send or forward here a photo, video, file, sticker or any other message.'].join('\n'), [[red('Cancel', 'adm')]]);
+}
+async function messageUserTyped(ctx, text) {
+  const user = await lookUp(ctx, text);
+  if (user) return messagePrompt(ctx, user);
+  await setWait(ctx, 'adm_mu');
+  return send(ctx, '❌ No customer of this bot matches that. Send their Telegram ID (numbers) or @username:', [[red('Cancel', 'adm')]]);
+}
+/** Whether a message the admin sent is the one to pass on to a single customer: anything but a command, while the bot waits for it. */
+export const isUserMessage = (waiting, msg) => /^amu:\d{1,15}$/.test(String(waiting)) && Number.isInteger(msg?.message_id) && !String(msg?.text ?? '').trim().startsWith('/');
+// Typed text, a photo, video, file or forwarded message: the customer gets a copy of this very message, without a "forwarded from" line.
+export async function userMessage(ctx, waiting, msg) {
+  const uid = String(waiting).slice(4);
+  const user = await findUser(ctx, uid);
+  if (!user) return adminPanel(ctx, true);
+  const kind = MEDIA_KINDS.find(([key]) => msg[key])?.[1] ?? 'message';
+  return send(ctx, [header('✉️', 'CONFIRM MESSAGE'), `👤 Goes only to ${who(user)}.`, '', `📎 The ${kind} you just sent goes out exactly as it is${msg.caption ? ', with its caption' : ''}.`].join('\n'),
+    [[green('Send', `ams:${uid}:${msg.message_id}`)], [red('Cancel', 'adm')]]);
+}
+async function messageSend(ctx, arg) {
+  const [uid, mid] = arg.split(':');
+  if (!/^\d{1,12}$/.test(mid ?? '')) return adminPanel(ctx);
+  const user = await findUser(ctx, uid);
+  if (!user) return adminPanel(ctx);
+  const back = [[blue('Send Another', `amu:${uid}`)], [blue('User Details', `adu:${uid}`)], [red('Back', 'adm')]];
+  try { await ctx.tg('copyMessage', { chat_id: Number(uid), from_chat_id: ctx.chatId, message_id: Number(mid) }); }
+  catch (error) {
+    const why = error instanceof TelegramError && error.status === 403 ? 'This user has blocked the bot or never started it.' : 'Telegram refused it. The message may have been deleted from this chat; send it again.';
+    return show(ctx, [header('❌', 'MESSAGE NOT SENT'), '', `👤 ${who(user)}`, why].join('\n'), back);
+  }
+  await logEvent(ctx.pool, ctx.bot.id, `Message sent to user ${uid} by the bot admin in Telegram`);
+  return show(ctx, [header('✅', 'MESSAGE SENT'), '', `👤 Delivered to ${who(user)}.`].join('\n'), back);
+}
+
 /* ───────────── routing ───────────── */
 
 // A button only the admin has. The caller has already checked who pressed it.
@@ -207,6 +256,10 @@ export async function adminAction(ctx, action, arg) {
     case 'admb': return broadcastPrompt(ctx);
     case 'abs': return broadcastSend(ctx);
     case 'abx': return broadcastCancel(ctx);
+    case 'admm': return send(ctx, '✍️ Send the Telegram ID (numbers) or @username of the customer to message:', [[red('Cancel', 'adm')]]);
+    case 'amu': { const user = await findUser(ctx, arg); return user ? messagePrompt(ctx, user) : adminPanel(ctx); }
+    case 'ams': return messageSend(ctx, arg);
+    case 'aem': return emojiList(ctx, arg);
     case 'admt': return ticketsScreen(ctx);
     case 'tkv': return ticketView(ctx, arg);
     case 'tkr': return replyPrompt(ctx, arg);
@@ -228,6 +281,7 @@ export async function adminText(ctx, waiting, text, msg) {
   if (replied) { await adminReply(ctx, replied, text); return true; }
   if (waiting === 'adm_user') { await userTyped(ctx, text); return true; }
   if (waiting === 'adm_bc') { await broadcastTyped(ctx, text); return true; }
+  if (waiting === 'adm_mu') { await messageUserTyped(ctx, text); return true; }
   const [kind, value] = String(waiting).split(/:(.*)/s);
   if ((kind === 'aba' || kind === 'abc') && isUserId(value)) { await amountTyped(ctx, kind, value, text); return true; }
   if (kind === 'tkr' && isTicketId(value)) { await adminReply(ctx, value, text); return true; }

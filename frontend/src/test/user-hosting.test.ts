@@ -6,14 +6,14 @@ describe("hosted bot card", () => {
   const now = new Date("2026-12-14T00:00:00Z").getTime();
   const bot = { running: true, token_problem: false, expires_at: "2026-12-15T00:00:00Z" };
   it("shows PLAN ENDED once the paid time ends, even if the bot was running", () => {
-    expect(botTag({ ...bot, expires_at: "2026-12-13T23:59:00Z" }, now)).toEqual({ text: "PLAN ENDED", kind: "r" });
+    expect(botTag({ ...bot, expires_at: "2026-12-13T23:59:00Z" }, now)).toEqual({ text: "Plan ended", kind: "r" });
   });
   it("shows RUNNING only after the bot has reported in, STARTING… before that", () => {
-    expect(botTag(bot, now).text).toBe("RUNNING");
-    expect(botTag({ ...bot, running: false }, now)).toEqual({ text: "STARTING…", kind: "p" });
+    expect(botTag(bot, now).text).toBe("Running");
+    expect(botTag({ ...bot, running: false }, now)).toEqual({ text: "Starting…", kind: "p" });
   });
   it("asks for a new token before anything else", () => {
-    expect(botTag({ ...bot, token_problem: true }, now).text).toBe("CHANGE TOKEN");
+    expect(botTag({ ...bot, token_problem: true }, now).text).toBe("Change token");
   });
   it("counts the time left in days and hours, then hours and minutes, then minutes", () => {
     expect(leftText(24 * 86400 + 8 * 3600 + 120)).toBe("24d 8h left");

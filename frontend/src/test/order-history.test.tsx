@@ -24,7 +24,7 @@ describe("Your orders on Key History", () => {
     expect(mocks.query).toHaveBeenCalledWith("/orders", { page: "1", limit: "5" });
     const toggle = screen.getByRole("button", { name: /Your orders/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.textContent).toContain("PENDING (3)");
+    expect(toggle.textContent).toContain("3 pending");
     expect(screen.queryByText(/Real product/)).toBeNull();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -37,10 +37,10 @@ describe("Your orders on Key History", () => {
 
 describe("Admin: pending order details", () => {
   it("names where an order came from", () => {
-    expect(orderSource({ source: "bot", bot_username: "demo_shop_bot" })).toBe("🤖 Bot (@demo_shop_bot)");
-    expect(orderSource({ source: "dashboard" })).toBe("🌐 Web Dashboard");
-    expect(orderSource({ source: "api" })).toBe("🔌 Reseller API");
-    expect(orderSource({ via: "dashboard" })).toBe("🌐 Web Dashboard");   // an older server sends only `via`
+    expect(orderSource({ source: "bot", bot_username: "demo_shop_bot" })).toBe("Bot (@demo_shop_bot)");
+    expect(orderSource({ source: "dashboard" })).toBe("Web Dashboard");
+    expect(orderSource({ source: "api" })).toBe("Reseller API");
+    expect(orderSource({ via: "dashboard" })).toBe("Web Dashboard");   // an older server sends only `via`
   });
   it("shows the source, the buyer, their seller and the reason on each card, open from the start", () => {
     mocks.role = "admin";
@@ -51,11 +51,11 @@ describe("Admin: pending order details", () => {
     render(<OrderHistory admin />);
     expect(mocks.query).toHaveBeenCalledWith("/orders", { page: "1", limit: "5", status: "pending" });
     const text = document.body.textContent ?? "";
-    expect(text).toContain("Source: 🤖 Bot (@demo_shop_bot) · Telegram user 777000111");
+    expect(text).toContain("Source: Bot (@demo_shop_bot) · Telegram user 777000111");
     expect(text).toContain("Buyer: @seller_one (Seller One)");
     expect(text).toContain("Reseller / Owner: @big_reseller");
     expect(text).toContain("Reason: Supplier timeout or unclear answer");
-    expect(text).toContain("Source: 🔌 Reseller API");
+    expect(text).toContain("Source: Reseller API");
     expect(text).toContain("Buyer: @solo");
     expect(text).toContain("Reseller / Owner: Direct Customer");
     expect(screen.getAllByText(/Reason:/).length).toBe(1);

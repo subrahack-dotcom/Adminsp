@@ -12,8 +12,8 @@ export function AuthenticatorSetup({ uri }: { uri: string }) {
       </div>
       <div className="note" style={{ marginBottom: 10 }}>Scan this QR with your authenticator on another device, or tap OPEN APP on this phone.</div>
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-        <a className="ss-line acct-open" href={appLink}>OPEN APP</a>
-        <a className="ss-line acct-open" href={AUTHENTICATOR_PLAY_STORE} target="_blank" rel="noopener noreferrer">INSTALL APP</a>
+        <a className="ss-line acct-open" href={appLink}>Open app</a>
+        <a className="ss-line acct-open" href={AUTHENTICATOR_PLAY_STORE} target="_blank" rel="noopener noreferrer">Install app</a>
       </div>
       <div className="note" style={{ marginTop: 8 }}>On Android, OPEN APP opens Google Authenticator or its Play Store page. After installing, return here and tap OPEN APP again.</div>
     </div>

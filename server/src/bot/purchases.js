@@ -23,7 +23,8 @@ import { giveOwnKey, lockOwnKey, ownKeyOf } from './own-stock.js';
 import { payReferral } from './rewards.js';
 
 const WALLET_MAX = 99999999999;
-export const couponPricePaise = (paise, percent) => Math.round(Number(paise) * (100 - Math.max(0, Math.min(100, Number(percent)))) / 100);
+/** The price after a coupon, never below `floor` (what the bot owner pays for the plan). */
+export const couponPricePaise = (paise, percent, floor = 0) => Math.max(Math.min(Number(paise), Number(floor)), Math.round(Number(paise) * (100 - Math.max(0, Math.min(100, Number(percent)))) / 100));
 /** The customer's best unused coupon; it is applied automatically to their next purchase. */
 export const bestCoupon = async (db, botId, tgUserId) => (await db.query('SELECT code,percent FROM bot_coupons WHERE bot_id=$1 AND tg_user_id=$2 AND used_at IS NULL ORDER BY percent DESC,code LIMIT 1', [botId, tgUserId])).rows[0] ?? null;
 
@@ -60,7 +61,7 @@ export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildI
     const ownKey = found.plan.guild ? null : await lockOwnKey(client, bot.id, found.plan.id);
     if (found.plan.own && !ownKey) return noStock();
     const coupon = await bestCoupon(client, bot.id, tgUserId);
-    const price = coupon ? couponPricePaise(found.plan.paise, coupon.percent) : found.plan.paise;
+    const price = coupon ? couponPricePaise(found.plan.paise, coupon.percent, found.plan.floor) : found.plan.paise;
     const wallet = Number(user.wallet_paise);
     if (wallet < price) return { problem: 'short', price, wallet };
     await client.query("UPDATE bot_users SET wallet_paise=$3,buy_nonce='',glory_plan_id=NULL,glory_guild_id='' WHERE bot_id=$1 AND tg_user_id=$2", [bot.id, tgUserId, wallet - price]);

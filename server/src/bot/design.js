@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { DIVIDER, escapeHtml } from './format.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
-import { emojiHtml, emojiIcon } from './emojis.js';
+import { emojiHtml, emojiIcon, emojiView, removeEmoji } from './emojis.js';
 import { readSettings, writeSetting } from '../settings.js';
 import { BUTTON_FONT_IDS } from './fonts.js';
 
@@ -188,7 +188,7 @@ export function cleanDesign(input) {
 // Owner's rule (2026-12-19): only a new bot gets it by itself. Bots that already exist keep their design, and a bot owner can change theirs afterwards.
 // Owner's rule (2026-12-20): when a bot owner resets a screen on the Design page, it goes back to this default (see designView).
 const DEFAULT_KEY = 'bot_default_design';
-/** As cleanDesign, but without premium emojis: those belong to one bot each (bot_emojis), so a design shared by all bots cannot name one. */
+/** As cleanDesign, but without premium emojis: the default design stays plain, so it reads the same on a bot Telegram does not let use premium emojis. */
 export function cleanDefaultDesign(input) {
   const made = cleanDesign(input);
   for (const [id, s] of Object.entries(made.screens)) {
@@ -214,7 +214,15 @@ export function defaultDesignRoutes(router, pool, audit) {
     await audit(pool, req, 'bot_default_design_save', 'setting', DEFAULT_KEY, { screens: Object.keys(next.screens) });
     res.json({ ok: true, ...defaultView(next) });
   });
-  router.get('/default-design/ctl/emojis', (req, res) => res.json({ max: 0, bot_username: '', admin_tg_id: '', emojis: [] }));
+  // The shared emoji list: every admin account sees it here, and only the main admin removes one, for every shop at once.
+  router.get('/default-design/ctl/emojis', async (req, res) => res.json(await emojiView(pool, null)));
+  router.delete('/default-design/ctl/emojis/:n', async (req, res) => {
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can remove an emoji');
+    const n = Number(req.params.n);
+    if (!Number.isInteger(n) || n < 1 || n > 999999 || !await removeEmoji(pool, n)) throw new ApiError(404, 'This emoji is not in the list any more');
+    await audit(pool, req, 'shared_emoji_remove', 'setting', 'shared_emojis', { n });
+    res.json({ ok: true, ...(await emojiView(pool, null)) });
+  });
 }
 
 /**

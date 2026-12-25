@@ -39,6 +39,13 @@ test('a sub-seller pays the default price and the seller earns the difference st
   assert.equal(list.bonus_cents, '150');
   assert.equal(list.sub_keys, 1);
   assert.equal(list.max, 50);
+  // The seller's home shows that bonus as profit (all time and today), and counts only their own keys.
+  const home = (await as.get('/api/me/stats').expect(200)).body;
+  assert.deepEqual([home.profitCents, home.profitTodayCents, home.totalKeys, home.keysToday], ['150', '150', 0, 0]);
+  const kidHome = (await kid.get('/api/me/stats').expect(200)).body;
+  assert.deepEqual([kidHome.profitCents, kidHome.profitTodayCents, kidHome.totalKeys, kidHome.keysToday], ['0', '0', 1, 1]);
+  // Spent is what each paid for their own keys: the sub-seller's $6.50, nothing for the seller.
+  assert.deepEqual([kidHome.spentCents, kidHome.spentTodayCents, home.spentCents, home.spentTodayCents], ['650', '650', '0', '0']);
   assert.equal(list.data[0].keys, 1);
   assert.equal(list.data[0].spent_cents, '650');
   assert.match((await as.get('/api/me/transactions').expect(200)).body.data[0].note, /^Sub-seller bonus:/);

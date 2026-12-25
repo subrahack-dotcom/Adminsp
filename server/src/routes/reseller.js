@@ -49,7 +49,7 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
     const products = await pool.query(`SELECT pr.id,pr.name,pr.badge,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock','bantibhaiya')
       AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id=$1) ORDER BY pr.created_at DESC,pr.id`, [req.user.id]);
     const plans = await pool.query(`SELECT pl.*,(SELECT count(*) FROM stock_keys s WHERE s.plan_id=pl.id AND s.sale_id IS NULL) AS stock
-      FROM product_plans pl ORDER BY pl.position,pl.created_at`);
+      FROM product_plans pl ORDER BY pl.position,pl.cost_cents,pl.created_at`);
     const { quote } = await pricing(pool, req.user);
     // A disabled product is listed as disabled with no plans; disabled plans are left out.
     // Products are listed by their lowest product ID first (parent product_id for parent-shop items, else the plan #number).

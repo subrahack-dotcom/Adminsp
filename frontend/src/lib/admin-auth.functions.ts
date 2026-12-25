@@ -6,14 +6,7 @@ import { backendFetch, backendUrl } from "./admin-backend.server";
 import { readBan } from "./ban";
 import { clientDevice } from "./client-device.server";
 import { jsonRecord } from "./json";
-import {
-  originalAdminBottomNavigation,
-  originalAdminIcons,
-  originalAdminLayout,
-  originalAdminNavigation,
-  originalAdminTiles,
-  originalAdminTitles,
-} from "./admin-original-ui.server";
+import { watermark } from "./watermark.server";
 
 // token is the owner's API server session; it stays inside the encrypted cookie and never reaches browser code.
 // admin: set only while the main admin looks at one user's dashboard through Secure Access; it keeps the admin's own
@@ -174,25 +167,18 @@ export const getAdminDashboardData = createServerFn({ method: "GET" }).handler(a
     if (!(await backToAdmin(session))) await session.clear();
     throw redirect({ to: "/" });
   }
-  // The watermark artwork carries the signed-in name. Admin navigation/markup is never sent to a shop user.
-  const mark = (value: string) => value.replaceAll("%3Eadmin%3C", `%3E${encodeURIComponent(name)}%3C`);
   return {
-    title: user ? "My Shop" : role === "manager" ? "Manager" : originalAdminLayout.title,
+    title: "Admin Shops",
     name,
     role,
     avatar: name.slice(0, 1).toUpperCase(),
-    wmMain: mark(originalAdminLayout.wmMain),
-    wmPrice: mark(originalAdminLayout.wmPrice),
+    // Only a shop user's screens carry it.
+    watermark: user ? watermark(name) : "none",
     connected: Boolean(session.data.token),
     // True while the main admin looks at this user's dashboard through Secure Access.
     secureAccess: Boolean(session.data.admin),
     // Public seller API address for the user's API documentation; not a secret.
     apiBase: `${(process.env["BACKEND_URL"] ?? "").replace(/\/+$/, "")}/api/v1`,
-    icons: originalAdminIcons,
-    titles: user ? {} : originalAdminTitles,
-    tiles: user ? "" : originalAdminTiles,
-    navigation: user ? {} : originalAdminNavigation,
-    bottomNavigation: user ? {} : originalAdminBottomNavigation,
   };
 });
 

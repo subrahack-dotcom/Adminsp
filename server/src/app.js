@@ -12,8 +12,7 @@ import { readSettings } from './settings.js';
 import { describeDbError } from './db/pool.js';
 import { usersRouter } from './routes/users.js';
 import { productsRouter, stockRouter } from './routes/products.js';
-import { masterPresetsRouter } from './master-presets.js';
-import { adminPresetsRouter } from './admin-presets.js';
+import { marginsRouter } from './margins.js';
 import { depositsRouter } from './routes/deposits.js';
 import { keysRouter, apiMonitorRouter } from './routes/keys.js';
 import { salesRouter } from './routes/sales.js';
@@ -56,8 +55,6 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.post('/api/webhooks/bot-pay/:id', (req, res, next) => bots.payHook(req, res).catch(next));
   // The one request that carries a file: an old bot's backup, read by the main admin only (checked in its route).
   app.use(/^\/api\/admin\/hosted-bots\/[0-9a-f-]{36}\/import-file$/, express.json({ limit: '12mb', strict: true }));
-  // A preset built on the Presets page carries a price for every plan of the shop (main admin only, checked in its route).
-  app.use('/api/admin/presets', express.json({ limit: '1mb', strict: true }));
   app.use(express.json({ limit: '64kb', strict: true }));
   app.use(cookieParser());
   // version changes with every server release so a redeploy can be confirmed from outside; commit comes from Railway when it builds from GitHub.
@@ -96,8 +93,8 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.use('/api/admin/account', auth.account);
   app.use('/api/admin/orders', allow(), adminOrdersRouter(pool, fetcher));
   app.use('/api/admin/users', allow('users'), usersRouter(pool, allow));
-  app.use('/api/admin/price-presets', allow(), masterPresetsRouter(pool));
-  app.use('/api/admin/presets', allow(), adminPresetsRouter(pool));
+  // Supplier prices and margins: the main admin only.
+  app.use('/api/admin/margins', allow(), marginsRouter(pool));
   app.use('/api/admin/products', allow('products'), productsRouter(pool));
   app.use('/api/admin/stock', allow('products'), stockRouter(pool));
   app.use('/api/admin/deposits', allow('deposits'), depositsRouter(pool));
@@ -117,16 +114,23 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.use('/api/admin/inbox', allow(), noticesRouter(pool, { admin: true }));
   app.use('/api/admin/managers', allow(), managersRouter(pool));
   app.use('/api/admin/sources', allow(), sourcesRouter(pool, process.env, fetcher));
+  // Profit of one sale = what the buyer paid - the bonus paid to their seller - what the supplier charged (kept with the sale; an older sale uses the plan's cost of today; own stock costs nothing).
+  const PROFIT = "COALESCE(sum(s.price_cents-s.bonus_cents-COALESCE(s.cost_cents,CASE WHEN p.source='stock' THEN 0 ELSE pl.cost_cents END,0)),0)";
+  const PLAN = 'LEFT JOIN product_plans pl ON pl.id=s.plan_id LEFT JOIN products p ON p.id=pl.product_id';
   app.get('/api/admin/dashboard', allow('dashboard'), async (req, res) => {
     const row = (await pool.query(`SELECT (SELECT count(*) FROM users) AS users,(SELECT count(*) FROM products) AS products,
       (SELECT COALESCE(sum(price_cents),0) FROM key_sales WHERE created_at>=date_trunc('day',now())) AS sales_cents,
       (SELECT count(*) FROM key_sales WHERE created_at>=date_trunc('day',now())) AS sales,
+      (SELECT ${PROFIT} FROM key_sales s ${PLAN} WHERE s.created_at>=date_trunc('day',now())) AS key_profit,
+      (SELECT ${PROFIT} FROM purchase_orders s ${PLAN} WHERE s.guild_id IS NOT NULL AND s.status='completed' AND s.updated_at>=date_trunc('day',now())) AS glory_profit,
       (SELECT COALESCE(sum(amount_cents),0) FROM deposits WHERE status='approved' AND reviewed_at>=date_trunc('day',now())) AS deposit_cents,
       (SELECT count(*) FROM deposits WHERE status='pending') AS pending,
       (SELECT count(*) FROM api_usage WHERE day=current_date) AS active,
       (SELECT count(*) FROM stock_keys WHERE sale_id IS NULL) AS stock`)).rows[0];
     res.json({ totalUsers: Number(row.users), totalProducts: Number(row.products), salesTodayCents: String(row.sales_cents), salesToday: Number(row.sales),
-      depositedTodayCents: String(row.deposit_cents), pendingDeposits: Number(row.pending), activeToday: Number(row.active), stockLeft: Number(row.stock) });
+      depositedTodayCents: String(row.deposit_cents), pendingDeposits: Number(row.pending), activeToday: Number(row.active), stockLeft: Number(row.stock),
+      // The supplier's cost is the main admin's alone, so a manager never sees the profit. Glory orders deliver no key, so they are added from the orders.
+      ...(req.admin.role === 'admin' ? { profitTodayCents: String(Number(row.key_profit) + Number(row.glory_profit)) } : {}) });
   });
   app.use((req,res) => res.status(404).json({ error: 'Endpoint not found' }));
   app.use(errorHandler);

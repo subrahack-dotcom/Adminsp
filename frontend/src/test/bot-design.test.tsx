@@ -162,7 +162,7 @@ describe("Manage My Shop → Design", () => {
     mocks.call.mockResolvedValue({ ok: true });
     show({ ...data, products_full_line: false });
     const group = within(screen.getByRole("group", { name: "Product button width" }));
-    expect(group.getByRole("button", { name: "✓ Half line" }).getAttribute("aria-pressed")).toBe("true");
+    expect(group.getByRole("button", { name: "Half line" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(group.getByRole("button", { name: "Full line" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/products-line", { body: { full: true } }));
   });
@@ -189,7 +189,7 @@ describe("Manage My Shop → Design", () => {
   it("lets the owner add a button of their own that opens a link, and saves it with its link", async () => {
     mocks.call.mockResolvedValue({ ok: true });
     show({ ...data, max_links: 2 });
-    fireEvent.click(screen.getByRole("button", { name: "➕ Add a link button" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add a link button" }));
     fireEvent.change(screen.getByLabelText("Name of link1"), { target: { value: "Our channel" } });
     // Without a proper link the design is not sent.
     fireEvent.change(screen.getByLabelText("Link of link1"), { target: { value: "t.me/mychannel" } });
@@ -204,16 +204,16 @@ describe("Manage My Shop → Design", () => {
     const rows: DesignButton[][] = [...menuRows, [{ id: "link1", label: "Our channel", color: "blue", url: "https://t.me/mychannel" }]];
     expect(mocks.call.mock.calls[0]?.[2]).toEqual(expect.objectContaining({ body: expect.objectContaining({ screens: expect.objectContaining({ menu: expect.objectContaining({ rows }) }) }) }));
     // A second one fills the allowance; removing one takes it away for good (it is not kept as a hidden button).
-    fireEvent.click(screen.getByRole("button", { name: "➕ Add a link button" }));
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "➕ Add a link button" }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Add a link button" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add a link button" }).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Remove this button" }));
     expect(screen.queryByTestId("design-button-link2")).toBeNull();
     expect(screen.queryByText("Hidden buttons")).toBeNull();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "➕ Add a link button" }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add a link button" }).disabled).toBe(false);
   });
   it("offers no link button on a server that does not have them yet", () => {
     show();
-    expect(screen.queryByRole("button", { name: "➕ Add a link button" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a link button" })).toBeNull();
   });
   it("puts every screen back to the standard design after asking", async () => {
     mocks.call.mockResolvedValue({ ok: true });
@@ -254,11 +254,25 @@ describe("Manage My Shop → Design", () => {
 });
 
 describe("Admin → Bot Hosting → Default design for new bots", () => {
+  it("shows the main admin the shared emoji list with a remove button, but offers no emoji for the default design itself", async () => {
+    mocks.call.mockResolvedValue({ ok: true });
+    mocks.data = data; mocks.emojis = { max: 500, shared: true, admin: true, bot_username: "", admin_tg_id: "", emojis: [{ n: 100001, id: "111", fallback: "🔥", image: "", mine: true }] };
+    render(<QueryClientProvider client={new QueryClient()}><DesignTab base="/hosted-bots/default-design" shared /></QueryClientProvider>);
+    expect(screen.getByTestId("emoji-library").textContent).toMatch(/1 \/ 500/);
+    expect(screen.getByRole("button", { name: "Remove premium emoji 100001" })).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Add a premium emoji to the message" })).toBeNull();
+  });
+  it("gives a bot owner no remove button on the shared list", () => {
+    mocks.emojis = { max: 500, shared: true, bot_username: "raj_keys_bot", admin_tg_id: "8200000001", emojis: [{ n: 100001, id: "111", fallback: "🔥", image: "", mine: false }] };
+    show();
+    expect(screen.getByTestId("emoji-library").textContent).toMatch(/1 \/ 500/);
+    expect(screen.queryByRole("button", { name: "Remove premium emoji 100001" })).toBeNull();
+  });
   it("uses the same Design page without premium emojis and saves to the shop's default", async () => {
     mocks.call.mockResolvedValue({ ok: true });
     mocks.data = data; mocks.emojis = { max: 0, bot_username: "", admin_tg_id: "", emojis: [] };
     render(<QueryClientProvider client={new QueryClient()}><DesignTab base="/hosted-bots/default-design" shared /></QueryClientProvider>);
-    expect(screen.getByText("🎨 Default design for new bots")).toBeTruthy();
+    expect(screen.getByText("Default design for new bots")).toBeTruthy();
     expect(screen.queryByTestId("emoji-library")).toBeNull();
     fireEvent.change(screen.getByLabelText("Screen message"), { target: { value: "Welcome to {shop}" } });
     expect(screen.getByTestId("design-unsaved").textContent).toMatch(/New bots still get the old default/);
@@ -282,7 +296,7 @@ describe("the key message", () => {
     show({ ...data, screens: [key] });
     expect(screen.getByTestId("design-preview-text").textContent).toBe("Paid!\nKey: ABCD-1234");
     expect(screen.queryByText("🔘 Buttons")).toBeNull();
-    expect(screen.queryByText("➕ Add a link button")).toBeNull();
+    expect(screen.queryByText("Add a link button")).toBeNull();
     expect(screen.getByText("This message has no buttons under it.")).toBeTruthy();
   });
 });

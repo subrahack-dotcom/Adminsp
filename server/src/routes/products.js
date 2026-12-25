@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { audit, idSchema, money, one, paged, pagination, text, toCents } from '../validation.js';
-import { readSettings, writeSetting } from '../settings.js';
 import { markTold } from '../shop-news.js';
 
 export const SOURCE_IDS = ['stock','upstream','bantibhaiya','haxxcker','license','apex','seller','elitehaxx','dolphin'];
@@ -20,38 +19,29 @@ const fields = { name: text, badge: z.string().trim().max(60), source: z.enum(SO
 async function withPlans(db, products, owner = true) {
   if (!products.length) return [];
   const plans = await db.query(`SELECT pl.*,(SELECT count(*) FROM stock_keys s WHERE s.plan_id=pl.id AND s.sale_id IS NULL) AS stock
-    FROM product_plans pl WHERE pl.product_id = ANY($1) ORDER BY pl.position,pl.created_at`, [products.map(p => p.id)]);
-  const plansOf = id => plans.rows.filter(pl => pl.product_id === id).map(pl => { if (owner) return pl; const { cost_cents, source_plan_id, auto_load_skip, ...rest } = pl; return rest; });
+    FROM product_plans pl WHERE pl.product_id = ANY($1) ORDER BY pl.position,pl.cost_cents,pl.created_at`, [products.map(p => p.id)]);
+  const plansOf = id => plans.rows.filter(pl => pl.product_id === id).map(pl => { if (owner) return pl; const { cost_cents, source_plan_id, margins, ...rest } = pl; return rest; });
   return products.map(p => ({ id: p.id, name: p.name, badge: p.badge, source: p.source, ...(owner ? { source_ref: p.source_ref } : {}), active: p.active,
     reset_enabled: p.reset_enabled, created_at: p.created_at, plans: plansOf(p.id) }));
 }
 async function savePlans(client, productId, plans) {
   const keep = plans.filter(p => p.id).map(p => p.id);
-  const existing = (await client.query('SELECT id FROM product_plans WHERE product_id=$1', [productId])).rows.map(r => r.id);
+  const saved = (await client.query("SELECT pl.id,(p.source<>'stock' AND pl.cost_cents>0) AS by_margin FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE pl.product_id=$1", [productId])).rows;
+  const existing = saved.map(r => r.id), byMargin = new Set(saved.filter(r => r.by_margin).map(r => r.id));
   if (keep.some(id => !existing.includes(id))) throw new ApiError(400, 'A plan does not belong to this product');
   for (const id of existing.filter(id => !keep.includes(id))) await client.query('DELETE FROM product_plans WHERE id=$1', [id]);
   let position = 0;
   for (const plan of plans) {
     const values = [plan.label, toCents(plan.price), plan.resellerPrice ? toCents(plan.resellerPrice) : null, plan.sourcePlanId, position++, plan.proPrice ? toCents(plan.proPrice) : null];
-    if (plan.id) await client.query('UPDATE product_plans SET label=$2,price_cents=$3,reseller_price_cents=$4,source_plan_id=$5,position=$6,pro_price_cents=$7 WHERE id=$1', [plan.id, ...values]);
+    // Pricing by margin only (margins.js): a plan with a supplier price gets its prices from the margins, never from this form.
+    if (byMargin.has(plan.id)) await client.query('UPDATE product_plans SET label=$2,source_plan_id=$3,position=$4 WHERE id=$1', [plan.id, plan.label, plan.sourcePlanId, position - 1]);
+    else if (plan.id) await client.query('UPDATE product_plans SET label=$2,price_cents=$3,reseller_price_cents=$4,source_plan_id=$5,position=$6,pro_price_cents=$7 WHERE id=$1', [plan.id, ...values]);
     else await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,reseller_price_cents,source_plan_id,position,pro_price_cents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [randomUUID(), productId, ...values]);
   }
 }
 
-// Individual margins are saved per plan id; a deleted plan's margin goes with it so it cannot come back on a later plan.
-async function dropPlanMargins(client, planIds) {
-  if (!planIds.length) return;
-  for (const [lock, key] of [['upstream-settings', 'upstream_plan_margins'], ['banti-settings', 'banti_plan_margins']]) {
-    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [lock]);
-    const saved = (await readSettings(client, [key]))[key] ?? {};
-    const kept = Object.fromEntries(Object.entries(saved).filter(([id]) => !planIds.includes(id)));
-    if (Object.keys(kept).length !== Object.keys(saved).length) await writeSetting(client, key, kept);
-  }
-}
 async function deleteProducts(client, ids) {
-  const plans = (await client.query('SELECT id FROM product_plans WHERE product_id = ANY($1::uuid[])', [ids])).rows.map(r => r.id);
   const gone = await client.query('DELETE FROM products WHERE id = ANY($1::uuid[]) RETURNING id,name', [ids]);
-  await dropPlanMargins(client, plans);
   return gone.rows;
 }
 
@@ -86,7 +76,7 @@ export function productsRouter(pool) {
     const { silent, ...input } = z.object({ ...fields, silent: z.boolean() }).partial().strict().refine(v => Object.keys(v).some(k => k !== 'silent')).parse(req.body);
     await transaction(pool, async client => {
       const old = one(await client.query('SELECT * FROM products WHERE id=$1 FOR UPDATE', [id]));
-      await client.query('UPDATE products SET name=$2,badge=$3,source=$4,source_ref=$5,active=$6,reset_enabled=$7,updated_at=now() WHERE id=$1',
+      await client.query('UPDATE products SET name=$2,badge=$3,source=$4,source_ref=$5,active=$6,reset_enabled=$7,awaiting_margin=awaiting_margin AND NOT $6,updated_at=now() WHERE id=$1',
         [id, input.name ?? old.name, input.badge ?? old.badge, input.source ?? old.source, input.sourceRef ?? old.source_ref, input.active ?? old.active, input.resetEnabled ?? old.reset_enabled]);
       if (input.plans) await savePlans(client, id, input.plans);
       if (silent && input.plans) await markTold(client, (await client.query('SELECT id FROM product_plans WHERE product_id=$1', [id])).rows.map(r => r.id));
@@ -95,30 +85,6 @@ export function productsRouter(pool) {
       await audit(client, req, action, 'product', id, { name: input.name ?? old.name, ...(silent ? { silent: true } : {}) });
     });
     res.json(await getProduct(id));
-  });
-  // Exception list of the automatic Load (main admin only): an excepted plan is not updated by it and nobody is told (price-exceptions.js).
-  router.post('/plans/:planId/auto-load', async (req, res) => {
-    if (req.admin.role !== 'admin') throw new ApiError(403, 'Main admin only');
-    const planId = idSchema.parse(req.params.planId);
-    const { skip } = z.object({ skip: z.boolean() }).strict().parse(req.body);
-    await transaction(pool, async client => {
-      const plan = one(await client.query('UPDATE product_plans SET auto_load_skip=$2 WHERE id=$1 RETURNING id,label', [planId, skip]));
-      await audit(client, req, skip ? 'plan_auto_load_off' : 'plan_auto_load_on', 'plan', planId, { label: plan.label });
-    });
-    res.json({ ok: true, skip });
-  });
-  // The website's SAVE CHANGES: every changed lock in one request (owner's rule: never one request per lock).
-  router.post('/plan-locks', async (req, res) => {
-    if (req.admin.role !== 'admin') throw new ApiError(403, 'Main admin only');
-    const { plans } = z.object({ plans: z.array(z.object({ id: idSchema, skip: z.boolean() }).strict()).min(1).max(500) }).strict().parse(req.body);
-    await transaction(pool, async client => {
-      for (const skip of [true, false]) {
-        const ids = plans.filter(p => p.skip === skip).map(p => p.id);
-        if (ids.length) await client.query('UPDATE product_plans SET auto_load_skip=$2 WHERE id = ANY($1::uuid[])', [ids, skip]);
-      }
-      await audit(client, req, 'plan_auto_load_locks', 'plan', null, { locked: plans.filter(p => p.skip).length, unlocked: plans.filter(p => !p.skip).length });
-    });
-    res.json({ ok: true, saved: plans.length });
   });
   router.delete('/:id', async (req, res) => {
     const id = idSchema.parse(req.params.id);

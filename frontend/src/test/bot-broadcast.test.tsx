@@ -32,7 +32,7 @@ describe("Manage My Shop → Broadcast", () => {
   it("hides the test button on a server that cannot send one yet", () => {
     show(idle);
     expect(screen.queryByRole("button", { name: /Send a test to me only/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /SEND TO ALL USERS/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Send to all users/ })).toBeTruthy();
   });
   it("lets the owner pick a colour for a button and sends it with the broadcast", async () => {
     mocks.call.mockResolvedValue({ ok: true });

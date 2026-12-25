@@ -12,7 +12,6 @@ import { AdminProvider, useAdmin } from "@/components/admin/core";
 import { PricesModal } from "@/components/user-subsellers";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
-const icons = { key: "", save: "", api: "", gear: "", empty: "", price: "", deposit: "", user: "", clock: "", warn: "", users: "", box: "", reset: "", log: "", bank: "", coins: "", check: "", trash: "", plus: "", cross: "", edit: "", test: "", catalog: "", wallet: "" };
 const ROLE = "user";
 const PATH = "/sub-sellers/s1/prices";
 const plans = [
@@ -32,7 +31,7 @@ function Open() {
 }
 function show() {
   mocks.api.mockImplementation(async ({ data }) => ({ ok: true as const, json: JSON.stringify(data.method === "GET" ? replies[data.path] : { id: "vip", name: "VIP Player", plans: 3 }) }));
-  render(<QueryClientProvider client={new QueryClient()}><AdminProvider portal connected role={ROLE} icons={icons} titles={{}} go={vi.fn()}><Open /></AdminProvider></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient()}><AdminProvider portal connected role={ROLE} go={vi.fn()}><Open /></AdminProvider></QueryClientProvider>);
 }
 const writes = () => mocks.api.mock.calls.map(([sent]) => sent.data).filter((data) => data.method !== "GET");
 const box = (name: string) => screen.getByRole<HTMLInputElement>("textbox", { name });
@@ -58,7 +57,7 @@ describe("sub-seller prices: preset, search and SAVE ALL", () => {
     expect(screen.queryAllByTestId("low-price")).toHaveLength(0);
 
     // SAVE ALL is blocked: the warning names the preset and counts the prices, and each such plan gets a red dot.
-    fireEvent.click(screen.getByRole("button", { name: "SAVE ALL" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save all" }));
     expect((await screen.findByTestId("low-price-warning")).textContent).toBe('Preset "VIP Player" filled in. 2 prices are below your price now: raise them, then press SAVE ALL');
     expect(screen.getAllByTestId("low-price").map((row) => row.textContent)).toEqual(["🔴 Prime7 Day · your price $1.50", "🔴 Lite1 Day · your price $0.80"]);
     expect(writes()).toEqual([]);
@@ -66,19 +65,19 @@ describe("sub-seller prices: preset, search and SAVE ALL", () => {
     // Raising one price removes its dot; the save stays blocked until the last one is raised.
     fireEvent.change(box("Prime 7 Day"), { target: { value: "1.60" } });
     expect(screen.getAllByTestId("low-price")).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "SAVE ALL" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save all" }));
     expect(writes()).toEqual([]);
     fireEvent.change(box("Lite 1 Day"), { target: { value: "0.9" } });
     expect(screen.queryByTestId("low-price-warning")).toBeNull();
 
     // Now it saves, and asks about the preset.
-    fireEvent.click(screen.getByRole("button", { name: "SAVE ALL" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save all" }));
     const prompt = await screen.findByTestId("preset-update-prompt");
     expect(prompt.textContent).toContain("Do you also want to update the preset “VIP Player” with these new prices?");
     expect(writes()).toEqual([{ method: "PUT", path: PATH, body: { prices: [{ planId: "a", price: "0.5" }, { planId: "b", price: "1.60" }, { planId: "c", price: "0.9" }] } }]);
 
     // Yes: the preset is saved again under the same name with the adjusted prices.
-    fireEvent.click(screen.getByRole("button", { name: "YES, UPDATE" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, update" }));
     await waitFor(() => expect(writes()).toHaveLength(2));
     expect(writes()[1]).toEqual({ method: "POST", path: "/sub-sellers/presets", body: { name: "VIP Player", prices: [{ planId: "a", price: "0.5" }, { planId: "b", price: "1.60" }, { planId: "c", price: "0.9" }] } });
     await waitFor(() => expect(screen.queryByTestId("preset-update-prompt")).toBeNull());
@@ -89,9 +88,9 @@ describe("sub-seller prices: preset, search and SAVE ALL", () => {
     show();
     fireEvent.change(await screen.findByRole("combobox", { name: "Saved preset" }), { target: { value: "vip" } });
     await waitFor(() => expect(box("Prime 7 Day").value).toBe("2"));
-    fireEvent.click(screen.getByRole("button", { name: "SAVE ALL" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save all" }));
     await waitFor(() => expect(writes()).toHaveLength(1));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "SAVE ALL" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save all" })).toBeNull());
     expect(screen.queryByTestId("preset-update-prompt")).toBeNull();
   });
 });

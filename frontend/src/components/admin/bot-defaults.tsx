@@ -1,3 +1,4 @@
+import { Ic } from "@/components/icon";
 import { useState } from "react";
 import { Modal, SaveSwitches, Toggle, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches } from "./core";
 import { Confirm } from "./users";
@@ -19,7 +20,7 @@ function DefaultProducts({ categoryId }: { categoryId: string }) {
   const term = search.trim().toLowerCase();
   const shown = q.data.products.filter((p) => !term || p.name.toLowerCase().includes(term));
   const elsewhere = (pid: string) => q.data.categories.filter((c) => c.id !== cat.id && c.pids.includes(pid)).map((c) => c.name).join(", ");
-  return <Modal title={<>📁 {cat.name}</>}>
+  return <Modal title={cat.name}>
     {q.data.multi ? <div className="note" style={{ marginBottom: 6 }}>A product can be in more than one category: switch it on in each category you want it shown in.</div> : null}
     <input className="tx" placeholder="Search products" aria-label="Search products" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} />
     <div className="note" style={{ margin: "6px 0" }}>{cat.pids.length} in this category · showing {shown.length} of {q.data.products.length} products</div>
@@ -39,8 +40,8 @@ function DefaultCategoryBox({ category }: { category: DefaultCategory }) {
     <input className="tx" data-f="name" value={name} maxLength={30} placeholder="Category name" aria-label={`Name of ${category.name}`} onChange={(e) => setName(e.target.value)} /></div>
     <div className="r2"><div className="cnt"><b>{category.pids.length}</b> products</div>
       <button className="ib" onClick={() => openModal(<DefaultProducts categoryId={category.id} />)}>Choose products</button>
-      <button className="ib g" disabled={busy} onClick={() => { if (!name.trim()) return toast("Write a category name", "bad"); void run(() => call("POST", `${PATH}/${category.id}`, { body: { name: name.trim(), emoji: emoji.trim() } }), "Saved"); }}>Save</button>
-      <button className="ib r" disabled={busy} onClick={() => openModal(<Confirm title="Delete default category" yes="Delete" danger text={<>Delete <b>{category.name}</b>? Bots that already have it keep it.</>} onYes={() => run(() => call("DELETE", `${PATH}/${category.id}`), "Deleted")} />)}>Delete</button></div></div>;
+      <button className="ib g" disabled={busy} onClick={() => { if (!name.trim()) return toast("Write a category name", "bad"); void run(() => call("POST", `${PATH}/${category.id}`, { body: { name: name.trim(), emoji: emoji.trim() } }), "Saved"); }}><Ic n="save" /> Save</button>
+      <button className="ib r" disabled={busy} onClick={() => openModal(<Confirm title="Delete default category" yes="Delete" danger text={<>Delete <b>{category.name}</b>? Bots that already have it keep it.</>} onYes={() => run(() => call("DELETE", `${PATH}/${category.id}`), "Deleted")} />)}><Ic n="trash" /> Delete</button></div></div>;
 }
 /** Admin → Bot Hosting: the categories every bot gets by itself when its owner loads products. */
 export function DefaultCategories() {
@@ -57,7 +58,7 @@ export function DefaultCategories() {
     if (made) setAdd({ emoji: "", name: "" });
   }
   return <>
-    <div className="sec">DEFAULT CATEGORIES FOR BOTS ({d.categories.length}/{d.max})</div>
+    <div className="sec">Default categories for bots ({d.categories.length}/{d.max})</div>
     <div className="note" style={{ marginBottom: 8 }}>Make categories here and put products in them. When a seller loads products into their bot, these categories are made in the bot by themselves and each loaded product goes into its category{d.multi ? ", or into each of them when you put it in several" : ""}. The seller can still change them afterwards.</div>
     {d.categories.map((c) => <DefaultCategoryBox key={c.id} category={c} />)}
     <div className="cbox"><div className="r1"><input className="tx em" data-f="emoji" placeholder="Emoji" aria-label="New default category emoji" value={add.emoji} maxLength={20} autoComplete="off" onChange={(e) => setAdd({ ...add, emoji: e.target.value })} />

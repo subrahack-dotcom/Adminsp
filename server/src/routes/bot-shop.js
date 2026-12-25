@@ -1,4 +1,3 @@
-import { keepExceptions } from '../price-exceptions.js';
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -15,7 +14,6 @@ import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.j
 import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '../bot/default-categories.js';
 import { ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
 import { pricePresetRoutes } from '../bot/price-presets.js';
-import { reapplyActivePreset } from '../master-presets.js';
 import { resellerEvent, sendRoleBanner } from '../bot/role-banner.js';
 import { MAX_OWNERS, cleanOwners, extraOwners } from '../bot/owners.js';
 import { BUTTON_COLORS, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
@@ -61,11 +59,35 @@ export const defaultReseller = (costPaise, row) => (Number(row?.bot_reseller_pri
 export const priceMove = (now, loaded) => { const was = Number(loaded ?? 0); return !(was > 0) || !(now > 0) || now === was ? '' : now > was ? 'up' : 'down'; };
 // A product with any plan gone up says so first; else one that only got cheaper.
 export const productMove = moves => (moves.includes('up') ? 'up' : moves.includes('down') ? 'down' : '');
-// The default bot prices for these plans: the admin's (chosen at the supplier Load), or for a bot on the real admin shop's API
+// The default bot prices for these plans: the admin's (the two bot margins on the Pricing page), or for a bot on the real admin shop's API
 // the real shop's own default user / reseller price saved at its last Load.
 const botDefaults = async (pool, bot, plans) => (directOn(bot)
   ? new Map((await pool.query('SELECT id,default_price_paise AS bot_price_paise,default_reseller_paise AS bot_reseller_price_paise FROM bot_direct_plans WHERE bot_id=$1', [bot.id])).rows.map(r => [r.id, r]))
   : new Map((await pool.query('SELECT id,bot_price_paise,bot_reseller_price_paise FROM product_plans WHERE id::text = ANY($1)', [plans.map(pl => String(pl.id))])).rows.map(r => [r.id, r])));
+// Puts these plans on sale in a bot. A plan with no price yet gets the main admin's default bot prices (the two bot margins on the Pricing page),
+// never below what the bot owner pays. Owner's rule 2026-12-25: a user or reseller price the bot owner already has stays as it is, and is only
+// lifted to their cost when the cost rose above it. Used by Load and when a bot is created. Gives back how many plan prices it set or changed.
+export async function setDefaultPrices(db, bot, plans, inrPerUsd) {
+  const defaults = await botDefaults(db, bot, plans);
+  let added = 0;
+  for (const pl of plans) {
+    const cost = toPaise(costRupees(pl.cost_cents, inrPerUsd));
+    if (cost <= 0) continue;
+    const d = defaults.get(pl.id);
+    const paise = Math.max(cost, Number(d?.bot_price_paise ?? 0)), reseller = defaultReseller(cost, d);
+    const done = await db.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,$3,$4)
+      ON CONFLICT(bot_id,plan_id) DO UPDATE SET
+        price_paise=CASE WHEN bot_plan_prices.price_paise>0 THEN GREATEST(bot_plan_prices.price_paise,$5::bigint) ELSE EXCLUDED.price_paise END,
+        reseller_price_paise=CASE WHEN bot_plan_prices.reseller_price_paise>0 THEN GREATEST(bot_plan_prices.reseller_price_paise,$5::bigint) ELSE EXCLUDED.reseller_price_paise END
+      WHERE bot_plan_prices.price_paise<=0 OR bot_plan_prices.price_paise<$5::bigint
+        OR (bot_plan_prices.reseller_price_paise=0 AND EXCLUDED.reseller_price_paise>0) OR (bot_plan_prices.reseller_price_paise>0 AND bot_plan_prices.reseller_price_paise<$5::bigint)`,
+      [bot.id, pl.id, paise, reseller, cost]);
+    added += done.rowCount;
+    // The original this Load saw: the next Load is compared with it.
+    await db.query('UPDATE bot_plan_prices SET loaded_cost_paise=$3 WHERE bot_id=$1 AND plan_id=$2 AND loaded_cost_paise IS DISTINCT FROM $3', [bot.id, pl.id, cost]);
+  }
+  return added;
+}
 const rupeeInput = z.number().min(0).max(9999999);
 const emojiInput = z.string().trim().max(80);
 const nameInput = z.string().trim().min(1).max(30);
@@ -79,7 +101,7 @@ export async function sellerCatalog(pool, userId) {
   const user = one(await pool.query('SELECT * FROM users WHERE id=$1', [userId]));
   const products = await pool.query(`SELECT pr.id,pr.name,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock','bantibhaiya')
     AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id=$1) ORDER BY pr.name,pr.id`, [userId]);
-  const plans = await pool.query('SELECT * FROM product_plans ORDER BY position,created_at');
+  const plans = await pool.query('SELECT * FROM product_plans ORDER BY position,cost_cents,created_at');
   const { quote } = await pricing(pool, user);
   // A seller only learns "own stock" or "API": which supplier a product comes from stays with the admin.
   return products.rows.map(p => ({ id: p.id, name: p.name, source: p.source === 'stock' ? 'stock' : 'upstream', disabled: Boolean(p.disabled),
@@ -107,7 +129,7 @@ async function refreshMainShop(pool, fetcher) {
     await transaction(pool, async client => {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('upstream-settings'))");
       const cfg = await upstreamConfig(client);
-      if (cfg.url && cfg.token) await keepExceptions(client, 'upstream', async () => { await syncCatalog(client, cfg, fetcher, { knownOnly: true }); await reapplyActivePreset(client, 'upstream'); });   // never adds a product the admin did not choose to load; the active master preset keeps its prices
+      if (cfg.url && cfg.token) await syncCatalog(client, cfg, fetcher, { mode: 'known' });   // only the products the shop already has
     });
   } catch (error) { console.warn('Main shop refresh during Load failed:', error?.message ?? error); }
 }
@@ -233,9 +255,9 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   // ---- Products ----
   // key_history: this server has "Your stock" on every plan that delivers a key (own-stock.js).
   router.get('/ctl/products', async (req, res) => res.json({ key_history: true, products: await shop(req.bot) }));
-  // Load products: every plan goes on sale at the price of the API in use, and a plan already on sale is moved to that price too.
-  // Owner's rule: after Load the bot shows exactly the source's price (this shop's price with its margins, or the real shop's price).
-  // Reseller prices and per-customer prices are the bot owner's own and stay.
+  // Load products: every plan not on sale yet goes on sale at the default bot price of the API in use.
+  // Owner's rule 2026-12-25: a plan already on sale keeps the bot owner's own user and reseller price (only lifted to their cost when it fell below it).
+  // Per-customer prices are the bot owner's own and stay.
   // Reads the API in use (the key must be set) and gives back what it offers now, with the bot owner's own products left out: those are never loaded.
   const readSource = async bot => {
     // A bot on the real admin shop's API first reads that shop's catalogue with its owner's token; its price there is the real shop's price, with no margin of this shop.
@@ -267,23 +289,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const catalog = pids ? all.filter(p => !p.own && pids.includes(p.id)) : all;
     if (pids && !catalog.length) throw new ApiError(404, 'These products are no longer in the shop. Open Load products again.');
     const plans = catalog.flatMap(p => p.plans);
-    let added = 0;
-    // The main admin's default bot prices (chosen at the supplier Load): a plan that has one goes on sale at it instead of at cost,
-    // never below what the bot owner pays. A reseller price the bot owner already set stays.
-    const defaults = await botDefaults(pool, req.bot, plans);
-    for (const pl of plans) {
-      const cost = toPaise(costRupees(pl.cost_cents, settings.inr_per_usd));
-      if (cost <= 0) continue;
-      const d = defaults.get(pl.id);
-      const paise = Math.max(cost, Number(d?.bot_price_paise ?? 0)), reseller = defaultReseller(cost, d);
-      const done = await pool.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,$3,$4)
-        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,
-          reseller_price_paise=CASE WHEN bot_plan_prices.reseller_price_paise>0 THEN bot_plan_prices.reseller_price_paise ELSE EXCLUDED.reseller_price_paise END
-        WHERE bot_plan_prices.price_paise IS DISTINCT FROM EXCLUDED.price_paise OR (bot_plan_prices.reseller_price_paise=0 AND EXCLUDED.reseller_price_paise>0)`, [req.bot.id, pl.id, paise, reseller]);
-      added += done.rowCount;
-      // The original this Load saw: the next Load is compared with it.
-      await pool.query('UPDATE bot_plan_prices SET loaded_cost_paise=$3 WHERE bot_id=$1 AND plan_id=$2 AND loaded_cost_paise IS DISTINCT FROM $3', [req.bot.id, pl.id, cost]);
-    }
+    const added = await setDefaultPrices(pool, req.bot, plans, settings.inr_per_usd);
     if (added) await logEvent(pool, req.bot.id, `Products loaded from the shop: ${added} plan price(s) set`);
     // The admin's default categories: made in this bot by themselves, with the loaded products inside.
     const sorted = await applyDefaultCategories(pool, req.bot, catalog, MAX_CATEGORIES);
@@ -517,7 +523,18 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     } else if (next.store_api_key && merged[DIRECT_KEY]) next[DIRECT_KEY] = '';   // the Real Admin Shop box is closed: its old token goes when a Shop Collection key is saved
     if (Number(merged.spin_balance_pct || 0) + Number(merged.spin_coupon_pct || 0) > 100) throw new ApiError(400, 'The two Lucky Spin chances cannot add up to more than 100%');
     await pool.query('UPDATE hosted_bots SET settings=settings||$2::jsonb WHERE id=$1', [req.bot.id, JSON.stringify(next)]);
-    res.json({ ok: true });
+    // Owner's rule 2026-12-25: a bot shows no shop product until its API key is set; the moment the Shop Collection API key is saved for the first
+    // time, every plan its owner can sell goes on sale at the default bot prices (never below the owner's cost) and into the default categories,
+    // without a first Load. A price the owner already typed stays.
+    const after = { ...req.bot, settings: { ...merged, ...next } };
+    let priced = 0;
+    if (!String(req.bot.settings?.store_api_key ?? '').trim() && String(after.settings.store_api_key ?? '').trim() && !directOn(after)) {
+      const catalog = (await sellerCatalog(pool, req.bot.user_id));
+      priced = await setDefaultPrices(pool, after, catalog.flatMap(p => p.plans), (await publicSettings(pool)).inr_per_usd);
+      if (priced) await logEvent(pool, req.bot.id, `API key set. Default prices put on ${priced} plan(s)`);
+      await applyDefaultCategories(pool, after, catalog, MAX_CATEGORIES);
+    }
+    res.json({ ok: true, priced });
   });
 
   // A trial send goes to the bot admin's own Telegram only, so the owner sees a message exactly as customers would before anyone else gets it.
@@ -553,14 +570,9 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     res.json({ ok: true, button_font: font });
   });
 
-  // ---- The owner's own premium emojis: sent to the bot in Telegram by the bot admin, listed and removed here. Only this bot's. ----
+  // ---- The owner's own premium emojis: sent to the bot in Telegram by the bot admin, listed here. One list shared by every bot; only the main admin removes one (design.js). ----
   router.get('/ctl/emojis', async (req, res) => res.json(await emojiView(pool, req.bot)));
-  router.delete('/ctl/emojis/:n', async (req, res) => {
-    const n = z.coerce.number().int().min(1).max(999999).parse(req.params.n);
-    const gone = await pool.query('DELETE FROM bot_emojis WHERE bot_id=$1 AND n=$2', [req.bot.id, n]);
-    if (!gone.rowCount) throw new ApiError(404, 'This emoji is not in your list any more');
-    res.json({ ok: true, ...(await emojiView(pool, req.bot)) });
-  });
+  router.delete('/ctl/emojis/:n', () => { throw new ApiError(403, 'Only the main admin can remove an emoji from the shared list'); });
 
   // ---- Purchase notifications (closed until the shop admin opens them for this bot) ----
   const NOTIFY_CLOSED = 'Purchase notifications are not open for this bot yet. Ask the admin to turn them on.';

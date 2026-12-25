@@ -181,6 +181,7 @@ test('a product opens in the standard look until its owner designs it; then ever
 });
 test('the shop shows only plans the seller priced, at this customer\'s price; banned customers are blocked', async () => {
   const t = await hostedBot();
+  await t.pool.query('DELETE FROM bot_plan_prices WHERE bot_id=$1', [t.bot.id]);   // the default prices the saved API key brought are taken off
   await t.update(t.text('/start')).expect(200);
   await t.update(t.press('shop')).expect(200);
   let screen = t.fetcher.of('editMessageText').at(-1).body;
@@ -236,7 +237,7 @@ test('a bot that never loaded or priced a product does not list it, even when th
 
 test('a product this bot sells that is disabled in the main shop shows as a maintenance button', async () => {
   const t = await hostedBot();
-  await t.pool.query('INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,5000,0)', [t.bot.id, t.product.plans[0].id]);
+  await t.pool.query('INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,5000,0) ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=5000', [t.bot.id, t.product.plans[0].id]);
   await t.pool.query('UPDATE products SET disabled=true WHERE id=$1', [t.product.id]);
   await t.pool.query('UPDATE product_plans SET disabled=true WHERE product_id=$1', [t.product.id]);
   await t.update(t.text('/start')).expect(200);
@@ -828,6 +829,42 @@ test('only the bot admin gets the Admin Panel: user details, add and cut balance
   assert.deepEqual(sale.map(c => c.body.chat_id).sort(), [t.from.id, ADMIN.id].sort());
 });
 
+test('the bot admin messages one customer: Message User, the Telegram ID, then any message, which is copied only to that customer', async () => {
+  const t = await hostedBot();
+  const admin = person(ADMIN);
+  const media = (id, extra) => ({ message: { message_id: id, chat: { id: ADMIN.id, type: 'private' }, from: ADMIN, ...extra } });
+  const sentTo = id => t.fetcher.of('sendMessage').filter(c => c.body.chat_id === id);
+  const copies = () => t.fetcher.of('copyMessage').map(c => c.body);
+  await t.update(t.text('/start')).expect(200);
+  await t.update(admin.text('/start')).expect(200);
+  await t.update(admin.press('adm')).expect(200);
+  assert.ok(t.fetcher.calls.at(-1).body.reply_markup.inline_keyboard.flat().some(b => b.callback_data === 'admm' && b.text === 'Message User'));
+  // An ID that is not a customer of this bot is refused and asked again.
+  await t.update(admin.press('admm')).expect(200);
+  await t.update(admin.text('999')).expect(200);
+  assert.match(sentTo(ADMIN.id).at(-1).body.text, /No customer of this bot matches/);
+  await t.update(admin.text(String(t.from.id))).expect(200);
+  assert.match(sentTo(ADMIN.id).at(-1).body.text, new RegExp(`Type the message for <b>Asha</b> \\(<code>${t.from.id}</code>\\)`));
+  // A forwarded video: nothing goes out before Send, then exactly that message goes to that one customer.
+  await t.update(media(61, { video: { file_id: 'V9' }, caption: 'For you', forward_origin: { type: 'user' } })).expect(200);
+  const confirm = sentTo(ADMIN.id).at(-1).body;
+  assert.match(confirm.text, /CONFIRM MESSAGE[\s\S]*Goes only to <b>Asha<\/b>[\s\S]*The video you just sent[\s\S]*with its caption/);
+  assert.equal(confirm.reply_markup.inline_keyboard[0][0].callback_data, `ams:${t.from.id}:61`);
+  assert.equal(copies().length, 0);
+  await t.update(admin.press(`ams:${t.from.id}:61`)).expect(200);
+  assert.deepEqual(copies(), [{ chat_id: t.from.id, from_chat_id: ADMIN.id, message_id: 61 }]);
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_broadcasts WHERE bot_id=$1', [t.bot.id])).rows[0].n), 0);
+  // Typed text works the same way, from the user's own card.
+  await t.update(admin.press(`amu:${t.from.id}`)).expect(200);
+  await t.update(media(62, { text: 'Hello Asha' })).expect(200);
+  await t.update(admin.press(`ams:${t.from.id}:62`)).expect(200);
+  assert.deepEqual(copies().at(-1), { chat_id: t.from.id, from_chat_id: ADMIN.id, message_id: 62 });
+  // A customer pressing a made-up Send button sends nothing, and neither does a Send for someone who is not a customer.
+  await t.update(t.press(`ams:${ADMIN.id}:5`)).expect(200);
+  await t.update(admin.press('ams:999:62')).expect(200);
+  assert.equal(copies().length, 2);
+});
+
 test('a photo or video sent to the bot after the Broadcast button is copied once to every customer, and a video sent at any other time is not', async () => {
   const t = await hostedBot();
   const admin = person(ADMIN);
@@ -1277,12 +1314,12 @@ test('a bot on the Real Admin Shop API loads the real shop\'s products at the re
     [['Old Panel', true, true, [['1 Day', 25, 25]]], ['Real Panel', false, false, [['1 Day', 37.5, 37.5], ['7 Days', 150, 100]]]]);
   // The real shop's default user and reseller price are used where it sends them; a plan without them goes on sale at cost.
   assert.deepEqual(products[1].plans.map(x => [x.reseller_price, x.default_reseller]), [[0, 0], [120, 120]]);
-  // Loading again changes nothing; a price changed by hand goes back to the real shop's price on the next Load.
+  // Loading again changes nothing; a price the bot owner changed by hand stays on the next Load (owner's rule 2026-12-25).
   const planId = products[1].plans[0].id;
   assert.equal((await t.as.post(`${base}/ctl/products/load`).expect(200)).body.added, 0);
   await t.as.post(`${base}/ctl/plans/${planId}`, { price: 60, reseller_price: 0 }).expect(200);
-  assert.equal((await t.as.post(`${base}/ctl/products/load`).expect(200)).body.added, 1);
-  assert.equal((await t.as.get(`${base}/ctl/products`).expect(200)).body.products[1].plans[0].price, 37.5);
+  assert.equal((await t.as.post(`${base}/ctl/products/load`).expect(200)).body.added, 0);
+  assert.equal((await t.as.get(`${base}/ctl/products`).expect(200)).body.products[1].plans[0].price, 60);
   await t.as.post(`${base}/ctl/plans/${planId}`, { price: 60, reseller_price: 0 }).expect(200);
   // A sale: ordered at the real shop with the owner's token; the owner's wallet in this shop does not move.
   const before = await sellerCents(t);
@@ -1385,7 +1422,7 @@ test('a bot on the Real Admin Shop API also sells this shop\'s own stock, paid f
   await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/direct`, { on: true }).expect(200);
   await t.as.post(`${base}/ctl/settings`, { values: { store_api_key: '' } }).expect(200);
   await t.as.post(`${base}/ctl/settings`, { values: { real_api_key: 'owner-real-token' } }).expect(200);
-  assert.deepEqual((await t.as.post(`${base}/ctl/products/load`).expect(200)).body.added, 2);
+  assert.deepEqual((await t.as.post(`${base}/ctl/products/load`).expect(200)).body.added, 1);   // the own-stock plan was priced when the first key was saved
   const products = (await t.as.get(`${base}/ctl/products`).expect(200)).body.products;
   assert.deepEqual(products.map(p => [p.name, p.plans[0].price]), [['Real Panel', 37.5], ['Windows Key', 50]]);   // real price, and the seller's own shop price for stock
   await t.update(t.text('/start')).expect(200);

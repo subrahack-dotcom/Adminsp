@@ -163,10 +163,11 @@ export function usersRouter(pool, allow) {
   // Every plan with this seller's special price, if any.
   router.get('/:id/prices', async (req, res) => {
     const id = idSchema.parse(req.params.id);
-    const result = await pool.query(`SELECT pl.id AS plan_id,pr.id AS product_id,pr.name AS product_name,pl.label,pl.price_cents,pl.reseller_price_cents,pl.pro_price_cents,cp.price_cents AS custom_price_cents
+    const result = await pool.query(`SELECT pl.id AS plan_id,pr.id AS product_id,pr.name AS product_name,pl.label,pl.price_cents,pl.reseller_price_cents,pl.pro_price_cents,pl.cost_cents,cp.price_cents AS custom_price_cents
       FROM product_plans pl JOIN products pr ON pr.id=pl.product_id LEFT JOIN custom_prices cp ON cp.plan_id=pl.id AND cp.user_id=$1
-      ORDER BY pr.name,pr.id,pl.position,pl.created_at`, [id]);
-    res.json({ data: result.rows });
+      ORDER BY pr.name,pr.id,pl.position,pl.cost_cents,pl.created_at`, [id]);
+    // The supplier's price is for the main admin only.
+    res.json({ data: req.admin.role === 'admin' ? result.rows : result.rows.map(({ cost_cents, ...row }) => row) });
   });
   router.put('/:id/prices', async (req, res) => {
     const id = idSchema.parse(req.params.id);
@@ -175,7 +176,9 @@ export function usersRouter(pool, allow) {
     if (req.admin.role !== 'admin' && !req.admin.permissions.includes('balances')) throw new ApiError(403, 'You do not have access to change balances');
     const told = await transaction(pool, async client => {
       const user = one(await client.query('SELECT id,username,status,tier,at_cost,parent_id,use_parent_price FROM users WHERE id=$1 FOR UPDATE', [id]));
-      one(await client.query('SELECT id FROM product_plans WHERE id=$1', [input.planId]));
+      const plan = one(await client.query('SELECT id,cost_cents FROM product_plans WHERE id=$1', [input.planId]));
+      const cost = Number(plan.cost_cents ?? 0);
+      if (input.price !== null && toCents(input.price) < cost) throw new ApiError(400, req.admin.role === 'admin' ? `This price is below your cost ($${(cost / 100).toFixed(2)}). You would lose money on every sale.` : 'This price is below the lowest allowed price for this plan.');
       // A sub-seller hears about prices from their seller only (shop-news.js), so the admin's change is never announced to them.
       const tell = !input.silent && !user.parent_id;
       const before = tell ? await ownPrices(client, user, [input.planId]) : [];

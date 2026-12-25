@@ -1,3 +1,4 @@
+import { Ic } from "@/components/icon";
 import { useState } from "react";
 import { Pager, Toggle, useAdmin, useAdminQuery } from "@/components/admin/core";
 import { HISTORY_PAGE, OWN_LIMITS, addPlanProblem, buyerText, keysProblem, parsePlanLines, productProblem, rawKeys, repeatCount, tidyKeys, typedPrice, withoutDuplicates, type Duplicate, type OwnData, type OwnKey, type OwnLimits, type OwnPlan, type OwnProduct, type StockHistory } from "@/lib/own-stock";
@@ -29,19 +30,19 @@ export function AddKeysBox({ base, product, plan, limits, dupAlert, onDone }: { 
     (onDone ?? closeModal)();
   }
   return <>
-    <h3>{em("📦")} Add keys</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{planTitle(product, plan)} · {plan.stock} in stock</div>
+    <h3><Ic n="key" /> Add keys</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{planTitle(product, plan)} · {plan.stock} in stock</div>
     {known ? <div className="sw" style={{ marginTop: 10 }}><div style={{ minWidth: 0 }}><b>Duplicate alert</b><div className="note">{alertOn ? "On: a key you typed twice, or one this bot already has (in stock or sold), stops the upload so you can remove it." : "Off: duplicate keys are added as they are."}</div></div>
       <Toggle label="Duplicate alert" on={alertOn} onChange={(next) => { setAlertOn(next); setFound([]); }} /></div> : null}
     <textarea className="tx" style={{ height: 180, margin: "10px 0 6px", padding: 10, fontFamily: "monospace", fontSize: 13 }} placeholder={"One key per line\nKEY-AAAA-1111\nKEY-BBBB-2222"} aria-label="Keys, one per line" autoComplete="off" spellCheck={false} value={text} onChange={(e) => { setText(e.target.value); setFound([]); }} />
-    <div className="note" style={keys.length > limits.upload ? { color: "#fca5a5" } : undefined}>{keys.length} key{keys.length === 1 ? "" : "s"} · at most {limits.upload} at a time. Each sale gives the customer the oldest key first.</div>
-    {repeats && !found.length ? <div className="note" data-testid="repeat-note" style={{ color: alertOn ? "#fca5a5" : undefined }}>{em("⚠")} {repeats} line{repeats === 1 ? "" : "s"} in this list repeat{repeats === 1 ? "s" : ""} another line.</div> : null}
-    {found.length ? <div role="alert" data-testid="duplicates" style={{ marginTop: 8, padding: 10, borderRadius: 12, border: "1px solid #ef4444", background: "rgba(239,68,68,.12)" }}>
-      <b style={{ color: "#fca5a5" }}>{em("⚠")} {found.length} DUPLICATE KEY{found.length === 1 ? "" : "S"} · NOTHING WAS ADDED</b>
-      <div style={{ maxHeight: 150, overflowY: "auto", margin: "8px 0" }}>{found.map((d) => <div key={d.key} style={{ marginBottom: 6 }}><code style={{ fontSize: 12, overflowWrap: "anywhere", color: "#fca5a5" }}>{d.key}</code><div className="note">{d.where}</div></div>)}</div>
+    <div className="note" style={keys.length > limits.upload ? { color: "var(--bad)" } : undefined}>{keys.length} key{keys.length === 1 ? "" : "s"} · at most {limits.upload} at a time. Each sale gives the customer the oldest key first.</div>
+    {repeats && !found.length ? <div className="note" data-testid="repeat-note" style={{ color: alertOn ? "var(--bad)" : undefined }}>{em("⚠")} {repeats} line{repeats === 1 ? "" : "s"} in this list repeat{repeats === 1 ? "s" : ""} another line.</div> : null}
+    {found.length ? <div role="alert" data-testid="duplicates" style={{ marginTop: 8, padding: 10, borderRadius: 12, border: "1px solid var(--bad)", background: "color-mix(in oklab, var(--bad) 13%, var(--card))" }}>
+      <b style={{ color: "var(--bad)" }}>{em("⚠")} {found.length} duplicate key{found.length === 1 ? "" : "s"} · nothing was added</b>
+      <div style={{ maxHeight: 150, overflowY: "auto", margin: "8px 0" }}>{found.map((d) => <div key={d.key} style={{ marginBottom: 6 }}><code style={{ fontSize: 12, overflowWrap: "anywhere", color: "var(--bad)" }}>{d.key}</code><div className="note">{d.where}</div></div>)}</div>
       <button className="ib r" style={{ height: 36 }} onClick={() => { setText(withoutDuplicates(text, found)); setFound([]); }}>Remove duplicates from my list</button>
     </div> : null}
     <div className="row" style={{ marginTop: 12 }}><button className="btn ghost" style={{ margin: 0 }} onClick={closeModal}>Cancel</button>
-      <button className="btn" style={{ margin: 0 }} disabled={busy !== null} onClick={() => void add()}><Busy on={busy === "add"} text="ADDING">Add keys</Busy></button></div>
+      <button className="btn" style={{ margin: 0 }} disabled={busy !== null} onClick={() => void add()}><Busy on={busy === "add"} text="Adding">Add keys</Busy></button></div>
   </>;
 }
 
@@ -57,13 +58,13 @@ export function BulkPlansBox({ base, product, limits }: { base: string; product:
     if (await act("bulk", () => call("POST", `${base}/ctl/own/${product.id}/plans/bulk`, { body: { plans: parsed.plans } }), `${n} plan${n === 1 ? "" : "s"} added`)) closeModal();
   }
   return <>
-    <h3>{em("＋")} Add many plans</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{product.name} · {product.plans.length} of {limits.plans} plans used</div>
+    <h3><Ic n="list-plus" /> Add many plans</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{product.name} · {product.plans.length} of {limits.plans} plans used</div>
     <div className="note" style={{ marginTop: 8 }}>One plan per line: <b>name - user price | reseller price</b>. The reseller price is optional.</div>
     <textarea className="tx" style={{ height: 160, margin: "8px 0 6px", padding: 10, fontFamily: "monospace", fontSize: 13 }} placeholder={"1 Day - 100 | 80\n7 Days - 500 | 400\n30 Days - 1500"} aria-label="Plans, one per line" autoComplete="off" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
-    {text.trim() ? parsed.problem ? <div className="note" role="alert" style={{ color: "#fca5a5" }}>{parsed.problem}</div>
+    {text.trim() ? parsed.problem ? <div className="note" role="alert" style={{ color: "var(--bad)" }}>{parsed.problem}</div>
       : <div data-testid="bulk-preview">{parsed.plans.map((pl) => <div className="sw" style={{ marginBottom: 4 }} key={pl.label}><b style={{ fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>{pl.label}</b><span className="note" style={{ flex: "none" }}>user {rupee(pl.price)}{pl.reseller_price ? ` · reseller ${rupee(pl.reseller_price)}` : ""}</span></div>)}</div> : null}
     <div className="row" style={{ marginTop: 12 }}><button className="btn ghost" style={{ margin: 0 }} onClick={closeModal}>Cancel</button>
-      <button className="btn" style={{ margin: 0 }} disabled={busy !== null} onClick={() => void add()}><Busy on={busy === "bulk"} text="ADDING">Add plans</Busy></button></div>
+      <button className="btn" style={{ margin: 0 }} disabled={busy !== null} onClick={() => void add()}><Busy on={busy === "bulk"} text="Adding">Add plans</Busy></button></div>
   </>;
 }
 
@@ -75,13 +76,13 @@ export function KeysBox({ base, product, plan }: { base: string; product: OwnPro
   const q = useAdminQuery<{ keys: OwnKey[] }>(path);
   const keys = q.data?.keys;
   return <>
-    <h3>🔑 Unsold keys</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{planTitle(product, plan)}{keys ? ` · ${keys.length}${keys.length >= 500 ? "+" : ""} unsold` : ""}</div>
+    <h3><Ic n="key" /> Unsold keys</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{planTitle(product, plan)}{keys ? ` · ${keys.length}${keys.length >= 500 ? "+" : ""} unsold` : ""}</div>
     <div style={{ maxHeight: "52vh", overflowY: "auto", margin: "10px 0" }}>{!keys ? (q.error ? <LoadError error={q.error} /> : <Loading />) : keys.length ? keys.map((k) => <div className="sw" style={{ marginBottom: 4 }} key={k.id}>
       <code style={{ minWidth: 0, fontSize: 12, overflowWrap: "anywhere" }}>{k.key}</code>
       <button className="ib r" style={{ flex: "none", height: 34 }} aria-label={`Delete key ${k.key}`} disabled={busy !== null} onClick={() => void act(k.id, () => call("DELETE", `${path}/${k.id}`), "Key deleted")}><Busy on={busy === k.id}>Delete</Busy></button></div>)
       : <div className="note">No unsold keys. Customers see this plan as out of stock until you add keys.</div>}</div>
     <div className="row">{keys?.length ? <button className="btn ghost" style={{ margin: 0 }} disabled={busy !== null} onClick={() => { if (window.confirm("Delete ALL unsold keys of this plan? Keys already delivered to customers stay with them.")) void act("all", () => call("DELETE", path, { query: { all: "yes" } }), "All unsold keys deleted"); }}><Busy on={busy === "all"}>Delete all</Busy></button> : null}
-      <button className="btn" style={{ margin: 0 }} onClick={closeModal}>DONE</button></div>
+      <button className="btn" style={{ margin: 0 }} onClick={closeModal}>Done</button></div>
   </>;
 }
 
@@ -100,16 +101,16 @@ export function StockKeys({ base, plan }: { base: string; plan: OwnPlan }) {
   if (!d) return q.error ? <LoadError error={q.error} /> : <Loading />;
   const inStock = d.keys.filter((k) => !k.sold), sold = d.keys.filter((k) => k.sold);
   return <>
-    <div className="row" style={{ gap: 6, margin: "10px 0 4px" }}><span className="tag g" data-testid="stock-available">{d.available} AVAILABLE</span><span className="tag p" data-testid="stock-sold">{d.sold} SOLD</span></div>
+    <div className="row" style={{ gap: 6, margin: "10px 0 4px" }}><span className="tag g" data-testid="stock-available">{d.available} available</span><span className="tag p" data-testid="stock-sold">{d.sold} sold</span></div>
     <div style={{ maxHeight: "50vh", overflowY: "auto", margin: "6px 0" }}>
       {d.total ? null : <div className="note">No keys yet. Add keys and they will be sold first.</div>}
-      {inStock.length ? <div className="sec" style={{ marginTop: 6 }}>AVAILABLE</div> : null}
+      {inStock.length ? <div className="sec" style={{ marginTop: 6 }}>Available</div> : null}
       {inStock.map((k) => <div className="sw" style={{ marginBottom: 4 }} key={k.id} data-testid="stock-key">
         <div style={{ minWidth: 0 }}><code style={{ fontSize: 12, overflowWrap: "anywhere" }}>{k.key}</code><div className="note">Added {istTime(k.added_at)}</div></div>
         <button className="ib r" style={{ flex: "none", height: 34 }} aria-label={`Delete key ${k.key}`} disabled={busy !== null} onClick={() => void act(k.id, () => call("DELETE", `${keysPath}/${k.id}`), "Key deleted")}><Busy on={busy === k.id}>Delete</Busy></button></div>)}
-      {sold.length ? <div className="sec" style={{ marginTop: 10 }}>SOLD</div> : null}
-      {sold.map((k) => <div style={{ borderTop: "1px solid rgba(255,255,255,.08)", padding: "8px 0" }} key={k.id} data-testid="stock-key">
-        <div className="sw" style={{ alignItems: "flex-start" }}><div style={{ minWidth: 0 }}><code style={{ fontSize: 12, overflowWrap: "anywhere", opacity: 0.75 }}>{k.key}</code> <span className="tag r">SOLD</span></div>
+      {sold.length ? <div className="sec" style={{ marginTop: 10 }}>Sold</div> : null}
+      {sold.map((k) => <div style={{ borderTop: "1px solid var(--line)", padding: "8px 0" }} key={k.id} data-testid="stock-key">
+        <div className="sw" style={{ alignItems: "flex-start" }}><div style={{ minWidth: 0 }}><code style={{ fontSize: 12, overflowWrap: "anywhere", opacity: 0.75 }}>{k.key}</code> <span className="tag r">Sold</span></div>
           {d.clear_sold ? <button className="ib" style={{ flex: "none", height: 30 }} aria-label={`Clear sold key ${k.key}`} disabled={busy !== null} onClick={() => void act(`sold-${k.id}`, () => call("DELETE", `${soldPath}/${k.id}`), "Sold key cleared")}><Busy on={busy === `sold-${k.id}`}>Clear</Busy></button> : null}</div>
         <div className="note">Sold {istTime(k.sold_at)}{k.price ? ` · ${rupee(k.price)}` : ""}</div>
         <div className="note" style={{ overflowWrap: "anywhere" }}>Buyer: {buyerText(k)}</div></div>)}
@@ -128,13 +129,13 @@ export function YourStockBox({ base, product, plan, own, start = "add" }: { base
   const { closeModal } = useAdmin();
   const [tab, setTab] = useState<"add" | "keys">(start);
   const settings = useAdminQuery<OwnData>(`${base}/ctl/own`);
-  const tabButton = (id: "add" | "keys", text: string) => <button className={tab === id ? "ib g" : "ib"} style={{ height: 36, flex: 1 }} aria-pressed={tab === id} onClick={() => setTab(id)}>{text}</button>;
+  const tabButton = (id: "add" | "keys", text: string) => <button className={tab === id ? "ib g" : "ib"} style={{ height: 36, flex: 1 }} aria-pressed={tab === id} onClick={() => setTab(id)}>{em(text)}</button>;
   return <>
-    <h3>{em("📦")} Your stock</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{planTitle(product, plan)}</div>
+    <h3><Ic n="box" /> Your stock</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{planTitle(product, plan)}</div>
     <div className="note" style={{ marginTop: 6 }}>{own ? "Keys you upload yourself. Each sale gives the customer the oldest key first." : "Keys you already have for this plan. The bot gives these first and nothing is taken from your shop wallet. When none is left, the key comes from the shop as usual. Customers see no difference."}</div>
     <div className="row" style={{ gap: 6, margin: "10px 0" }}>{tabButton("add", "＋ Add keys")}{tabButton("keys", "🔑 View keys")}</div>
     {tab === "add" ? <AddKeysBox base={base} product={product} plan={plan} limits={settings.data?.limits ?? OWN_LIMITS} dupAlert={settings.data?.dup_alert} onDone={() => setTab("keys")} />
-      : <><StockKeys base={base} plan={plan} /><button className="btn" style={{ margin: "10px 0 0" }} onClick={closeModal}>DONE</button></>}
+      : <><StockKeys base={base} plan={plan} /><button className="btn" style={{ margin: "10px 0 0" }} onClick={closeModal}>Done</button></>}
   </>;
 }
 
@@ -155,16 +156,16 @@ function OwnProductCard({ base, product, limits, bulk, dupAlert, history }: { ba
     <div style={{ padding: "0 16px 14px" }}>
       {typeof p.hidden === "boolean" ? <button className={p.hidden ? "ib r" : "ib"} style={{ height: 34, marginBottom: 8 }} aria-label={`${p.hidden ? "Show" : "Hide"} ${p.name}`} disabled={busy !== null}
         onClick={() => void act("hidden", () => call("POST", `${base}/ctl/products/${p.id}/flags`, { body: { hidden: !p.hidden } }), "Saved")}>{em(p.hidden ? "🙈 Hidden" : "👁 Hide")}</button> : null}
-      {p.hidden ? <div className="note" style={{ marginBottom: 8 }}>🙈 This product is hidden: customers do not see it in your bot. Its prices and keys are kept. Tap Hidden to show it again.</div> : null}
-      {p.plans.length ? p.plans.map((pl) => <div key={pl.id} style={{ borderTop: "1px solid rgba(255,255,255,.08)", padding: "10px 0" }}>
-        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13, overflowWrap: "anywhere" }}>{pl.label}</b> <span className={`tag ${pl.stock ? "g" : "r"}`}>{pl.stock ? `${pl.stock} IN STOCK` : "OUT OF STOCK"}</span>
+      {p.hidden ? <div className="note" style={{ marginBottom: 8 }}>{em("🙈")} This product is hidden: customers do not see it in your bot. Its prices and keys are kept. Tap Hidden to show it again.</div> : null}
+      {p.plans.length ? p.plans.map((pl) => <div key={pl.id} style={{ borderTop: "1px solid var(--line)", padding: "10px 0" }}>
+        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13, overflowWrap: "anywhere" }}>{pl.label}</b> <span className={`tag ${pl.stock ? "g" : "r"}`}>{pl.stock ? `${pl.stock} in stock` : "Out of stock"}</span>
           <div className="note">{pl.price ? rupee(pl.price) : "no price - hidden"} · sold {pl.sold}</div></div>
         <div className="row" style={{ marginTop: 6, gap: 6, flexWrap: "wrap" }}>
           <button className="ib g" style={{ height: 34 }} aria-label={`Add keys to ${planTitle(p, pl)}`} onClick={() => openModal(<AddKeysBox base={base} product={p} plan={pl} limits={limits} dupAlert={dupAlert} />)}>{em("＋")} Add keys</button>
           <button className="ib" style={{ height: 34 }} aria-label={`View keys of ${planTitle(p, pl)}`} onClick={() => openModal(history ? <YourStockBox base={base} product={p} plan={pl} own start="keys" /> : <KeysBox base={base} product={p} plan={pl} />)}>View keys</button>
           <button className="ib r" style={{ height: 34 }} aria-label={`Delete plan ${planTitle(p, pl)}`} disabled={busy !== null} onClick={() => { if (window.confirm(`Delete the plan "${pl.label}"? Its ${pl.stock} unsold key${pl.stock === 1 ? "" : "s"} will be deleted too. Keys already delivered stay with the customers.`)) void act(`del-${pl.id}`, () => call("DELETE", `${base}/ctl/own/plans/${pl.id}`), "Plan deleted"); }}><Busy on={busy === `del-${pl.id}`}>Delete plan</Busy></button>
         </div></div>) : <div className="note" style={{ marginBottom: 8 }}>No plans yet. Add one below so customers can buy this product.</div>}
-      <div className="sec">ADD A PLAN</div>
+      <div className="sec">Add a plan</div>
       <input className="tx" style={{ height: 38 }} placeholder="Plan name, like 7 Days" aria-label={`New plan name for ${p.name}`} maxLength={60} autoComplete="off" value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })} />
       <div className="row" style={{ marginTop: 6, gap: 6 }}>
         <input className="tx" {...numInput} style={{ height: 38 }} placeholder="User ₹" aria-label={`New plan user price for ${p.name}`} value={add.price} onChange={(e) => setAdd({ ...add, price: e.target.value })} />
@@ -189,16 +190,16 @@ export function OwnStock({ base }: { base: string }) {
     if (await act("add", () => call("POST", `${base}/ctl/own`, { body: { name: f.name.trim(), label: f.label.trim(), price: typedPrice(f.price), reseller_price: typedPrice(f.reseller) } }), "Product added. Now add its keys.")) setF({ name: "", label: "", price: "", reseller: "" });
   }
   return <div style={{ marginBottom: 14 }}>
-    <div className="sec">MY OWN PRODUCTS</div>
+    <div className="sec">My own products</div>
     <div className="note" style={{ marginBottom: 10 }}>Sell products of your own with keys you upload. A sale gives the customer one of your keys at once, and nothing is taken from your shop wallet. Prices can be changed in the product list below.</div>
     {!q.data ? (q.error ? <LoadError error={q.error} /> : <Loading />) : products.map((p) => <OwnProductCard key={p.id} base={base} product={p} limits={limits} bulk={q.data?.bulk === true} dupAlert={q.data?.dup_alert} history={q.data?.key_history === true} />)}
-    {q.data ? <div className="card"><h3>{em("＋")} Add my own product</h3>
+    {q.data ? <div className="card"><h3><Ic n="plus" /> Add my own product</h3>
       <input className="tx" style={{ height: 40 }} placeholder="Product name, like Drop Client" aria-label="Own product name" maxLength={60} autoComplete="off" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
       <input className="tx" style={{ height: 40, marginTop: 6 }} placeholder="First plan, like 1 Month" aria-label="First plan name" maxLength={60} autoComplete="off" value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} />
       <div className="row" style={{ marginTop: 6, gap: 6 }}>
         <input className="tx" {...numInput} style={{ height: 40 }} placeholder="User price ₹" aria-label="First plan user price" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} />
         <input className="tx" {...numInput} style={{ height: 40 }} placeholder="Reseller ₹ (optional)" aria-label="First plan reseller price" value={f.reseller} onChange={(e) => setF({ ...f, reseller: e.target.value })} /></div>
-      <button className="btn" style={{ margin: "10px 0 0", height: 42 }} disabled={busy !== null} onClick={() => void addProduct()}><Busy on={busy === "add"} text="ADDING">{em("＋")} ADD PRODUCT</Busy></button>
+      <button className="btn" style={{ margin: "10px 0 0", height: 42 }} disabled={busy !== null} onClick={() => void addProduct()}><Busy on={busy === "add"} text="Adding">{em("＋")} Add product</Busy></button>
     </div> : null}
   </div>;
 }

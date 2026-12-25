@@ -4,12 +4,13 @@ import { getAdminDashboardData } from "@/lib/admin-auth.functions";
 import { readDashboard } from "@/lib/dashboard-loading";
 
 export const Route = createFileRoute("/dashboard")({
+  // The open screen. An unknown or missing name opens the first screen.
+  validateSearch: (search: Record<string, unknown>): { page?: string } => (typeof search["page"] === "string" && search["page"] ? { page: search["page"] } : {}),
   loader: () => readDashboard(() => getAdminDashboardData()),
-  pendingComponent: () => (
-    <div className="flex min-h-screen items-center justify-center bg-background text-foreground" role="status">
-      Loading dashboard…
-    </div>
-  ),
+  // Moving between screens asks nothing again; leaving forgets the account, so the next person never sees it.
+  shouldReload: ({ cause }) => cause !== "stay",
+  gcTime: 0,
+  pendingComponent: () => <DashboardLoading />,
   errorComponent: DashboardLoadError,
   notFoundComponent: () => (
     <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background text-foreground">
@@ -25,6 +26,7 @@ export const Route = createFileRoute("/dashboard")({
       { property: "og:description", content: "Manage shops, products, orders, and customers in Admin Shops." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
+      { name: "robots", content: "noindex" },
     ],
   }),
   component: DashboardPage,
@@ -34,9 +36,7 @@ export const Route = createFileRoute("/dashboard")({
 const AdminDashboardLayout = lazy(() => import("@/components/admin-dashboard").then((m) => ({ default: m.AdminDashboardLayout })));
 const UserDashboard = lazy(() => import("@/components/user-dashboard").then((m) => ({ default: m.UserDashboard })));
 const DashboardLoading = () => (
-  <div className="flex min-h-screen items-center justify-center bg-background text-foreground" role="status">
-    Loading dashboard…
-  </div>
+  <main id="view"><div className="skeleton" role="status" aria-label="Loading dashboard"><i /><i /><i /></div></main>
 );
 
 function DashboardPage() {

@@ -60,19 +60,19 @@ describe("Manage My Shop → Products → My own products", () => {
     mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, products: [{ ...product, plans: [plan, { id: "pl2", label: "1 Year", price: 999, stock: 0, sold: 0 }] }] };
     mocks.call.mockResolvedValue({ id: "p2" });
     show(<OwnStock base={base} />);
-    expect(screen.getByText("2 IN STOCK")).toBeTruthy();
-    expect(screen.getByText("OUT OF STOCK")).toBeTruthy();
+    expect(screen.getByText("2 in stock")).toBeTruthy();
+    expect(screen.getByText("Out of stock")).toBeTruthy();
     expect(screen.getByText("2 plans · 2 keys in stock")).toBeTruthy();
     expect(screen.getByText(/sold 3/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /ADD PRODUCT/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Add product/ }));
     expect(mocks.toast).toHaveBeenCalledWith("Write a product name, like Drop Client", "bad");
     fireEvent.change(screen.getByLabelText("Own product name"), { target: { value: " Prime Video " } });
     fireEvent.change(screen.getByLabelText("First plan name"), { target: { value: "1 Month" } });
-    fireEvent.click(screen.getByRole("button", { name: /ADD PRODUCT/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Add product/ }));
     expect(mocks.toast).toHaveBeenLastCalledWith("Enter the selling price (₹), above 0", "bad");
     expect(mocks.call).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("First plan user price"), { target: { value: "149" } });
-    fireEvent.click(screen.getByRole("button", { name: /ADD PRODUCT/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Add product/ }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledTimes(1));
     expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/own`, { body: { name: "Prime Video", label: "1 Month", price: 149, reseller_price: 0 } });
   });
@@ -159,7 +159,7 @@ describe("Duplicate alert, many plans at once and price presets (owner's rules, 
     expect(screen.getByTestId("repeat-note").textContent).toContain("1 line in this list repeats another line");
     fireEvent.click(screen.getByRole("button", { name: "Add keys" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/own/plans/pl1/keys`, { body: { keys: ["KEY-A", "KEY-B", "key-b", "KEY-C"], dup_alert: true } }));
-    await waitFor(() => expect(screen.getByTestId("duplicates").textContent).toContain("2 DUPLICATE KEYS · NOTHING WAS ADDED"));
+    await waitFor(() => expect(screen.getByTestId("duplicates").textContent).toContain("2 duplicate keys · nothing was added"));
     expect(screen.getByText("Already in Netflix — 1 Month (sold)")).toBeTruthy();
     expect(mocks.toast).toHaveBeenLastCalledWith("2 duplicate keys found. Nothing was added. Remove them and add again.", "bad");
     expect(mocks.closeModal).not.toHaveBeenCalled();
@@ -253,8 +253,8 @@ describe("Your stock: add keys and view keys on any plan (owner's rule, 2026-12-
     mocks.call.mockResolvedValue({});
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     show(<StockKeys base={base} plan={plan} />);
-    expect(screen.getByTestId("stock-available").textContent).toBe("2 AVAILABLE");
-    expect(screen.getByTestId("stock-sold").textContent).toBe("1 SOLD");
+    expect(screen.getByTestId("stock-available").textContent).toBe("2 available");
+    expect(screen.getByTestId("stock-sold").textContent).toBe("1 sold");
     expect(screen.getAllByTestId("stock-key").map((row) => row.querySelector("code")?.textContent)).toEqual(["MINE-3", "MINE-4", "MINE-1"]);
     const soldRow = screen.getAllByTestId("stock-key")[2];
     expect(soldRow?.textContent).toContain("Sold 21 Dec 2026, 11:42 am · ₹120");   // Indian time
@@ -294,7 +294,10 @@ describe("Your stock: add keys and view keys on any plan (owner's rule, 2026-12-
     show(<YourStockBox base={base} product={{ id: "p9", name: "Windows Key", plans: [] }} plan={plan} own={false} />);
     expect(screen.getByText(/The bot gives these first and nothing is taken from your shop wallet\. When none is left, the key comes from the shop as usual/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Keys, one per line"), { target: { value: "MINE-5" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add keys" }));
+    // The tab above is also named "Add keys"; the sending button is the one that is not a tab.
+    const send = screen.getAllByRole("button", { name: "Add keys" }).find((x) => !x.hasAttribute("aria-pressed"));
+    if (!send) throw new Error("no Add keys button");
+    fireEvent.click(send);
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/own/plans/pl1/keys`, { body: { keys: ["MINE-5"], dup_alert: true } }));
     await waitFor(() => expect(screen.getByTestId("stock-available")).toBeTruthy());
     expect(mocks.closeModal).not.toHaveBeenCalled();

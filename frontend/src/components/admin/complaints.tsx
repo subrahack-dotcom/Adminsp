@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ComplaintThread } from "@/components/complaint-thread";
-import { ApiError, ListState, Pager, useAction, useAdmin, useAdminQuery, when, type Paged } from "@/components/admin/core";
+import { ApiError, ListState, PageHead, Pager, useAction, useAdmin, useAdminQuery, when, type Paged } from "@/components/admin/core";
 import { COMPLAINTS_BASE, complainantLine, statusLabel, ticketLabel, type AdminComplaint } from "@/lib/complaints";
 
 const useCount = (enabled: boolean) => useAdminQuery<{ open: number; unread: number }>(`${COMPLAINTS_BASE}/count`, undefined, enabled);
@@ -11,22 +11,8 @@ export function useUnreadComplaints() {
   return useCount(role === "admin").data?.unread ?? 0;
 }
 
-/** Home screen: how many complaints wait for the admin. */
-export function ComplaintsHomeCard() {
-  const { role, go } = useAdmin();
-  const count = useCount(role === "admin").data;
-  if (!count || (!count.open && !count.unread)) return null;
-  return (
-    <div className="card" data-testid="complaints-home">
-      <div className="h2"><h3>📣 Complaints</h3>{count.unread ? <span className="tag r">{count.unread} NEW</span> : null}</div>
-      <div className="note">{count.open} open chat{count.open === 1 ? "" : "s"} waiting for you.</div>
-      <button className="btn sm" style={{ marginTop: 8 }} onClick={() => go("a-comp")}>OPEN COMPLAINTS</button>
-    </div>
-  );
-}
-
 export function AdminComplaintsPage() {
-  const { call, role, go } = useAdmin();
+  const { call, role } = useAdmin();
   const { run, busy } = useAction();
   const [open, setOpen] = useState<string | null>(null);
   const [status, setStatus] = useState("open");
@@ -35,14 +21,14 @@ export function AdminComplaintsPage() {
   const main = role === "admin";
   const list = useAdminQuery<Paged<AdminComplaint>>(COMPLAINTS_BASE, { q: q.trim(), ...(status ? { status } : {}), page: String(page), limit: "20" }, main);
   const rows = list.data?.data ?? [];
-  const head = <><button className="back" onClick={() => go("a-home")}>‹ Control Center</button><div className="page-t">📣 Complaints</div></>;
+  const head = <PageHead page="a-comp" />;
 
   if (!main) return <>{head}<div className="note">Only the main admin can read complaints.</div></>;
   if (open) {
     const row = rows.find((c) => c.id === open);
     return (
       <>
-        <div className="page-t">📣 Complaints</div>
+        {head}
         <ComplaintThread id={open} admin back={() => setOpen(null)}>
           {(t) => (
             <>
@@ -63,7 +49,6 @@ export function AdminComplaintsPage() {
   return (
     <>
       {head}
-      <div className="note" style={{ marginBottom: 10 }}>Users, resellers and sub-sellers chat with you here from their dashboard, and anyone can from the sign-in page. Only you can read these. Managers and resellers cannot.</div>
       <div className="row" style={{ marginBottom: 12 }}>
         <div className="inp" style={{ flex: 2 }}><input aria-label="Search complaints" placeholder="Search name, phone or ticket #…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} /></div>
         <select className="tx" aria-label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><option value="open">Open</option><option value="closed">Solved</option><option value="">All</option></select>

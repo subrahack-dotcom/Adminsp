@@ -1,3 +1,4 @@
+import { Ic } from "@/components/icon";
 import { useState } from "react";
 import { Confirm } from "./users";
 import { amountInput, money, useAction, useAdmin, useAdminQuery, when } from "./core";
@@ -26,19 +27,19 @@ export function BotCreditCodes() {
     try { await navigator.clipboard.writeText(code); toast("Code copied", "ok"); } catch { toast("Could not copy; select the code and copy it by hand", "bad"); }
   }
   return <>
-    <div className="sec">BOT CREDIT CODES ({open.length} unused)</div>
-    <div className="note" style={{ marginBottom: 8 }}>Make a code worth an amount of bot credit and give it to a seller. The seller redeems it on their Bot Hosting page; each code works once. You can also give bot credit by hand from Users → 🤖 Bot Credit.</div>
+    <div className="sec">Bot credit codes ({open.length} unused)</div>
+    <div className="note" style={{ marginBottom: 8 }}>Make a code worth an amount of bot credit and give it to a seller. The seller redeems it on their Bot Hosting page; each code works once. You can also give bot credit by hand from Users → Bot credit.</div>
     <div className="card">
       <div className="row"><input className="tx" inputMode="decimal" placeholder="Amount $" aria-label="Bot credit code amount" value={amount} onChange={(e) => setAmount(e.target.value)} />
         <input className="tx" inputMode="numeric" placeholder="How many" aria-label="Number of codes" value={count} onChange={(e) => setCount(e.target.value)} /></div>
-      <button className="btn" disabled={busy} onClick={() => void make()}>🎟️ GENERATE CODE</button>
+      <button className="btn" disabled={busy} onClick={() => void make()}><Ic n="spark" /> Generate code</button>
     </div>
     {codes.map((c) => <div className="sw" key={c.id}>
       <span style={{ minWidth: 0, overflowWrap: "anywhere" }}><b style={{ fontFamily: "monospace", fontSize: 13 }}>{c.code}</b> · {money(c.amount_cents)}
         <span className="note" style={{ display: "block" }}>{c.redeemed_by ? `Redeemed by ${c.redeemed_by} · ${when(c.redeemed_at ?? c.created_at)}` : `Unused · made ${when(c.created_at)}`}</span></span>
-      {c.redeemed_by ? <span className="tag g" style={{ flex: "none" }}>USED</span> : <span style={{ display: "flex", gap: 6, flex: "none" }}>
+      {c.redeemed_by ? <span className="tag g" style={{ flex: "none" }}>Used</span> : <span style={{ display: "flex", gap: 6, flex: "none" }}>
         <button className="ib" aria-label={`Copy ${c.code}`} onClick={() => void copy(c.code)}>Copy</button>
-        <button className="ib r" aria-label={`Delete ${c.code}`} onClick={() => openModal(<Confirm title="Delete code" yes="Delete" danger text={<>Delete <b>{c.code}</b>? It will no longer work.</>} onYes={() => run(() => call("DELETE", `${PATH}/${c.id}`), "Code deleted")} />)}>Delete</button></span>}
+        <button className="ib r" aria-label={`Delete ${c.code}`} onClick={() => openModal(<Confirm title="Delete code" yes="Delete" danger text={<>Delete <b>{c.code}</b>? It will no longer work.</>} onYes={() => run(() => call("DELETE", `${PATH}/${c.id}`), "Code deleted")} />)}><Ic n="trash" /> Delete</button></span>}
     </div>)}
   </>;
 }

@@ -18,15 +18,15 @@ describe("Seller: bot credit", () => {
   it("shows the bot credit and redeems the admin's code", async () => {
     mocks.call.mockResolvedValue({ added_cents: "750", bot_credit_cents: "1000" });
     show();
-    expect(screen.getByText("🤖 Bot credit: $2.50")).toBeTruthy();
+    expect(screen.getByText("Bot credit: $2.50")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Redeem code"), { target: { value: " BOT-ABCD-EFGH-JKMN " } });
-    fireEvent.click(screen.getByRole("button", { name: /REDEEM/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Redeem/ }));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("$7.50 bot credit added", "ok"));
     expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/redeem", { body: { code: "BOT-ABCD-EFGH-JKMN" } });
   });
   it("asks for a code before sending anything", () => {
     show();
-    fireEvent.click(screen.getByRole("button", { name: /REDEEM/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Redeem/ }));
     expect(mocks.toast).toHaveBeenCalledWith("Enter the redeem code", "bad");
     expect(mocks.call).not.toHaveBeenCalled();
   });

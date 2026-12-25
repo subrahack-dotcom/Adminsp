@@ -1,3 +1,4 @@
+import { Ic } from "@/components/icon";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
@@ -5,6 +6,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { openSecureAccess } from "@/lib/admin-auth.functions";
 import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
 import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, newKey, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, when, type Paged } from "./core";
+import { UserOrders } from "../order-history";
 
 export type User = {
   id: string; username: string; status: "active" | "banned"; ban_reason?: string | null; balance_cents: string; bot_credit_cents?: string; parent_id: string | null; parent_username: string | null;
@@ -29,7 +31,7 @@ function BanModal({ user }: { user: User }) {
       <textarea className="tx" aria-label="Ban reason" style={{ height: 80, padding: "10px 12px" }} maxLength={BAN_REASON_MAX} placeholder="Reason (the user sees this on the sign-in page)" value={reason} onChange={(e) => setReason(e.target.value)} />
       <div className="row" style={{ marginTop: 12 }}>
         <button className="btn ghost sm" onClick={closeModal}>Cancel</button>
-        <button className="btn red sm" disabled={busy} onClick={() => void ban()}>Ban</button>
+        <button className="btn red sm" disabled={busy} onClick={() => void ban()}><Ic n="ban" /> Ban</button>
       </div>
     </Modal>
   );
@@ -71,7 +73,7 @@ function BalanceModal({ user, bot = false }: { user: User; bot?: boolean }) {
     if (done) { setAmount(""); key.current = { change: "", id: newKey() }; }
   }
   return (
-    <Modal title={<>{bot ? "🤖 Bot credit" : "Balance"} · {user.username}</>}>
+    <Modal title={<>{bot ? "Bot credit" : "Balance"} · {user.username}</>}>
       {bot ? <div className="note" style={{ marginBottom: 8 }}>Bot credit is separate from the wallet. Only you can give it, and it can only pay for bot hosting (a new bot or a renewal).</div> : null}
       <div className="note">Current {what}</div>
       <b style={{ fontSize: 20 }}>{money(now)}</b>
@@ -87,7 +89,7 @@ function BalanceModal({ user, bot = false }: { user: User; bot?: boolean }) {
       {history.data?.data.length ? history.data.data.map((t) => (
         <div className="sw" key={t.id}>
           <span className="note" style={{ minWidth: 0, overflowWrap: "anywhere" }}>{when(t.created_at)} · {t.note}</span>
-          <b style={{ color: Number(t.delta_cents) < 0 ? "#fca5a5" : "#4ade80", flex: "none" }}>{Number(t.delta_cents) < 0 ? "−" : "+"}{money(Math.abs(Number(t.delta_cents)))}</b>
+          <b style={{ color: Number(t.delta_cents) < 0 ? "var(--bad)" : "var(--ok)", flex: "none" }}>{Number(t.delta_cents) < 0 ? "−" : "+"}{money(Math.abs(Number(t.delta_cents)))}</b>
         </div>
       )) : <div className="note">{history.isLoading ? "Loading…" : `No ${what} changes yet.`}</div>}
     </Modal>
@@ -107,26 +109,25 @@ function AccessModal({ user }: { user: User }) {
     setState((s) => ({ ...s, ...patch }));
   });
   return (
-    <Modal title={<>Access · {user.username}</>}>
-      <span className="lbl" style={{ marginTop: 0 }}>Account type</span>
-      <div className="row">
+    <Modal title={<>Account type · {user.username}</>}>
+            <div className="row">
         {(["user", "reseller", "pro"] as const).map((tier) => (
-          <button key={tier} className={state.tier === tier ? "chip on" : "chip"} disabled={busy} onClick={() => save({ tier })}>{tier === "user" ? "User" : tier === "reseller" ? "Reseller" : "👑 Pro"}</button>
+          <button key={tier} className={state.tier === tier ? "chip on" : "chip"} disabled={busy} onClick={() => save({ tier })}>{tier === "user" ? "User" : tier === "reseller" ? "Reseller" : "Pro Reseller"}</button>
         ))}
       </div>
-      <div className="note" style={{ margin: "8px 0" }}>Resellers and Pro Resellers pay the 👑 price of a plan when it has one.</div>
-      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Original price</b><div className="note">{state.atCost ? "Pays the price loaded from the supplier, with no margin" : "Pays the price of their account type"}. A special price you set for a plan is still used. Own-stock products keep their normal price.</div></span><Toggle label="Original price" {...switches.bind("atCost", state.atCost)} /></div>}
-      <div className="sw"><b style={{ fontSize: 13 }}>Add Funds</b><Toggle label="Add Funds" {...switches.bind("canAddFunds", state.canAddFunds)} /></div>
-      <div className="sw"><b style={{ fontSize: 13 }}>Sub-Sellers</b><Toggle label="Sub-Sellers" {...switches.bind("canSubSellers", state.canSubSellers)} /></div>
-      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller FamGateway</b><div className="note">{state.subFamgateway ? "FamGateway only" : "PanelPay only"} for this seller's sub-seller payments. Switching erases the other gateway's saved key.</div></span><Toggle label="Sub-seller FamGateway" {...switches.bind("subFamgateway", state.subFamgateway)} /></div>}
-      {user.parent_id ? null : <div className="sw"><span><b style={{ fontSize: 13 }}>Sub-seller own ₹ rate</b><div className="note">{state.subOwnRate ? "This seller sets their own rupees for $1" : "Rate box hidden - your own rupee rate is charged"} for sub-seller payments</div></span><Toggle label="Sub-seller own ₹ rate" {...switches.bind("subOwnRate", state.subOwnRate)} /></div>}
-      <div className="sw"><b style={{ fontSize: 13 }}>API Access</b><Toggle label="API Access" {...switches.bind("apiEnabled", state.apiEnabled)} /></div>
+      <div className="note" style={{ margin: "8px 0" }}>The account type decides which margin this user pays.</div>
+      {user.parent_id ? null : <div className="sw"><span><b>Original price</b><div className="note">{state.atCost ? "Pays the price loaded from the supplier, with no margin" : "Pays the price of their account type"}. A special price you set for a plan is still used. Own-stock products keep their normal price.</div></span><Toggle label="Original price" {...switches.bind("atCost", state.atCost)} /></div>}
+      <div className="sw"><b>Add Funds</b><Toggle label="Add Funds" {...switches.bind("canAddFunds", state.canAddFunds)} /></div>
+      <div className="sw"><b>Sub-Sellers</b><Toggle label="Sub-Sellers" {...switches.bind("canSubSellers", state.canSubSellers)} /></div>
+      {user.parent_id ? null : <div className="sw"><span><b>Sub-seller FamGateway</b><div className="note">{state.subFamgateway ? "FamGateway only" : "PanelPay only"} for this seller's sub-seller payments. Switching erases the other gateway's saved key.</div></span><Toggle label="Sub-seller FamGateway" {...switches.bind("subFamgateway", state.subFamgateway)} /></div>}
+      {user.parent_id ? null : <div className="sw"><span><b>Sub-seller own ₹ rate</b><div className="note">{state.subOwnRate ? "This seller sets their own rupees for $1" : "Rate box hidden - your own rupee rate is charged"} for sub-seller payments</div></span><Toggle label="Sub-seller own ₹ rate" {...switches.bind("subOwnRate", state.subOwnRate)} /></div>}
+      <div className="sw"><b>API Access</b><Toggle label="API Access" {...switches.bind("apiEnabled", state.apiEnabled)} /></div>
       <SaveSwitches switches={switches} />
     </Modal>
   );
 }
 
-type PriceRow = { plan_id: string; product_id: string; product_name: string; label: string; price_cents: string; reseller_price_cents: string | null; pro_price_cents?: string | null; custom_price_cents: string | null };
+type PriceRow = { plan_id: string; product_id: string; product_name: string; label: string; price_cents: string; reseller_price_cents: string | null; pro_price_cents?: string | null; cost_cents?: string | null; custom_price_cents: string | null };
 export function PricesModal({ user }: { user: Pick<User, "id" | "username"> }) {
   const { call, toast } = useAdmin();
   const { run, busy } = useAction();
@@ -134,27 +135,29 @@ export function PricesModal({ user }: { user: Pick<User, "id" | "username"> }) {
   const [draft, setDraft] = useState<Record<string, string>>({});
   // A choice for the next Save, not a setting: nothing is sent when it is flipped.
   const [silent, setSilent] = useState(false);
+  const shown = (row: PriceRow) => draft[row.plan_id] ?? (row.custom_price_cents !== null ? (Number(row.custom_price_cents) / 100).toFixed(2) : "");
   async function save(row: PriceRow) {
-    const raw = (draft[row.plan_id] ?? "").trim();
+    const raw = shown(row).trim();   // what the box shows: pressing Save on an untouched box keeps its price
     const price = raw === "" ? null : amountInput(raw);
     if (raw !== "" && price === null) return toast("Enter a price like 4 or 4.50", "bad");
+    if (price !== null && Number(price) * 100 < Number(row.cost_cents ?? 0)) return toast(`This is below your cost of ${money(row.cost_cents)}. You would lose money.`, "bad");
     await run(() => call("PUT", `/users/${user.id}/prices`, { body: { planId: row.plan_id, price, ...(silent ? { silent: true } : {}) } }), price === null ? "Special price removed" : "Special price saved");
   }
   const rows = prices.data?.data ?? [];
   return (
     <Modal title={<>Prices · {user.username}</>}>
-      <div className="note" style={{ marginBottom: 8 }}>Set a special price for this user. It is used on every account type, also while Original price is on. Leave a box empty and save to go back to the normal price.</div>
-      <div className="sw" style={{ marginBottom: 8 }}><span><b style={{ fontSize: 13 }}>Silent update (Do not send notification)</b><div className="note">{silent ? "Nobody is told about the prices you save now." : "Only this user is told, as a normal price update."}</div></span><Toggle label="Silent update (Do not send notification)" on={silent} disabled={busy} onChange={setSilent} /></div>
+      <div className="note" style={{ marginBottom: 8 }}>A special price replaces the normal one for this user. It cannot be below your cost. Empty the box and save to remove it.</div>
+      <div className="sw" style={{ marginBottom: 8 }}><span><b>Silent update</b><div className="note">{silent ? "Nobody is told about the prices you save now." : "Only this user is told, as a normal price update."}</div></span><Toggle label="Silent update" on={silent} disabled={busy} onChange={setSilent} /></div>
       {prices.isLoading ? <div className="note">Loading…</div> : null}
       {!prices.isLoading && !rows.length ? <div className="note">No products yet. Add one in Products first.</div> : null}
       {rows.map((row, index) => (
         <div key={row.plan_id}>
           {rows[index - 1]?.product_id !== row.product_id ? <span className="lbl">{row.product_name}</span> : null}
           <div className="row" style={{ marginBottom: 6 }}>
-            <div className="note" style={{ flex: 2 }}>{row.label} · {money(row.price_cents)}{row.reseller_price_cents !== null ? ` · 👑${money(row.reseller_price_cents)}` : ""}{row.pro_price_cents != null ? ` · ⭐${money(row.pro_price_cents)}` : ""}</div>
+            <div className="note" style={{ flex: 2 }}><b>{row.label}</b> {money(row.price_cents)}{Number(row.cost_cents ?? 0) > 0 ? ` · your cost ${money(row.cost_cents)}` : ""}</div>
             <input className="tx" inputMode="decimal" aria-label={`Special price for ${row.product_name} ${row.label}`} placeholder={row.custom_price_cents !== null ? (Number(row.custom_price_cents) / 100).toFixed(2) : "normal"}
-              value={draft[row.plan_id] ?? (row.custom_price_cents !== null ? (Number(row.custom_price_cents) / 100).toFixed(2) : "")} onChange={(e) => setDraft((d) => ({ ...d, [row.plan_id]: e.target.value }))} />
-            <button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => void save(row)}>Save</button>
+              value={shown(row)} onChange={(e) => setDraft((d) => ({ ...d, [row.plan_id]: e.target.value }))} />
+            <button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => void save(row)}><Ic n="save" /> Save</button>
           </div>
         </div>
       ))}
@@ -193,11 +196,11 @@ function DepositRateModal({ user }: { user: User }) {
     if (await run(() => call("PATCH", `/users/${user.id}`, { body: { depositRate: value.trim() } }), "Deposit rate saved")) closeModal();
   }
   return (
-    <Modal title={<>💱 Deposit Rate · {user.username}</>}>
+    <Modal title={<>Deposit rate · {user.username}</>}>
       <div className="note">How much balance this user gets for every $1 paid. 1 means $1 paid → $1 balance.</div>
       <span className="lbl">Balance per $1 paid</span>
       <input className="tx" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} />
-      <button className="btn" style={{ marginTop: 12 }} disabled={busy} onClick={() => void save()}>SAVE</button>
+      <button className="btn" style={{ marginTop: 12 }} disabled={busy} onClick={() => void save()}><Ic n="save" /> Save</button>
     </Modal>
   );
 }
@@ -225,10 +228,10 @@ export function ApiModal({ user }: { user: Pick<User, "id" | "username" | "api_e
   const active = (tokens.data?.data ?? []).filter((t) => !t.revoked_at && new Date(t.expires_at) > new Date());
   return (
     <Modal title={<>API · {user.username}</>}>
-      <div className="sw"><b style={{ fontSize: 13 }}>API Access</b><Toggle label="API Access" {...switches.bind("apiEnabled", enabled)} /></div>
+      <div className="sw"><b>API Access</b><Toggle label="API Access" {...switches.bind("apiEnabled", enabled)} /></div>
       <SaveSwitches switches={switches} />
       <span className="lbl">Calls per minute (empty = default)</span>
-      <div className="row"><input className="tx" inputMode="numeric" placeholder="default" value={limit} onChange={(e) => setLimit(e.target.value)} /><button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => void saveLimit()}>Save</button></div>
+      <div className="row"><input className="tx" inputMode="numeric" placeholder="default" value={limit} onChange={(e) => setLimit(e.target.value)} /><button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => void saveLimit()}><Ic n="save" /> Save</button></div>
       <span className="lbl">API tokens</span>
       {fresh ? (
         <div className="card" style={{ margin: "0 0 8px", padding: 10 }}>
@@ -244,7 +247,7 @@ export function ApiModal({ user }: { user: Pick<User, "id" | "username" | "api_e
         </div>
       ))}
       {!active.length && !tokens.isLoading ? <div className="note">No active tokens.</div> : null}
-      <button className="btn ghost sm" style={{ marginTop: 10 }} disabled={busy} onClick={() => void create()}>Generate token</button>
+      <button className="btn ghost sm" style={{ marginTop: 10 }} disabled={busy} onClick={() => void create()}><Ic n="spark" /> Generate token</button>
     </Modal>
   );
 }
@@ -264,7 +267,7 @@ function PasswordModal({ title, onSave, min }: { title: ReactNode; onSave: (pass
     <Modal title={title}>
       <span className="lbl" style={{ marginTop: 0 }}>New password</span>
       <input className="tx" type="password" autoComplete="new-password" placeholder={`At least ${min} characters`} value={value} onChange={(e) => setValue(e.target.value)} />
-      <button className="btn" style={{ marginTop: 12 }} disabled={busy} onClick={() => void save()}>SAVE PASSWORD</button>
+      <button className="btn" style={{ marginTop: 12 }} disabled={busy} onClick={() => void save()}><Ic n="save" /> Save password</button>
     </Modal>
   );
 }
@@ -276,7 +279,7 @@ function SubsModal({ user }: { user: User }) {
     <Modal title={<>Sub-sellers · {user.username}</>}>
       {subs.isLoading ? <div className="note">Loading…</div> : null}
       {(subs.data?.data ?? []).map((sub) => (
-        <div className="sw" key={sub.id}><b style={{ fontSize: 13 }}>{sub.username}{sub.status === "banned" ? " (banned)" : ""}</b><span>{money(sub.balance_cents)}</span></div>
+        <div className="sw" key={sub.id}><b>{sub.username}{sub.status === "banned" ? " (banned)" : ""}</b><span>{money(sub.balance_cents)}</span></div>
       ))}
       {subs.data && !subs.data.data.length ? <div className="note">No sub-sellers.</div> : null}
     </Modal>
@@ -303,50 +306,59 @@ function SecureAccessButton({ user }: { user: User }) {
       toast("The account could not be opened. Try again.", "bad");
     } finally { setBusy(false); }
   }
-  return <button className="ib g" disabled={busy} onClick={() => void enter()}>🔐 {busy ? "Opening…" : "Secure Access"}</button>;
+  return <button className="ib" disabled={busy} onClick={() => void enter()}>{busy ? "Opening…" : "Secure Access"}</button>;
 }
 
-const flag = (on: boolean, label: string) => <span><Ei n={on ? "check" : "cross"} /> {label}</span>;
+const TIER = { user: "User", reseller: "Reseller", pro: "Pro Reseller" } as const;
 function UserCard({ user }: { user: User }) {
   const { call, openModal, role } = useAdmin();
   const { run } = useAction();
+  const [more, setMore] = useState(false);
   const banned = user.status === "banned";
+  const can = [user.can_add_funds ? "Add funds" : "", user.can_sub_sellers ? "Sub-sellers" : "", user.api_enabled ? "API" : ""].filter(Boolean).join(", ");
   return (
     <div className="sub" data-testid={`user-${user.username}`}>
       <div className="h">
-        <Ei n="user" /> {user.username}{" "}
-        {user.tier === "pro" ? <span className="tag g">👑 PRO RESELLER</span> : user.tier === "reseller" ? <span className="tag g">RESELLER</span> : null}
-        {user.at_cost ? <span className="tag g">ORIGINAL PRICE</span> : null}
-        {user.parent_id ? <span className="tag p">SUB</span> : null}
-        {banned ? <span className="tag r">BANNED</span> : null}
+        <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{user.username}</span>
+        <span className={user.tier === "user" ? "tag" : "tag p"}>{TIER[user.tier]}</span>
+        {user.at_cost ? <span className="tag p">Original price</span> : null}
+        {user.parent_id ? <span className="tag">Sub-seller</span> : null}
+        {banned ? <span className="tag r">Banned</span> : null}
+        <b className="user-money">{money(user.balance_cents)}</b>
       </div>
-      {banned && user.ban_reason ? <div className="st"><span style={{ overflowWrap: "anywhere" }}>🚫 Ban reason: <b>{user.ban_reason}</b></span></div> : null}
-      {Number(user.sub_count) > 0 ? (
-        <div className="st"><span><Ei n="users" /> {user.sub_count} sub-seller{Number(user.sub_count) === 1 ? "" : "s"}</span>
-          <button className="ib" style={{ height: 30, flex: "none", padding: "0 10px" }} onClick={() => openModal(<SubsModal user={user} />)}>View</button></div>
-      ) : null}
-      {user.parent_username ? <div className="st"><span>🔗 Sub-seller of <b>{user.parent_username}</b></span></div> : null}
-      <div className="st"><span>💱 Deposit rate: every $1 paid → <b>${rate(user.deposit_rate_bp)}</b> balance</span></div>
-      <div className="st"><span><Ei n="wallet" /> {money(user.balance_cents)}</span><span><Ei n="bank" /> deposited {money(user.deposited_cents)}</span></div>
-      {user.bot_credit_cents !== undefined ? <div className="st"><span>🤖 Bot credit: <b>{money(user.bot_credit_cents)}</b></span></div> : null}
-      <div className="st">{flag(user.can_add_funds, "Add Funds")}{flag(user.can_sub_sellers, "Sub-Sellers")}{flag(user.api_enabled, "API")}</div>
+      {banned && user.ban_reason ? <div className="note bad" style={{ overflowWrap: "anywhere" }}>Ban reason: {user.ban_reason}</div> : null}
+      <div className="st">
+        <span>Deposited {money(user.deposited_cents)}</span>
+        {Number(user.bot_credit_cents ?? 0) > 0 ? <span>Bot credit {money(user.bot_credit_cents)}</span> : null}
+        {user.deposit_rate_bp === 10000 ? null : <span>$1 paid adds ${rate(user.deposit_rate_bp)}</span>}
+        {user.parent_username ? <span>Seller: <b>{user.parent_username}</b></span> : null}
+        {Number(user.sub_count) > 0 ? <span>{user.sub_count} sub-seller{Number(user.sub_count) === 1 ? "" : "s"}</span> : null}
+      </div>
       <div className="acts">
-        <button className="ib g" onClick={() => openModal(<BalanceModal user={user} />)}><Ei n="coins" /> Balance</button>
-        {user.bot_credit_cents !== undefined ? <button className="ib g" onClick={() => openModal(<BalanceModal user={user} bot />)}>🤖 Bot Credit</button> : null}
-        {role === "admin" ? <SecureAccessButton user={user} /> : null}
-        <button className="ib" onClick={() => openModal(<AccessModal user={user} />)}><Ei n="gear" /> Access</button>
-        <button className="ib" onClick={() => openModal(<PricesModal user={user} />)}><Ei n="price" /> Prices</button>
-        <button className="ib" onClick={() => openModal(<VisibilityModal user={user} />)}><Ei n="box" /> Products</button>
-        <button className="ib" onClick={() => openModal(<DepositRateModal user={user} />)}>💱 Deposit Rate</button>
-        <button className="ib" onClick={() => openModal(<ApiModal user={user} />)}><Ei n="api" /> API</button>
-        <button className="ib o" onClick={() => openModal(<PasswordModal min={6} title={<>Password · {user.username}</>} onSave={(password) => run(() => call("POST", `/users/${user.id}/password`, { body: { password } }), "Password changed")} />)}><Ei n="key" /> Password</button>
-        <button className="ib r" onClick={() => openModal(banned
-          ? <Confirm title="Unban user" yes="Unban" text={<>Let <b>{user.username}</b> use the shop again?</>}
-              onYes={() => run(() => call("PATCH", `/users/${user.id}`, { body: { status: "active" } }), "User unbanned")} />
-          : <BanModal user={user} />)}>{banned ? "✅ Unban" : "🚫 Ban"}</button>
-        <button className="ib r" aria-label={`Delete ${user.username}`} onClick={() => openModal(<Confirm title="Delete user" yes="Delete" danger text={<>Delete <b>{user.username}</b> forever? Users with a balance, sales or payments cannot be deleted — ban them instead.</>}
-          onYes={() => run(() => call("DELETE", `/users/${user.id}`), "User deleted")} />)}><Ei n="trash" /></button>
+        <button className="ib g" onClick={() => openModal(<BalanceModal user={user} />)}>Balance</button>
+        <button className="ib" onClick={() => openModal(<AccessModal user={user} />)}>Account type</button>
+        <button className="ib" onClick={() => openModal(<PricesModal user={user} />)}>Prices</button>
+        {role === "admin" ? <button className="ib" onClick={() => openModal(<UserOrders user={user} />)}>Orders</button> : null}
+        <button className="ib" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Less" : "More"}</button>
       </div>
+      {more ? <>
+        <div className="note" style={{ margin: "12px 0 8px" }}>{can ? `Can use: ${can}` : "Add funds, sub-sellers and API are off"}</div>
+        <div className="acts">
+          {role === "admin" ? <SecureAccessButton user={user} /> : null}
+          {user.bot_credit_cents !== undefined ? <button className="ib" onClick={() => openModal(<BalanceModal user={user} bot />)}>Bot credit</button> : null}
+          {Number(user.sub_count) > 0 ? <button className="ib" onClick={() => openModal(<SubsModal user={user} />)}>Sub-sellers</button> : null}
+          <button className="ib" onClick={() => openModal(<VisibilityModal user={user} />)}>Hide products</button>
+          <button className="ib" onClick={() => openModal(<DepositRateModal user={user} />)}>Deposit rate</button>
+          <button className="ib" onClick={() => openModal(<ApiModal user={user} />)}>API</button>
+          <button className="ib" onClick={() => openModal(<PasswordModal min={6} title={<>Password · {user.username}</>} onSave={(password) => run(() => call("POST", `/users/${user.id}/password`, { body: { password } }), "Password changed")} />)}>Password</button>
+          <button className="ib r" onClick={() => openModal(banned
+            ? <Confirm title="Unban user" yes="Unban" text={<>Let <b>{user.username}</b> use the shop again?</>}
+                onYes={() => run(() => call("PATCH", `/users/${user.id}`, { body: { status: "active" } }), "User unbanned")} />
+            : <BanModal user={user} />)}>{banned ? "Unban" : "Ban"}</button>
+          <button className="ib r" aria-label={`Delete ${user.username}`} onClick={() => openModal(<Confirm title="Delete user" yes="Delete" danger text={<>Delete <b>{user.username}</b> forever? Users with a balance, sales or payments cannot be deleted. Ban them instead.</>}
+            onYes={() => run(() => call("DELETE", `/users/${user.id}`), "User deleted")} />)}><Ic n="trash" /> Delete</button>
+        </div>
+      </> : null}
     </div>
   );
 }
@@ -356,6 +368,7 @@ export function UsersPage() {
   const { run, busy } = useAction();
   const [form, setForm] = useState({ username: "", password: "", balance: "" });
   const [search, setSearch] = useState("");
+  const [creating, setCreating] = useState(false);
   const [page, setPage] = useState(1);
   const users = useAdminQuery<Paged<User>>("/users", { q: search.trim(), page: String(page), limit: "20" });
   async function create() {
@@ -371,20 +384,20 @@ export function UsersPage() {
   return (
     <>
       <PageHead page="a-users" />
-      <div className="card">
-        <h3><Ei n="plus" /> Create user</h3>
-        <div className="row">
+      <details className="card" open={creating} onToggle={(e) => setCreating(e.currentTarget.open)}>
+        <summary><b>Create user</b></summary>
+        <div className="row" style={{ marginTop: 12 }}>
           <input className="tx" placeholder="Username" autoCapitalize="off" autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
           <input className="tx" placeholder="Password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
         </div>
         <div className="row" style={{ marginTop: 8 }}>
           <input className="tx" type="number" min="0" step="any" inputMode="decimal" placeholder="Starting balance ($) - optional" value={form.balance} onChange={(e) => setForm({ ...form, balance: e.target.value })} />
         </div>
-        <div className="note" style={{ marginTop: 8 }}>Users you create here get <b>Add Funds, Sub-Sellers and API Access all ON</b>. You can turn any of them off from the <Ei n="gear" /> Access button.</div>
-        <button className="btn" disabled={busy || !connected} onClick={() => void create()}><Ei n="plus" p /> CREATE USER</button>
-      </div>
-      <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search users…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} /></div>
-      <ListState query={users} empty={!rows.length} icon="users" emptyTitle={search.trim() ? "No users found" : "No users yet"} emptyText={search.trim() ? "Try another name." : "Create your first user above."} />
+        <div className="note" style={{ marginTop: 8 }}>New users can add funds, have sub-sellers and use the API. Change that under Account type.</div>
+        <button className="btn" disabled={busy || !connected} onClick={() => void create()}><Ei n="plus" p /> Create user</button>
+      </details>
+      <div className="inp" style={{ marginBottom: 12 }}><input aria-label="Search users" placeholder="Search users" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} /></div>
+      <ListState query={users} empty={!rows.length} icon="users" emptyTitle={search.trim() ? "No users found" : "No users yet"} emptyText={search.trim() ? "Try another name." : <button className="btn sm" style={{ margin: "12px auto 0" }} onClick={() => setCreating(true)}><Ic n="user-plus" /> Create user</button>} />
       {rows.map((user) => <UserCard key={user.id} user={user} />)}
       <Pager page={page} total={users.data?.total ?? 0} limit={20} onPage={setPage} />
     </>

@@ -12,19 +12,19 @@ import { AutoLoadHomeCard, PushHomeCard } from "@/components/admin/more";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); mocks.role = "admin"; });
 
-describe("Admin home: the 30-minute auto load button", () => {
+describe("Admin home: the 15-minute auto load button", () => {
   it("turns the auto load off when it is on", async () => {
     mocks.settings = { auto_load_on: true };
     render(<AutoLoadHomeCard />);
     expect(screen.getByText("ON")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "TURN OFF AUTO LOAD" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn off auto load" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("PUT", "/settings", { body: { auto_load_on: false } }));
   });
   it("turns it on again when it is off", async () => {
     mocks.settings = { auto_load_on: false };
     render(<AutoLoadHomeCard />);
     expect(screen.getByText("OFF")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "TURN ON AUTO LOAD" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn on auto load" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("PUT", "/settings", { body: { auto_load_on: true } }));
   });
   it("is hidden from managers and on a server that does not know the switch", () => {
@@ -39,13 +39,13 @@ describe("Admin home: the push notifications button", () => {
   it("turns push notifications off when they are on, and on again when they are off", async () => {
     mocks.settings = { push_on: true };
     render(<PushHomeCard />);
-    fireEvent.click(screen.getByRole("button", { name: "TURN OFF PUSH NOTIFICATIONS" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn off push notifications" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("PUT", "/settings", { body: { push_on: false } }));
     cleanup();
     mocks.settings = { push_on: false };
     render(<PushHomeCard />);
     expect(screen.getByText("OFF")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "TURN ON PUSH NOTIFICATIONS" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn on push notifications" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("PUT", "/settings", { body: { push_on: true } }));
   });
   it("is hidden from managers and on a server that does not know the switch", () => {

@@ -159,7 +159,7 @@ test("a price preset keeps the bot's user and reseller prices under a name and p
   const year = (await t.as.post(`${t.base}/ctl/own/${made.id}/plans`, { label: '1 Year', price: 999 }).expect(201)).body.id;
   const presets = `${t.base}/ctl/presets`;
   const prices = async () => (await t.as.get(`${t.base}/ctl/products`).expect(200)).body.products.find(p => p.pid === made.id).plans.map(pl => [pl.price, pl.reseller_price]);
-  assert.deepEqual((await t.as.get(presets).expect(200)).body, { max: 20, presets: [], official: [] });
+  assert.deepEqual((await t.as.get(presets).expect(200)).body, { max: 20, presets: [] });
   await t.as.post(presets, { name: '  ' }).expect(400);
   const normal = (await t.as.post(presets, { name: 'Normal rates' }).expect(201)).body;
   assert.deepEqual([normal.name, normal.plans, normal.replaced], ['Normal rates', 2, false]);

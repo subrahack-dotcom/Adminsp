@@ -57,3 +57,9 @@ export function providerKeys(keys) {
   let index=0;
   return async()=>({ok:true,status:200,json:async()=>index<keys.length?{ok:true,data:{keys:[keys[index++]]}}:{ok:false,error:{message:'No delivery'}}});
 }
+
+// The default margin for every supplier product (margins.js). Percentages; 0 sells at the supplier's price.
+export const pct = value => ({ kind: 'pct', value }), fixed = value => ({ kind: 'fixed', value });
+export async function margins(agent, { user = pct(0), reseller = pct(0), pro = pct(0), ...bots } = {}) {
+  return (await write(agent, 'put', '/api/admin/margins/default', { margins: { user, reseller, pro, ...bots } }).expect(200)).body;
+}

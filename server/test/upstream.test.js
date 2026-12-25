@@ -1,13 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { retailCents, upstreamCall, syncCatalog } from '../src/upstream.js';
+import { upstreamCall, syncCatalog } from '../src/upstream.js';
 
-const cfg = { url: 'https://parent.example', token: 'tok', pct: 0, fixed: 0 };
+const cfg = { url: 'https://parent.example', token: 'tok' };
 const reply = (status, body) => async () => ({ ok: status < 400, status, json: async () => body });
 
-test('selling price is parent cost plus percent margin plus fixed margin', () => {
-  assert.equal(retailCents(2500, 0, 0), 2500); assert.equal(retailCents(2500, 10, 0), 2750); assert.equal(retailCents(2500, 10, 5), 3250);
-});
 test('upstream generate forwards the durable order id as idempotency key', async () => {
   let sent;
   const data = await upstreamCall(cfg, 'POST', '/generate', {product_id:62,quantity:1,idempotency_key:'sale-1'}, async (url, opts) => { sent = { url, body: JSON.parse(opts.body), auth: opts.headers.Authorization }; return { ok: true, status: 200, json: async () => ({ ok: true, data: { keys: ['AAAA-BBBB'] } }) }; });
@@ -27,7 +24,7 @@ test('catalog sync explicitly includes Glory and stores its guild requirement',a
   await syncCatalog(db,cfg,async(u)=>{url=u;return {ok:true,status:200,json:async()=>({ok:true,data:{products:[{product_id:62,product_name:'Guild Glory',duration:'1 Day',price_usd:0.5,needs_guild_id:true}]}})};});
   assert.equal(url,'https://parent.example/catalog?include=glory');
   const insert=statements.find(s=>s.sql.startsWith('INSERT INTO product_plans'));
-  assert.match(insert.sql,/needs_guild_id/);assert.equal(insert.values[7],true);
+  assert.match(insert.sql,/needs_guild_id/);assert.equal(insert.values[6],true);
 });
 
 test('parent cost uses only price_usd, in US cents', async () => {

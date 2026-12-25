@@ -12,11 +12,10 @@ import { ResetPage } from "@/components/admin/products";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const ROLE = "admin";
-const icons = { key: "", save: "", api: "", gear: "", empty: "", price: "", deposit: "", user: "", clock: "", warn: "", users: "", box: "", reset: "", log: "", bank: "", coins: "", check: "", trash: "", plus: "", cross: "", edit: "", test: "", catalog: "", wallet: "" };
 const products = [{ id: "p1", name: "Alpha", reset_enabled: false }, { id: "p2", name: "Beta", reset_enabled: true }];
 function show() {
   mocks.api.mockImplementation(async ({ data }) => ({ ok: true as const, json: JSON.stringify(data.method === "GET" ? { data: products, total: 2, page: 1, limit: 100 } : {}) }));
-  render(<QueryClientProvider client={new QueryClient()}><AdminProvider connected role={ROLE} icons={icons} titles={{}} go={vi.fn()}><ResetPage /></AdminProvider></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient()}><AdminProvider connected role={ROLE} go={vi.fn()}><ResetPage /></AdminProvider></QueryClientProvider>);
 }
 const writes = () => mocks.api.mock.calls.map(([sent]) => sent.data).filter((data) => data.method !== "GET");
 
@@ -30,7 +29,7 @@ describe("switches are saved with one Save button", () => {
     expect(alpha.getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("switch", { name: "Reset for Beta" }).getAttribute("aria-checked")).toBe("false");
     expect(writes()).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: "SAVE CHANGES (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes (2)" }));
     await waitFor(() => expect(writes()).toHaveLength(2));
     expect(writes()).toEqual([
       { method: "PATCH", path: "/products/p1", body: { resetEnabled: true } },

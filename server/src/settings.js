@@ -16,7 +16,7 @@ export const settingSchema = {
   hosting_markup_user: amount,
   hosting_markup_reseller: amount,
   api_default_limit: z.number().int().min(1).max(6000),
-  // The admin's switch for the 30-minute automatic Load (auto-load.js). Off: no round runs until it is turned on again.
+  // The admin's switch for the 15-minute automatic Load (auto-load.js). Off: no round runs until it is turned on again.
   auto_load_on: z.boolean(),
   // The admin's switch for browser push (push.js). Off: nothing is pushed to any phone or browser; the bell list still fills.
   push_on: z.boolean(),

@@ -1,3 +1,4 @@
+import { Ic } from "@/components/icon";
 import { useEffect, useRef, useState } from "react";
 import { useAdmin, useAdminQuery } from "@/components/admin/core";
 import { CategoriesTab, ProductsTab, UsersTab } from "./bot-catalog";
@@ -7,7 +8,7 @@ import { NotifyTab } from "./bot-notify";
 import { OwnersCard } from "./bot-owners";
 import { ButtonsEditor, ButtonsPreview } from "./message-buttons";
 import { buttonsProblem, tidyButtons, type NotifyButton } from "@/lib/purchase-notify";
-import { em } from "./emoji";
+import { em, Ei } from "./emoji";
 import { REMOVE_SHOP_KEY_FIRST, apiKeyBoxes } from "@/lib/bot-load-source";
 import { paymentGateway, paymentKeys } from "@/lib/bot-payment";
 import { Busy, LoadError, Loading, rupee, useShopAction } from "./shared";
@@ -22,7 +23,7 @@ type Dashboard = {
 type Settings = { settings: Record<string, string>; famgateway?: boolean; api_auto: boolean; direct_allowed: boolean; direct_on: boolean };
 type BroadcastState = { state: "idle" | "running" | "done"; total: number; sent: number; failed: number; blocked: number; max_buttons?: number; button_colors?: string[]; can_test?: boolean };
 type TabId = "dash" | "prod" | "cat" | "users" | "pay" | "dsg" | "bc" | "ntf" | "alr" | "ctl";
-const TABS: [TabId, string][] = [["dash", "📊 Sales"], ["prod", "📦 Products"], ["cat", "🗂 Categories"], ["users", "👥 Users"], ["pay", "💳 Payment"], ["dsg", "🎨 Design"], ["bc", "📣 Broadcast"], ["ntf", "🔔 Notify"], ["alr", "🚨 Alerts"], ["ctl", "🛠 Control"]];
+const TABS: [TabId, string][] = [["dash", "Sales"], ["prod", "Products"], ["cat", "Categories"], ["users", "Users"], ["pay", "Payment"], ["dsg", "Design"], ["bc", "Broadcast"], ["ntf", "Notify"], ["alr", "Alerts"], ["ctl", "Control"]];
 /** The Notify tab exists only on bots the admin opened purchase notifications for, the Alerts tab only on bots the admin opened admin alerts for. */
 export const botTabs = (notifyAllowed: boolean, alertsAllowed = false) => TABS.filter(([id]) => (id !== "ntf" || notifyAllowed) && (id !== "alr" || alertsAllowed));
 
@@ -32,13 +33,13 @@ function SalesTab({ base }: { base: string }) {
   const d = q.data;
   if (!d) return q.error ? <LoadError error={q.error} /> : <Loading />;
   return <>
-    <div className="sec">SALES</div><div className="grid2">
+    <div className="sec">Sales</div><div className="grid2">
       {st("💰 Total revenue", rupee(d.revenue_inr), "stc hl")}{st("📅 Revenue today", rupee(d.revenue_today_inr))}{st("🛒 Orders today", d.orders_today)}
       {st("🗓 Revenue this month", rupee(d.revenue_month_inr))}{st("🗓 Orders this month", d.orders_month)}{st("🛒 Total orders", d.orders, "stc wide")}</div>
-    <div className="sec">CUSTOMERS</div><div className="grid2">{st("👥 Users", d.users)}{st("👑 Resellers", d.resellers)}{st("🚫 Banned", d.banned)}{st("👛 Users wallet", rupee(d.wallet_inr))}</div>
-    <div className="sec">CATALOG</div><div className="grid2">{st("📦 Plans (live / total)", `${d.plans_live} / ${d.plans_total}`)}</div>
-    <div className="card"><h3>🔥 Best sellers</h3>{d.top.length ? d.top.map((t) => <div className="sw" key={t.item}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{t.item}</b></div><span className="note">{t.orders} sold · {rupee(t.revenue_inr)}</span></div>) : <div className="note">No sales yet.</div>}</div>
-    <div className="card"><h3>🧾 Recent orders</h3>{d.recent.length ? d.recent.map((o, i) => <div className="sw" key={i}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{o.item}</b><div className="note">user {o.user_id} · {o.date.slice(0, 16)}</div></div><b>{rupee(o.price_inr)}</b></div>) : <div className="note">No orders yet.</div>}</div>
+    <div className="sec">Customers</div><div className="grid2">{st("👥 Users", d.users)}{st("👑 Resellers", d.resellers)}{st("🚫 Banned", d.banned)}{st("👛 Users wallet", rupee(d.wallet_inr))}</div>
+    <div className="sec">Catalog</div><div className="grid2">{st("📦 Plans (live / total)", `${d.plans_live} / ${d.plans_total}`)}</div>
+    <div className="card"><h3><Ic n="trophy" /> Best sellers</h3>{d.top.length ? d.top.map((t) => <div className="sw" key={t.item}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{t.item}</b></div><span className="note">{t.orders} sold · {rupee(t.revenue_inr)}</span></div>) : <div className="note">No sales yet.</div>}</div>
+    <div className="card"><h3><Ic n="clock" /> Recent orders</h3>{d.recent.length ? d.recent.map((o, i) => <div className="sw" key={i}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{o.item}</b><div className="note">user {o.user_id} · {o.date.slice(0, 16)}</div></div><b>{rupee(o.price_inr)}</b></div>) : <div className="note">No orders yet.</div>}</div>
     <div className="note">The bot buys keys from your website wallet, so keep it topped up.</div>
   </>;
 }
@@ -75,25 +76,25 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
     <button className={v["pay_link"] === "1" ? "tog on" : "tog"} role="switch" aria-checked={v["pay_link"] === "1"} aria-label="Pay by link button" onClick={() => setV({ ...v, pay_link: v["pay_link"] === "1" ? "0" : "1" })} /></div> : null;
   const payKeys = [...paymentKeys(gateway), ...(hasPayLink ? ["pay_link"] : [])];
   return <>
-    {gateway === "famgateway" ? <div className="card"><h3>{em("💳")} Payment method</h3>
+    {gateway === "famgateway" ? <div className="card"><h3><Ic n="card" /> Payment method</h3>
       <div className="note" style={{ marginBottom: 8 }}>Your users add balance through <b>FamGateway</b> (famgateway.in). The money goes to the FamGateway account connected to the API key you enter below.</div>
       <div className="sw" style={{ marginBottom: 6 }}><div style={{ minWidth: 0 }}><b>FamGateway</b><div className="note">{val("famgateway_api_key") ? "Details added" : em("⚠ Details missing - users cannot pay yet")}</div></div>
-        <span className="tag g" style={{ flex: "none" }}>{em("✅ ACTIVE")}</span></div>
+        <span className="tag g" style={{ flex: "none" }}>{em("Active")}</span></div>
       {inp("famgateway_api_key", "FamGateway API key", "Paste your FamGateway key")}
-      {payLink}{save("payment", payKeys)}</div> : <div className="card"><h3>{em("💳")} Payment method</h3>
-      <div className="note" style={{ marginBottom: 8 }}>Only the <b>ACTIVE</b> method is used when your users add balance. The money goes to the account connected to the API key you enter below. Each method (FamPay and Paytm) has its own key from your payment gateway.</div>
+      {payLink}{save("payment", payKeys)}</div> : <div className="card"><h3><Ic n="card" /> Payment method</h3>
+      <div className="note" style={{ marginBottom: 8 }}>Only the <b>Active</b> method is used when your users add balance. The money goes to the account connected to the API key you enter below. Each method (FamPay and Paytm) has its own key from your payment gateway.</div>
       {(["fampay", "paytm"] as const).map((k) => { const on = prov === k, ready = Boolean(val(NEEDS[k])); return <div className="sw" style={{ marginBottom: 6 }} key={k}>
         <div style={{ minWidth: 0 }}><b>{k === "fampay" ? "FamPay" : "Paytm"}</b><div className="note">{ready ? "Details added" : em(`⚠ Details missing${on ? " - users cannot pay yet" : ""}`)}</div></div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flex: "none" }}><span className={`tag ${on ? "g" : "r"}`}>{em(on ? "✅ ACTIVE" : "⛔ OFF")}</span>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flex: "none" }}><span className={`tag ${on ? "g" : "r"}`}>{em(on ? "Active" : "Off")}</span>
           <button className="ib" style={{ height: 34, flex: "none", padding: "0 12px" }} disabled={on} onClick={() => void activate(k)}>{on ? "Selected" : "Activate"}</button></div></div>; })}
       <div className={prov === "fampay" ? "" : "hide"}>{inp("fampay_api_key", "FamPay API key", "Paste your FamPay key")}</div>
       <div className={prov === "paytm" ? "" : "hide"}>{inp("paytm_gateway_api_key", "Paytm API key", "Paste your Paytm key")}</div>
       {payLink}{save("payment", payKeys, { payment_provider: prov })}</div>}
-    <div className="card"><h3>🏪 Shop details</h3>{inp("store_display_name", "Shop name", "Your shop name")}{inp("support_username", "Support username", "@yourusername", "Shown to your users on the Support button.")}
+    <div className="card"><h3><Ic n="store" /> Shop details</h3>{inp("store_display_name", "Shop name", "Your shop name")}{inp("support_username", "Support username", "@yourusername", "Shown to your users on the Support button.")}
       {inp("usdt_rate", "USDT rate (₹ per $)", "83")}{inp("reseller_upgrade_price", "Reseller upgrade price (₹)", "250", "A user pays this once from their bot wallet to unlock your reseller prices. Needs the Reseller system switch on.")}{save("shop details", ["store_display_name", "support_username", "usdt_rate", "reseller_upgrade_price"])}</div>
-    <div className="card"><h3>{em("⚙")} Switches</h3>{SWITCHES.filter(([k]) => k in data.settings).map(([k, label, hint]) => <div className="sw" key={k}><div style={{ minWidth: 0 }}><b>{label}</b>{hint ? <div className="note">{hint}</div> : null}</div>
+    <div className="card"><h3><Ic n="switch" /> Switches</h3>{SWITCHES.filter(([k]) => k in data.settings).map(([k, label, hint]) => <div className="sw" key={k}><div style={{ minWidth: 0 }}><b>{label}</b>{hint ? <div className="note">{hint}</div> : null}</div>
       <button className={v[k] === "1" ? "tog on" : "tog"} role="switch" aria-checked={v[k] === "1"} aria-label={label} onClick={() => setV({ ...v, [k]: v[k] === "1" ? "0" : "1" })} /></div>)}{save("switches", SWITCHES.map(([k]) => k).filter((k) => k in data.settings))}</div>
-    <div className="card"><h3>{em("🎁")} Rewards</h3>
+    <div className="card"><h3><Ic n="gift" /> Rewards</h3>
       {inp("referral_pct", "Referral commission (%)", "1", "What a user earns on each purchase made by people they invited. Empty = 1%.")}
       {inp("top_buyer_prize", "Top buyer prize (₹)", "0", "Shown on Top Buyers as the prize for #1. You give this prize yourself after the month ends. Empty = no prize line.")}
       <div className="note" style={{ marginTop: 12 }}>Lucky Spin gives each user one free spin a day. It only works while the <b>Lucky Spin</b> switch above is on. A money prize is added to the user's wallet in your bot.</div>
@@ -101,10 +102,10 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
       {inp("spin_coupon_pct", "Chance to win a coupon (%)", "15")}{inp("spin_coupon_min", "Coupon from (% off)", "5")}{inp("spin_coupon_max", "Coupon up to (% off)", "15")}
       {save("rewards", ["referral_pct", "top_buyer_prize", "spin_balance_pct", "spin_balance_min", "spin_balance_max", "spin_coupon_pct", "spin_coupon_min", "spin_coupon_max"])}
       <div className="note" style={{ marginTop: 10 }}>How To Buy video: open your bot in Telegram from the admin account and send it the video. The bot asks before using it.</div></div>
-    {boxes.shop ? <div className="card"><h3>{em("🔑")} Shop Collection API key</h3>
-      <div className="note" style={{ marginBottom: 6 }}>{data.api_auto ? "Not set yet." : em(data.direct_on ? "✅ Saved, but not used while the Real Admin Shop token below is set. Keep only one of the two." : "✅ Set. Your bot loads this shop's products at your price here.")} Paste your API key, save, then press <b>Load products from shop</b> in Products. Without a key here, products cannot be loaded.</div>
+    {boxes.shop ? <div className="card"><h3><Ic n="key" /> Shop Collection API key</h3>
+      <div className="note" style={{ marginBottom: 6 }}>{data.api_auto ? "Not set yet." : em(data.direct_on ? "✅ Saved, but not used while the Real Admin Shop token below is set. Keep only one of the two." : "✅ Set. Your bot loads this shop's products at your price here.")} Paste your API key and save: every product then goes on sale in your bot at the shop's default price by itself, and you can change any price in Products. Without a key here, your bot shows no shop product.</div>
       {inp("store_api_key", "API key", "Paste your API key", "Empty and saved = no key set.")}{save("API key", ["store_api_key"])}</div> : null}
-    {boxes.real === "hidden" ? null : <div className="card"><h3>🔐 Real Admin Shop API</h3>
+    {boxes.real === "hidden" ? null : <div className="card"><h3><Ic n="plug" /> Real Admin Shop API</h3>
       {boxes.real === "locked" ? <>
         <div className="note" style={{ marginBottom: 6 }}>{em("🔒")} {REMOVE_SHOP_KEY_FIRST} Only one of the two can be used at a time.</div>
         <span className="lbl">Real Admin Shop API token</span><input className="tx" aria-label="Real Admin Shop API token" value="" placeholder="Remove the Shop Collection API key first" disabled readOnly />
@@ -146,22 +147,22 @@ export function BroadcastTab({ base }: { base: string }) {
     const problem = buttonsProblem(buttons, maxButtons || 2); if (problem) { toast(problem, "bad"); return null; }
     return buttons.length ? { text: message, buttons: tidyButtons(buttons) } : { text: message };
   };
-  return <><div className="card"><h3>{em("📣")} Broadcast</h3>
+  return <><div className="card"><h3><Ic n="megaphone" /> Broadcast</h3>
     <div className="note" style={{ marginBottom: 8 }}>Your message goes to all <b>{users}</b> users of your bot, as a normal message from your bot.</div>
     <textarea className="tx" maxLength={3500} placeholder="Write your message…" aria-label="Broadcast message" style={{ minHeight: 150 }} value={text} onChange={(e) => setText(e.target.value)} />
     <div className="note" style={{ textAlign: "right", margin: "4px 0 8px" }}>{text.length} / 3500</div>
     <ButtonsPreview buttons={buttons} testId="broadcast-buttons-preview" style={{ marginBottom: 10 }} />
     {x?.can_test ? <><button className="ib" style={{ height: 38, padding: "0 12px", marginBottom: 6 }} disabled={busy !== null} onClick={() => {
       const body = ready(); if (body) void act("test", () => call("POST", `${base}/broadcast/test`, { body }), "Test sent to your bot admin Telegram");
-    }}><Busy on={busy === "test"} text="SENDING">{em("🧪")} Send a test to me only</Busy></button>
+    }}><Busy on={busy === "test"} text="Sending">{em("🧪")} Send a test to me only</Busy></button>
     <div className="note" style={{ marginBottom: 10 }}>The test goes only to the bot admin's Telegram. No user gets it.</div></> : null}
     <button className="btn" disabled={busy !== null || running} onClick={async () => {
       const body = ready(); if (!body) return;
       if (!window.confirm(`Send this message to ${users} users now?`)) return;
       if (await act("go", () => call("POST", `${base}/broadcast`, { body }), "Broadcast started")) { setText(""); setButtons([]); }
-    }}><Busy on={busy === "go"} text="SENDING">{em("📣")} SEND TO ALL USERS</Busy></button>
+    }}><Busy on={busy === "go"} text="Sending">{em("📣")} Send to all users</Busy></button>
     <div style={{ marginTop: 12 }}>{x && x.state !== "idle" ? <div className="card" style={{ margin: 0 }}><b>{em(running ? "⏳ Sending…" : "✅ Finished")}</b>
-      <div style={{ height: 8, borderRadius: 6, background: "var(--line)", margin: "8px 0", overflow: "hidden" }}><div style={{ height: "100%", width: `${x.total ? Math.round((done * 100) / x.total) : 0}%`, background: "#4ade80" }} /></div>
+      <div style={{ height: 8, borderRadius: 6, background: "var(--line)", margin: "8px 0", overflow: "hidden" }}><div style={{ height: "100%", width: `${x.total ? Math.round((done * 100) / x.total) : 0}%`, background: "var(--ok)" }} /></div>
       <div className="note">{em(`✅ delivered ${x.sent} · 🚫 blocked the bot ${x.blocked} · ⚠ failed ${x.failed} · total ${x.total}`)}</div></div> : null}</div>
   </div>
   {maxButtons ? <ButtonsEditor buttons={buttons} max={maxButtons} colors={x?.button_colors ?? []} onChange={setButtons} /> : null}</>;
@@ -170,7 +171,7 @@ export function BroadcastTab({ base }: { base: string }) {
 function ControlTab({ base }: { base: string }) {
   const { call } = useAdmin();
   const { act, busy } = useShopAction();
-  return <><div className="card"><h3>🛠 Bot control</h3>
+  return <><div className="card"><h3><Ic n="power" /> Bot control</h3>
     <div className="note" style={{ marginBottom: 10 }}>New products and durations reach your bot automatically every 2 minutes. Restart if your bot ever stops answering.</div>
     <div className="ctlg"><button className="ib" disabled={busy !== null} onClick={() => void act("restart", () => call("POST", `${base}/control`, { body: { action: "restart" } }), "Done")}><Busy on={busy === "restart"}>{em("♻ Restart")}</Busy></button></div></div>
     <OwnersCard base={base} /></>;
@@ -191,9 +192,9 @@ export function BotPanel({ botId, onBack }: { botId: string; onBack: () => void 
   };
   return <>
     {back}
-    <div className="bh"><div className="bh-av">🤖</div><div className="bh-m"><b>{info.data.shop_name || "Bot"}</b><span>@{info.data.bot_username || "-"}</span></div>
-      <span className={`tag ${info.data.running ? "g" : "r"}`}>{info.data.running ? "RUNNING" : "OFFLINE"}</span></div>
-    <div className="bh-meta"><span>🛡 Bot admin <b>{info.data.admin_tg_id}</b></span></div>
+    <div className="bh"><div className="bh-av"><Ei of="🤖" /></div><div className="bh-m"><b>{info.data.shop_name || "Bot"}</b><span>@{info.data.bot_username || "-"}</span></div>
+      <span className={`tag ${info.data.running ? "g" : "r"}`}>{info.data.running ? "Running" : "Offline"}</span></div>
+    <div className="bh-meta"><span><Ei of="🛡" /> Bot admin <b>{info.data.admin_tg_id}</b></span></div>
     <div className="bt-tabs" ref={tabs}>{botTabs(Boolean(info.data.notify_allowed), Boolean(info.data.alerts_allowed)).map(([id, label]) => <button key={id} className={id === tab ? "chip on" : "chip"} onClick={(e) => pick(id, e.currentTarget)}>{em(label)}</button>)}</div>
     <div>
       {tab === "dash" ? <SalesTab base={base} /> : null}

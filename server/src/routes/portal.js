@@ -41,7 +41,20 @@ export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) 
     const counts = {}; let api = 0;
     for (const s of sales.rows) { counts[s.product_id] = (counts[s.product_id] ?? 0) + 1; if (s.via === 'api') api++; }
     const last = usage.rows.find(u => u.last_call_at);
-    res.json({ totalKeys: sales.rows.length, apiKeys: api, dashboardKeys: sales.rows.length - api,
+    // What this user spent on their own purchases, and what they earned: the bonus on every purchase a sub-seller of theirs made. A Glory order delivers no key, so it is added from the orders (as on the admin's home).
+    const money = one(await pool.query(`SELECT
+      (SELECT count(*) FROM key_sales WHERE user_id=$1 AND created_at>=date_trunc('day',now())) AS keys_today,
+      (SELECT COALESCE(sum(price_cents),0) FROM key_sales WHERE user_id=$1) AS key_spent,
+      (SELECT COALESCE(sum(price_cents),0) FROM key_sales WHERE user_id=$1 AND created_at>=date_trunc('day',now())) AS key_spent_today,
+      (SELECT COALESCE(sum(price_cents),0) FROM purchase_orders WHERE user_id=$1 AND guild_id IS NOT NULL AND status='completed') AS glory_spent,
+      (SELECT COALESCE(sum(price_cents),0) FROM purchase_orders WHERE user_id=$1 AND guild_id IS NOT NULL AND status='completed' AND updated_at>=date_trunc('day',now())) AS glory_spent_today,
+      (SELECT COALESCE(sum(bonus_cents),0) FROM key_sales WHERE bonus_user_id=$1) AS key_profit,
+      (SELECT COALESCE(sum(bonus_cents),0) FROM key_sales WHERE bonus_user_id=$1 AND created_at>=date_trunc('day',now())) AS key_profit_today,
+      (SELECT COALESCE(sum(bonus_cents),0) FROM purchase_orders WHERE bonus_user_id=$1 AND guild_id IS NOT NULL AND status='completed') AS glory_profit,
+      (SELECT COALESCE(sum(bonus_cents),0) FROM purchase_orders WHERE bonus_user_id=$1 AND guild_id IS NOT NULL AND status='completed' AND updated_at>=date_trunc('day',now())) AS glory_profit_today`, [id]));
+    res.json({ totalKeys: sales.rows.length, apiKeys: api, dashboardKeys: sales.rows.length - api, keysToday: Number(money.keys_today),
+      spentCents: String(Number(money.key_spent) + Number(money.glory_spent)), spentTodayCents: String(Number(money.key_spent_today) + Number(money.glory_spent_today)),
+      profitCents: String(Number(money.key_profit) + Number(money.glory_profit)), profitTodayCents: String(Number(money.key_profit_today) + Number(money.glory_profit_today)),
       products: products.rows.map(p => ({ id: p.id, name: p.name, keys: counts[p.id] ?? 0 })),
       lastCall: last ? { at: new Date(last.last_call_at).toISOString(), ip: last.last_ip } : null,
       usage: usage.rows.map(u => ({ day: new Date(u.day).toISOString().slice(0, 10), calls: Number(u.calls), limited: Number(u.limited) })) });

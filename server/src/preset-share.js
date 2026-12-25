@@ -7,7 +7,6 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { ApiError } from './errors.js';
-import { sharedAdminPreset } from './admin-presets.js';
 
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // no 0/O or 1/I, so a code can be read out and typed
 export const SHARE_KINDS = { sub: 'SP', bot: 'BP' };
@@ -33,15 +32,12 @@ export async function withCodes(db, kind, rows) {
 }
 const PRICES = { sub: 'sub_price_preset_prices', bot: 'bot_price_preset_prices' };
 /**
- * The shared preset behind a code as { name, rows }, or a 404 that says so. It is a seller's or a bot owner's own preset, or one
- * the main admin built on the Presets page (admin-presets.js): those keep no plan ids, so their rows are matched by name.
+ * The shared preset behind a code as { name, rows }, or a 404 that says so. It is a seller's or a bot owner's own preset.
  */
 export async function sharedPrices(db, kind, code) {
   const own = (await db.query(`SELECT id,name FROM ${TABLES[kind]} WHERE share_code=$1`, [code])).rows[0];
-  if (own) return { name: own.name, rows: (await db.query(`SELECT * FROM ${PRICES[kind]} WHERE preset_id=$1`, [own.id])).rows };
-  const admin = await sharedAdminPreset(db, kind, code);
-  if (!admin) throw new ApiError(404, 'No preset has this code. Check it, or ask for the code again.');
-  return admin;
+  if (!own) throw new ApiError(404, 'No preset has this code. Check it, or ask for the code again.');
+  return { name: own.name, rows: (await db.query(`SELECT * FROM ${PRICES[kind]} WHERE preset_id=$1`, [own.id])).rows };
 }
 /** A free name for the copy: the shared name, or the name with (2), (3)… when the taker already has it. */
 export function freeName(name, taken) {
@@ -62,4 +58,24 @@ export function matchShared(saved, plans) {
     if (plan && !out.has(plan.id)) out.set(plan.id, { ...row, plan });
   }
   return [...out.values()];
+}
+
+/**
+ * A bot owner's or a seller's preset keeps plan ids. When a product was deleted and loaded again its plans have new ids:
+ * this points each saved price whose plan is gone at the plan that now carries the same product and plan name.
+ * `table` is one of the two preset price tables; `alive` is extra SQL naming plans that still exist outside product_plans.
+ */
+export async function relinkPresetPrices(db, table, alive = 'false') {
+  if (!['bot_price_preset_prices', 'sub_price_preset_prices'].includes(table)) throw new Error('Unknown preset table');
+  await db.query(`UPDATE ${table} x SET plan_id=s.new_id FROM (
+      SELECT DISTINCT ON (x.preset_id,m.id) x.preset_id,x.plan_id AS old_id,m.id AS new_id
+      FROM ${table} x JOIN (
+        SELECT DISTINCT ON (lower(btrim(p.name)),lower(btrim(pl.label))) pl.id,lower(btrim(p.name)) AS pk,lower(btrim(pl.label)) AS lk
+        FROM product_plans pl JOIN products p ON p.id=pl.product_id ORDER BY lower(btrim(p.name)),lower(btrim(pl.label)),pl.created_at DESC,pl.id
+      ) m ON m.pk=lower(btrim(x.product_name)) AND m.lk=lower(btrim(x.plan_label))
+      WHERE x.product_name<>'' AND x.plan_id<>m.id
+        AND NOT EXISTS (SELECT 1 FROM product_plans o WHERE o.id=x.plan_id) AND NOT (${alive})
+        AND NOT EXISTS (SELECT 1 FROM ${table} y WHERE y.preset_id=x.preset_id AND y.plan_id=m.id)
+      ORDER BY x.preset_id,m.id,x.plan_id
+    ) s WHERE x.preset_id=s.preset_id AND x.plan_id=s.old_id`);
 }

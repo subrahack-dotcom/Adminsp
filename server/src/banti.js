@@ -2,34 +2,27 @@ import { refusalKind, refusalMessage, refusalTexts, shownRefusal } from './refus
 import { randomUUID } from 'node:crypto';
 import { ApiError } from './errors.js';
 import { readSettings, writeSetting } from './settings.js';
-import { marginFor, neatDuration } from './source-margins.js';
-import { pickedPrices, rawPrices, sourcePrices } from './source-prices.js';
-import { noteChange, previewRow, tierPrices, UNAVAILABLE } from './upstream.js';
+import { neatDuration } from './durations.js';
+import { repricePlans } from './margins.js';
+import { loadGate, noteChange, previewRow, UNAVAILABLE } from './upstream.js';
 
 // Bantibhaiya Shop: a second supplier beside the Parent Admin Shop. One local product per supplier product (PID), one plan per duration.
 // Its API key and master key are stored server-side only and never returned to any client.
 export const BANTI = 'bantibhaiya';
 export const BANTI_DEFAULT_URL = 'https://bantibhaiya.to/api/reseller_v1.php';
-const KEYS = ['banti_url', 'banti_api_key', 'banti_master_key', 'banti_credit_inr', 'banti_markup_pct', 'banti_markup_fixed', 'banti_markup_tiers', 'banti_duration_margins', 'banti_plan_margins', 'banti_price_pick', 'inr_per_usd'];
-// Every price the supplier sends for a duration, with its unit.
-export const BANTI_PRICES = [{ id: 'price_pro_credit', unit: 'credit' }, { id: 'price_pro_inr', unit: 'inr' }, { id: 'price_reseller', unit: 'inr' }, { id: 'price_user', unit: 'inr' }];
+const KEYS = ['banti_url', 'banti_api_key', 'banti_master_key', 'banti_credit_inr', 'inr_per_usd'];
 // The supplier asks for a browser-like caller.
 const AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 export async function bantiConfig(db) {
   const s = await readSettings(db, KEYS);
-  return { pick: s.banti_price_pick ?? {}, url: s.banti_url || BANTI_DEFAULT_URL, apiKey: s.banti_api_key || '', masterKey: s.banti_master_key || '', creditInr: Number(s.banti_credit_inr ?? 0), inrPerUsd: Number(s.inr_per_usd ?? 0),
-    pct: Number(s.banti_markup_pct ?? 0), fixed: Number(s.banti_markup_fixed ?? 0), tiers: s.banti_markup_tiers ?? {}, durationMargins: s.banti_duration_margins ?? {}, planMargins: s.banti_plan_margins ?? {} };
+  return { url: s.banti_url || BANTI_DEFAULT_URL, apiKey: s.banti_api_key || '', masterKey: s.banti_master_key || '', creditInr: Number(s.banti_credit_inr ?? 0), inrPerUsd: Number(s.inr_per_usd ?? 0) };
 }
 export async function saveBanti(db, input) {
   if (input.url !== undefined) await writeSetting(db, 'banti_url', input.url);
   if (input.apiKey) await writeSetting(db, 'banti_api_key', input.apiKey);
   if (input.masterKey) await writeSetting(db, 'banti_master_key', input.masterKey);
   if (input.creditInr !== undefined) await writeSetting(db, 'banti_credit_inr', input.creditInr);
-  if (input.markupPct !== undefined) await writeSetting(db, 'banti_markup_pct', input.markupPct);
-  if (input.markupFixed !== undefined) await writeSetting(db, 'banti_markup_fixed', input.markupFixed);
-  if (input.markupTiers !== undefined) await writeSetting(db, 'banti_markup_tiers', input.markupTiers);
-  if (input.durationMargins !== undefined) await writeSetting(db, 'banti_duration_margins', input.durationMargins);
 }
 export const bantiConnected = cfg => Boolean(cfg.url && cfg.apiKey && cfg.masterKey);
 
@@ -66,7 +59,7 @@ const itemOff = item => String(item?.status ?? 'active').toLowerCase() !== 'acti
 // One plan per duration that has a name and a credit price.
 const itemPlans = item => (Array.isArray(item?.durations) ? item.durations : [])
   .map(d => ({ label: String(d?.duration ?? '').trim().slice(0, 60), credits: Number(d?.price_pro_credit), raw: d }))
-  .filter(d => d.label && Number.isFinite(d.credits) && d.credits >= 0 && d.credits <= 1000000);
+  .filter(d => d.label && Number.isFinite(d.credits) && d.credits > 0 && d.credits <= 1000000);
 const priceList = async (cfg, fetcher) => { const data = await bantiCall(cfg, { action: 'price_list' }, fetcher); return (Array.isArray(data?.products) ? data.products : []).filter(item => itemRef(item) && itemName(item) && itemPlans(item).length); };
 
 // What the supplier offers, one line per product name, for the admin to choose what to load. `loaded` marks a product already in this shop.
@@ -80,7 +73,7 @@ export async function bantiPreview(db, cfg, fetcher, detail = {}) {
   for (const item of items) {
     const name = itemName(item), row = byName.get(name) ?? previewRow(name, false);
     row.plans += itemPlans(item).length; row.loaded = row.loaded || have.has(itemRef(item)); row.off = row.off && itemOff(item);
-    for (const d of itemPlans(item)) (detail[name] ??= []).push({ label: neatDuration(d.label), ...(rates ? { cost: bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd) } : {}), values: rawPrices(BANTI_PRICES, d.raw) });
+    for (const d of itemPlans(item)) (detail[name] ??= []).push({ label: neatDuration(d.label), ...(rates ? { cost: bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd) } : {}) });
     if (rates) for (const d of itemPlans(item)) {
       const plan = saved.get(`${itemRef(item)}\n${d.label}`), cost = bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd);
       noteChange(row, neatDuration(d.label), plan, cost);
@@ -90,44 +83,46 @@ export async function bantiPreview(db, cfg, fetcher, detail = {}) {
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// Loads the supplier's price list. only: the product names the admin chose, every other product is left exactly as it is.
-// knownOnly: refresh the products this shop already has and never add a new one.
-// The margins are only read here, never written: a load brings the newest cost and keeps every saved margin.
-export async function bantiSync(client, cfg, fetcher, { only = null, knownOnly = false } = {}) {
+// Loads the supplier's price list. only: the product names the admin chose, every other product is left exactly as it is. mode: see loadGate (upstream.js).
+// Only the supplier's price is written; the selling prices follow from the margins, and a Load never changes a margin.
+export async function bantiSync(client, cfg, fetcher, { only = null, mode = 'chosen' } = {}) {
   ratesReady(cfg);
   const all = await priceList(cfg, fetcher);
   const wanted = only ? new Set([...only].map(name => String(name).trim().slice(0, 200))) : null;
   const items = wanted ? all.filter(item => wanted.has(itemName(item))) : all;
-  let created = 0, updated = 0;
+  let created = 0, updated = 0, skipped = 0, waiting = 0;
+  const fresh = [];
   try {
+    const gate = await loadGate(client, BANTI, mode, all.map(itemRef));
     for (const item of items) {
       const ref = itemRef(item), name = itemName(item), off = itemOff(item);
-      let product = (await client.query('SELECT id FROM products WHERE source=$1 AND source_ref=$2', [BANTI, ref])).rows[0];
-      if (!product && knownOnly) continue;
+      let product = (await client.query('SELECT id,awaiting_margin FROM products WHERE source=$1 AND source_ref=$2', [BANTI, ref])).rows[0];
+      if (!product && !gate.mayAdd(ref)) continue;
       if (!product) {
         const id = randomUUID();
-        await client.query("INSERT INTO products(id,name,sku,badge,source,source_ref,active,price_cents) VALUES ($1,$2,$3,'',$4,$5,true,0)", [id, name, `bb-${id}`.slice(0, 100), BANTI, ref]);
-        product = { id };
+        await client.query("INSERT INTO products(id,name,sku,badge,source,source_ref,active,awaiting_margin,price_cents) VALUES ($1,$2,$3,'',$4,$5,$6,$7,0)", [id, name, `bb-${id}`.slice(0, 100), BANTI, ref, gate.priced, !gate.priced]);
+        product = { id, awaiting_margin: !gate.priced }; fresh.push(name); if (!gate.priced) waiting++;
       }
       await client.query('UPDATE products SET disabled=$2 WHERE id=$1', [product.id, off]);
       for (const d of itemPlans(item)) {
         const cost = bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd);
+        if (!(cost > 0)) { skipped++; continue; }
         const plan = (await client.query('SELECT id FROM product_plans WHERE product_id=$1 AND source_plan_id=$2', [product.id, d.label])).rows[0];
-        const sent = sourcePrices(BANTI_PRICES, d.raw, cfg), picked = pickedPrices(cfg.pick, sent, cost);
-        const { price, reseller, pro } = tierPrices(cost, marginFor(cfg, d.label, plan?.id), picked);
-        const extra = [JSON.stringify(sent), picked.bot, picked.botReseller];
         // The shown name is the tidy spelling ("7 DaYs" -> "7 Days"); source_plan_id keeps the supplier's own text, which a purchase sends back.
         // A plan still showing the supplier's raw text gets the tidy name too; a name the admin typed is never replaced.
         const label = neatDuration(d.label).slice(0, 60);
-        if (plan) { await client.query('UPDATE product_plans SET cost_cents=$2,price_cents=$3,reseller_price_cents=COALESCE($4::bigint,reseller_price_cents),pro_price_cents=COALESCE($5::bigint,pro_price_cents),label=CASE WHEN label=source_plan_id THEN $6 ELSE label END,source_prices=$7::jsonb,bot_price_paise=$8,bot_reseller_price_paise=$9 WHERE id=$1', [plan.id, cost, price, reseller, pro, label, ...extra]); updated++; }
-        else { await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,reseller_price_cents,pro_price_cents,source_prices,bot_price_paise,bot_reseller_price_paise) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)', [randomUUID(), product.id, label, price, cost, d.label, reseller, pro, ...extra]); created++; }
+        if (plan) { await client.query('UPDATE product_plans SET cost_cents=$2,label=CASE WHEN label=source_plan_id THEN $3 ELSE label END WHERE id=$1', [plan.id, cost, label]); updated++; }
+        else if (!gate.priced && !product.awaiting_margin) skipped++;
+        else { await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id) VALUES ($1,$2,$3,$4,$4,$5)', [randomUUID(), product.id, label, cost, d.label]); created++; }
       }
     }
+    await gate.remember();
+    await repricePlans(client, { source: BANTI });
   } catch (error) {
     if (error instanceof ApiError) throw error;
     throw new ApiError(500, `Load failed: ${error.code ?? ''} ${error.message ?? ''}`.trim().slice(0, 300));
   }
-  return { created, updated, skipped: 0, total: items.length };
+  return { created, updated, skipped, total: items.length, fresh, waiting };
 }
 
 // Buys one key. Returns the key text, or throws: the caller keeps the order waiting for the admin, never refunds by itself.

@@ -39,12 +39,12 @@ test('the automatic load refreshes only the products the admin loaded and tells 
   state.products = [item(1, 'Alpha', 1), item(2, 'Beta', 2)];
   await syncCatalog(pool, await upstreamConfig(pool), fetcher, { only: ['Alpha'] });
   const supplier = { source: 'upstream', name: 'Parent Shop', lock: 'upstream-settings', config: upstreamConfig, ready: c => Boolean(c.url && c.token), sync: syncCatalog };
-  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), []);
+  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), { changes: [], fresh: [] });
   assert.equal((await agent.get('/api/admin/inbox').expect(200)).body.data.length, 0);
 
   state.products = [item(1, 'Alpha', 1.5), item(2, 'Beta', 3), item(3, 'Gamma', 1)];
-  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), [{ name: 'Alpha', label: '1 Day', from: 100, to: 150 }]);
-  assert.deepEqual((await pool.query("SELECT name FROM products WHERE source='upstream'")).rows.map(r => r.name), ['Alpha']);   // Beta and Gamma were never chosen
+  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), { changes: [{ name: 'Alpha', label: '1 Day', from: 100, to: 150 }], fresh: [] });
+  assert.deepEqual((await pool.query("SELECT name FROM products WHERE source='upstream'")).rows.map(r => r.name), ['Alpha']);   // no margin saved yet, so nothing is added
   assert.equal(Number((await pool.query('SELECT cost_cents FROM product_plans')).rows[0].cost_cents), 150);
 
   const inbox = (await agent.get('/api/admin/inbox').expect(200)).body;
@@ -59,66 +59,6 @@ test('the automatic load refreshes only the products the admin loaded and tells 
   assert.equal((await agent.get('/api/admin/inbox').expect(200)).body.data.length, 0);
 });
 
-test('a plan in the exception list is not updated by the automatic load and nobody is told about it', async () => {
-  const { state, fetcher } = world();
-  const { agent, pool } = await harness({ fetcher });
-  await saveUpstream(pool, { url: 'https://parent.example', token: 'parent-token' });
-  state.products = [item(1, 'Alpha', 9), item(2, 'Beta', 2)];
-  await syncCatalog(pool, await upstreamConfig(pool), fetcher, {});
-  const supplier = { source: 'upstream', name: 'Parent Shop', lock: 'upstream-settings', config: upstreamConfig, ready: c => Boolean(c.url && c.token), sync: syncCatalog };
-  const plan = async name => (await pool.query('SELECT pl.* FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.name=$1', [name])).rows[0];
-  const alpha = await plan('Alpha');
-  // The admin puts Alpha's 1 Day in exception; the Products list shows it.
-  await write(agent, 'post', `/api/admin/products/plans/${alpha.id}/auto-load`, { skip: true }).expect(200);
-  const listed = (await agent.get('/api/admin/products').expect(200)).body.data.find(p => p.name === 'Alpha');
-  assert.equal(listed.plans[0].auto_load_skip, true);
-
-  // Both originals move at the supplier: only Beta is updated and told.
-  state.products = [item(1, 'Alpha', 12), item(2, 'Beta', 3)];
-  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), [{ name: 'Beta', label: '1 Day', from: 200, to: 300 }]);
-  const kept = await plan('Alpha');
-  for (const column of ['cost_cents', 'price_cents', 'reseller_price_cents', 'pro_price_cents', 'bot_price_paise', 'bot_reseller_price_paise']) assert.equal(kept[column], alpha[column], column);
-  assert.deepEqual(kept.source_prices, alpha.source_prices);
-  const inbox = (await agent.get('/api/admin/inbox').expect(200)).body.data;
-  assert.equal(inbox.length, 1);
-  assert.doesNotMatch(inbox[0].body, /Alpha/);
-  // Down is kept out as well, and with nothing else changed no notification is written at all.
-  state.products = [item(1, 'Alpha', 5), item(2, 'Beta', 3)];
-  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), []);
-  assert.equal(Number((await plan('Alpha')).cost_cents), 900);
-  assert.equal((await agent.get('/api/admin/inbox').expect(200)).body.data.length, 1);
-
-  // Several locks are saved with one request: Beta is locked and Alpha taken out together.
-  const beta = await plan('Beta');
-  assert.equal((await write(agent, 'post', '/api/admin/products/plan-locks', { plans: [{ id: alpha.id, skip: false }, { id: beta.id, skip: true }] }).expect(200)).body.saved, 2);
-  assert.deepEqual([(await plan('Alpha')).auto_load_skip, (await plan('Beta')).auto_load_skip], [false, true]);
-  await write(agent, 'post', '/api/admin/products/plan-locks', { plans: [{ id: beta.id, skip: false }] }).expect(200);
-  await write(agent, 'post', '/api/admin/products/plan-locks', { plans: [] }).expect(400);
-  // Taken out of the exception list, the next round updates it and tells the admin.
-  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), [{ name: 'Alpha', label: '1 Day', from: 900, to: 500 }]);
-  assert.equal(Number((await plan('Alpha')).cost_cents), 500);
-});
-
-test('the automatic load gives each selling price the supplier price the admin chose in Supplier prices, and the margin where nothing is chosen', async () => {
-  const { state, fetcher } = world();
-  const { agent, pool } = await harness({ fetcher });
-  const sent = (usd, user, reseller) => [{ ...item(1, 'Alpha', usd), price: 60, default_user_price: user, default_reseller_price: reseller }];
-  await write(agent, 'put', '/api/admin/sources/upstream', { url: 'https://parent.example', token: 'parent-token', markupPct: 10, markupFixed: 0, markupTiers: { reseller: { pct: 5, fixed: 0 }, pro: { pct: 0, fixed: 0.1 } } }).expect(200);
-  await write(agent, 'put', '/api/admin/settings', { inr_per_usd: 25 }).expect(200);
-  // Saved with a Load by hand: User = default user price, bots start at the default user / default reseller price; Reseller and Pro stay on the margin.
-  state.products = sent(2, 100, 75);
-  const pick = { user: 'default_user_price', bot: 'default_user_price', bot_reseller: 'default_reseller_price' };
-  await write(agent, 'post', '/api/admin/sources/upstream/sync', { names: ['Alpha'], pick }).expect(200);
-  const row = async () => { const r = (await pool.query('SELECT cost_cents,price_cents,reseller_price_cents,pro_price_cents,bot_price_paise,bot_reseller_price_paise FROM product_plans')).rows[0]; return Object.values(r).map(v => (v === null ? null : Number(v))); };
-  assert.deepEqual(await row(), [200, 400, 210, 210, 10000, 7500]);
-  // Every supplier price moves; the automatic round follows the same saved choice, nothing else.
-  state.products = sent(3, 150, 100);
-  const supplier = { source: 'upstream', name: 'Parent Shop', lock: 'upstream-settings', config: upstreamConfig, ready: c => Boolean(c.url && c.token), sync: syncCatalog };
-  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), [{ name: 'Alpha', label: '1 Day', from: 200, to: 300 }]);
-  assert.deepEqual(await row(), [300, 600, 315, 310, 15000, 10000]);
-  assert.deepEqual((await agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.pick, pick);   // the round never changes the choice
-});
-
 test('a bot keeps its own prices; its owner is only told about cost changes of the plans it sells and about new products', async () => {
   const { fetcher } = world();
   const { api, agent, pool } = await harness({ fetcher });
@@ -131,6 +71,8 @@ test('a bot keeps its own prices; its owner is only told about cost changes of t
   const made = (await as.post('/api/me/hosting/bots', { planId: plan.id, name: 'My Shop', token: TOKEN, adminId: '8200000001', idempotencyKey: 'auto-load-1' }).expect(201)).body.bot;
   const base = `/api/me/hosting/bots/${made.id}`;
   await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
+  // Saving the key put every plan on sale; this bot's owner takes the second product off again.
+  await pool.query('DELETE FROM bot_plan_prices WHERE bot_id=$1 AND plan_id=$2', [made.id, unsold.plans[0].id]);
   await as.post(`${base}/ctl/products/load`, { pids: [product.id] }).expect(200);
   await as.post(`${base}/ctl/plans/${product.plans[0].id}`, { price: 90, reseller_price: 70 }).expect(200);
   const bot = async () => (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [made.id])).rows[0];
@@ -155,22 +97,24 @@ test('a bot keeps its own prices; its owner is only told about cost changes of t
   assert.equal((await prices(unsold.id)).price, 0);   // never put on sale by itself
   const told = await mine();
   assert.deepEqual(told.map(n => n.title).sort(), ['New products: My Shop', 'Price update: My Shop']);
-  assert.match(told.find(n => n.title.startsWith('Price')).body, /▲ Test Product · 1 Day: ₹50\.00 → ₹75\.00 ⚠ you sell at ₹70\.00, below your cost/);
+  assert.match(told.find(n => n.title.startsWith('Price')).body, /▲ Test Product · 1 Day: ₹50\.00 → ₹75\.00 ⚠ your price ₹70\.00 is below your cost, so the bot sells at ₹75\.00/);
   assert.match(told.find(n => n.title.startsWith('Price')).body, /NOT changed/);
   assert.match(told.find(n => n.title.startsWith('New')).body, /• Brand New/);
 
   // A second round with nothing new tells nothing again.
   assert.deepEqual(await refreshBot(pool, fetcher, await bot(), settings), { changes: [], fresh: [] });
   assert.equal((await mine()).length, 2);
-  assert.match(await runAutoLoad(pool, fetcher), /0 supplier price\(s\) changed, 0 bot\(s\) told, 0 problem\(s\)/);
+  assert.match(await runAutoLoad(pool, fetcher), /0 supplier price\(s\) changed, 0 product\(s\) added, 0 bot\(s\) told, 0 problem\(s\)/);
 });
 
-test('the round runs once per 30 minutes however often the timer asks', async () => {
+test('the round runs once per 15 minutes however often the timer asks', async () => {
   const { fetcher } = world();
   const { pool } = await harness({ fetcher });
   assert.match(await autoLoadTick(pool, fetcher), /problem/);
   assert.equal(await autoLoadTick(pool, fetcher), null);
-  await pool.query("UPDATE auto_load_state SET last_run=now() - interval '31 minutes'");
+  await pool.query("UPDATE auto_load_state SET last_run=now() - interval '14 minutes'");
+  assert.equal(await autoLoadTick(pool, fetcher), null);
+  await pool.query("UPDATE auto_load_state SET last_run=now() - interval '16 minutes'");
   assert.match(await autoLoadTick(pool, fetcher), /problem/);
 });
 

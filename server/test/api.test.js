@@ -218,6 +218,7 @@ test('buying a real-API key debits the wallet once and records the sale without 
   const { agent, api, pool } = await harness({fetcher:providerKeys(['KEY-1','KEY-2'])}); const user = await createUser(agent, 'buyer', { startingBalance: '12' });
   const product = await createProduct(agent, { price: '5.00', keys: ['KEY-1', 'KEY-2', 'KEY-3'] }); const planId = product.plans[0].id;
   await mapUpstream(pool,product);
+  await pool.query('UPDATE product_plans SET cost_cents=300 WHERE id=$1', [planId]); // the supplier charges $3 for a $5 key
   const as = seller(api, await apiToken(agent, user.id));
   assert.equal((await as.get('/api/v1/catalog').expect(200)).body.data[0].plans[0].stock, null);
   const first = (await as.post('/api/v1/purchase', { planId }).expect(201)).body;
@@ -229,6 +230,15 @@ test('buying a real-API key debits the wallet once and records the sale without 
   assert.equal(sales.total, 1); assert.equal(sales.data[0].username, 'buyer'); assert.equal(Number(sales.data[0].price_cents), 500);
   assert.equal((await agent.get('/api/admin/sales?via=dashboard').expect(200)).body.total, 0);
   const stats = (await agent.get('/api/admin/dashboard').expect(200)).body;
+  // Today's profit: two $5 keys that cost $3 each. A later cost change does not rewrite it.
+  assert.equal(stats.profitTodayCents, '400');
+  await pool.query('UPDATE product_plans SET cost_cents=450 WHERE id=$1', [planId]);
+  assert.equal((await agent.get('/api/admin/dashboard').expect(200)).body.profitTodayCents, '400');
+  // One user's own order history.
+  const other = await createUser(agent, 'quiet');
+  const mine = (await agent.get(`/api/admin/orders?status=all&user=${user.id}`).expect(200)).body;
+  assert.equal(mine.total, 2); assert.equal(mine.spentCents, '1000'); assert.ok(mine.data.every(o => o.username === 'buyer'));
+  assert.equal((await agent.get(`/api/admin/orders?status=all&user=${other.id}`).expect(200)).body.total, 0);
   assert.equal(stats.salesTodayCents, '1000'); assert.equal(stats.stockLeft, 3); assert.equal(stats.activeToday, 1); assert.equal(stats.totalUsers, 1);
   assert.equal((await as.get('/api/v1/sales').expect(200)).body.total, 2);
   await write(agent, 'delete', `/api/admin/users/${user.id}`, {}).expect(409);

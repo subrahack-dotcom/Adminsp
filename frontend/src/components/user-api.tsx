@@ -52,7 +52,7 @@ export function ApiPage() {
             <h3 className="left"><Ei n="check" /> {active ? "API Access Active" : "No active token"}</h3>
             <div className="note">Your token</div>
             <div className={fresh ? "kb" : "kb single"}><code data-testid="user-api-token">{fresh ?? (active ? `••••••••${active.prefix.slice(-4)}` : "—")}</code>{fresh ? <button className="ib" aria-label="Copy token" onClick={() => copy(fresh, toast)}><Ei n="copy" /></button> : null}</div>
-            <button className="btn ghost" disabled={busy} onClick={() => void regenerate()}><Ei n="reset" /> {active ? "REGENERATE" : "GENERATE TOKEN"}</button>
+            <button className="btn ghost" disabled={busy} onClick={() => void regenerate()}><Ei n="reset" /> {active ? "Regenerate" : "Generate token"}</button>
             <div className="note">A token is shown in full only right after you generate it. Regenerating stops the old token immediately.</div>
           </div>
           <div className="card generator-card">
@@ -66,7 +66,7 @@ export function ApiPage() {
               <div><span><Ei n="shield" p /> Rate limited</span><b>{usage.reduce((n, u) => n + u.limited, 0)}</b></div>
               <div><span><Ei n="shield" p /> Rate limited today</span><b>{usage.find((u) => u.day === today)?.limited ?? 0}</b></div>
             </div>
-            <div className="lbl">LAST 7 DAYS</div>
+            <div className="lbl">Last 7 days</div>
             <div className="bars">{days.map((d) => <div key={d.key}><i style={{ height: `${d.calls ? Math.max(3, (d.calls / peak) * 70) : 0}px` }} /><span>{d.calls}</span><small>{d.label}</small></div>)}</div>
           </div>
           <div className="card generator-card">
@@ -148,8 +148,8 @@ export function QuickGenerate({ base }: { base: string }) {
   const chosen = list.find((o) => o.key === pick) ?? list[0];
   const code = snippet(lang, base, chosen ? chosen.number : "YOUR_PRODUCT_ID", chosen?.needsGuild ? guildId : undefined);
   return <>
-    <div className="lbl"><Ei n="bolt" /> QUICK GENERATE</div>
-    <input className="tx" aria-label="Search product, duration or ID" placeholder="🔍 Search product, duration or ID (e.g. abcd, 7 days, 19)" value={q} onChange={(e) => setQ(e.target.value)} />
+    <div className="lbl"><Ei n="bolt" /> Quick generate</div>
+    <input className="tx" aria-label="Search product, duration or ID" placeholder="Search product, duration or ID (e.g. abcd, 7 days, 19)" value={q} onChange={(e) => setQ(e.target.value)} />
     <div className="qg">
       <Dialog.Root open={pickerOpen} onOpenChange={setPickerOpen}>
         <Dialog.Trigger asChild><button type="button" className="sel api-plan-trigger" aria-label="Plan for the example" disabled={!list.length}><span>{chosen?.text ?? "No matching plans"}</span><span aria-hidden="true">▾</span></button></Dialog.Trigger>
@@ -172,7 +172,7 @@ export function QuickGenerate({ base }: { base: string }) {
       </Dialog.Root>
       <input className="tx" aria-label="Quantity" value="1" readOnly title="One key per purchase" />
     </div>
-    {chosen?.needsGuild ? <><label className="lbl" htmlFor="api-guild-id">GUILD ID</label><input id="api-guild-id" className="tx" inputMode="numeric" value={guildId} onChange={e=>setGuildId(e.target.value.replace(/\D/g,""))} maxLength={30}/></> : null}
+    {chosen?.needsGuild ? <><label className="lbl" htmlFor="api-guild-id">Guild ID</label><input id="api-guild-id" className="tx" inputMode="numeric" value={guildId} onChange={e=>setGuildId(e.target.value.replace(/\D/g,""))} maxLength={30}/></> : null}
     <div className="langs">{(["curl", "php", "python", "node"] as const).map((l) => <button key={l} className={lang === l ? "on" : ""} aria-pressed={lang === l} onClick={() => setLang(l)}>{l.toUpperCase()}</button>)}</div>
     <div className="code generate" role="region" aria-label="Generate API code"><pre>{code}</pre><button className="ib" aria-label="Copy code" onClick={() => copy(code, toast)}><Ei n="copy" /></button></div>
   </>;

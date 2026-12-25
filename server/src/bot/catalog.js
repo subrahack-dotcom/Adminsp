@@ -1,5 +1,6 @@
 // What a hosted bot sells, and what one customer pays for it.
-import { shopCatalog } from '../routes/bot-shop.js';
+import { floorPaise, shopCatalog } from '../routes/bot-shop.js';
+import { publicSettings } from '../settings.js';
 
 // What one customer pays for a plan: their own price, else the reseller price for resellers, else the normal price. 0 = not on sale.
 export function customerPricePaise(set, user, ownPaise) {
@@ -23,11 +24,15 @@ export async function botCatalog(pool, bot, user) {
   // (no API key set, no Load) must not list the main shop's products at all, not even the ones under maintenance.
   const loaded = new Set((await pool.query(`SELECT DISTINCT pl.product_id FROM bot_plan_prices bp JOIN product_plans pl ON pl.id=bp.plan_id
     WHERE bp.bot_id=$1 AND bp.price_paise>0`, [bot.id])).rows.map(r => r.product_id));
+  // Owner's rule 2026-12-25: a bot never sells below what its owner pays. A price that fell behind after the cost rose, or a customer's
+  // personal price, is lifted to that cost. `floor` goes with the plan so a coupon stops there too (purchases.js).
+  const rate = (await publicSettings(pool)).inr_per_usd;
+  const sale = (pl, floor) => { const paise = customerPricePaise(prices.get(pl.id), user, own.get(pl.id)); return paise > 0 ? Math.max(paise, floor) : 0; };
   const has = p => flags.has(p.id) || loaded.has(p.id) || p.plans.some(pl => Number(prices.get(pl.id)?.price_paise ?? 0) > 0);
   // A product its bot owner hid is not on the list at all, so it can be neither seen nor bought, whatever its price or maintenance state.
   return catalog.filter(p => !flags.get(p.id)?.hidden).map(p => {
     const f = flags.get(p.id);
-    const plans = p.plans.map(pl => ({ id: pl.id, label: pl.label, guild: Boolean(pl.guild), ref: pl.ref ?? '', own: Boolean(pl.own), ...(pl.own ? { stock: pl.stock } : {}), paise: customerPricePaise(prices.get(pl.id), user, own.get(pl.id)) })).filter(pl => pl.paise > 0);
+    const plans = p.plans.map(pl => ({ floor: floorPaise(pl, rate), id: pl.id, label: pl.label, guild: Boolean(pl.guild), ref: pl.ref ?? '', own: Boolean(pl.own), ...(pl.own ? { stock: pl.stock } : {}), paise: sale(pl, floorPaise(pl, rate)) })).filter(pl => pl.paise > 0);
     // Off in the main shop counts as maintenance here, whatever the bot owner's own switch says.
     const maintenance = Boolean(p.disabled || f?.maintenance);
     return { id: p.id, name: p.name, emoji: f?.emoji_id ?? '', maintenance, known: has(p), full: Boolean(bot.products_full_line), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };

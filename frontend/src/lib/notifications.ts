@@ -47,9 +47,9 @@ export type NoticeKind = "price" | "fresh" | "message";
 export const noticeKind = (title: string): NoticeKind => (/^price update/i.test(title) ? "price" : /^new products?/i.test(title) ? "fresh" : "message");
 /** The symbol and the word shown on top of a pop-up, so its subject is clear at a glance. */
 export const NOTICE_LOOK: Record<NoticeKind, { symbol: string; label: string }> = {
-  price: { symbol: "💰", label: "PRICE UPDATE" },
-  fresh: { symbol: "🆕", label: "NEW PRODUCT" },
-  message: { symbol: "📢", label: "NOTIFICATION" },
+  price: { symbol: "💰", label: "Price update" },
+  fresh: { symbol: "🆕", label: "New product" },
+  message: { symbol: "📢", label: "Notification" },
 };
 
 export function sentToText(n: Pick<SentNotice, "to_all" | "to_username" | "audience">) {

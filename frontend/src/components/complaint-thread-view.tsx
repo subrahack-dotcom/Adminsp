@@ -1,3 +1,4 @@
+import { Ic } from "@/components/icon";
 import { useState, type ReactNode } from "react";
 import { when } from "@/components/admin/core";
 import { COMPLAINT, messageDraft, statusLabel, ticketLabel, type ComplaintMessage, type Ticket } from "@/lib/complaints";
@@ -41,7 +42,7 @@ export function ThreadView({ thread: t, admin = false, busy, onSend, onError, ch
       {t.status === "open" ? (
         <div className="card">
           <textarea className="tx" aria-label="Your message" style={{ height: 70 }} maxLength={COMPLAINT.bodyMax} placeholder={admin ? "Write your answer…" : "Write to the admin…"} value={text} onChange={(e) => setText(e.target.value)} />
-          <button type="button" className="btn" style={{ marginTop: 8 }} disabled={busy} onClick={() => void send()}>SEND</button>
+          <button type="button" className="btn" style={{ marginTop: 8 }} disabled={busy} onClick={() => void send()}><Ic n="send" /> Send</button>
         </div>
       ) : (
         <div className="note" style={{ textAlign: "center", padding: 12 }}>{admin ? "This chat is closed as solved. Reopen it to write again." : "The admin marked this as solved and closed the chat. Start a new chat if you still need help."}</div>

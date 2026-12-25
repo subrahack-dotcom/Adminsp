@@ -63,10 +63,10 @@ async function shop() {
   let n = 0;
   const say = (id, message) => h.api.post(`/api/telegram/${bot.id}`).set('X-Telegram-Bot-Api-Secret-Token', secret)
     .send({ update_id: ++n, message: { message_id: n, chat: { id, type: 'private' }, from: { id, first_name: 'Asha' }, ...message } }).expect(200);
-  return { ...h, fetcher, as, signIn, make, bot, base: `/api/me/hosting/bots/${bot.id}`, say };
+  return { ...h, fetcher, as, signIn, make, bot, secret, base: `/api/me/hosting/bots/${bot.id}`, say };
 }
 
-test("premium emojis the bot admin sends to the bot are saved for that bot only, and show in the owner's design", async () => {
+test("premium emojis a bot admin sends to the bot are saved once in a list every shop shares, and show in the owner's design", async () => {
   const s = await shop();
   // A customer who sends premium emojis saves nothing.
   await s.say(555000111, emojiMessage('111'));
@@ -75,20 +75,27 @@ test("premium emojis the bot admin sends to the bot are saved for that bot only,
   await s.say(ADMIN, emojiMessage('111', '222'));
   await s.say(ADMIN, emojiMessage('222', '333'));   // 222 was saved before
   const list = (await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body;
-  assert.deepEqual(list.emojis.map(e => [e.n, e.id, e.fallback]), [[1, '111', '🔥'], [2, '222', '🔥'], [3, '333', '🔥']]);
+  assert.deepEqual(list.emojis.map(e => [e.n, e.id, e.fallback]), [[100001, '111', '🔥'], [100002, '222', '🔥'], [100003, '333', '🔥']]);
   assert.match(list.emojis[0].image, /^data:image\/webp;base64,/);
   const told = s.fetcher.of('sendMessage').map(c => c.body.text);
   assert.match(told.at(-2), /2 premium emojis saved/);
-  assert.match(told.at(-1), /1 premium emoji saved[\s\S]*1 premium emoji was saved before/);
+  assert.match(told.at(-1), /1 premium emoji saved \(new\)[\s\S]*1 duplicate skipped: 1 premium emoji was saved before[\s\S]*Total saved: <b>3<\/b> of 500/);
 
-  // Another seller's bot has its own, empty list, and cannot read this one.
+  // Another seller's bot sees the same shared list, and cannot open this bot.
   const other = await s.signIn('other_seller');
   const theirs = await s.make(other, 'Other Shop', 'emj-buy-02', TOKEN.replace('123456789', '987654321'));
-  assert.deepEqual((await other.get(`/api/me/hosting/bots/${theirs.id}/ctl/emojis`).expect(200)).body.emojis, []);
+  const seen = (await other.get(`/api/me/hosting/bots/${theirs.id}/ctl/emojis`).expect(200)).body.emojis;
+  assert.deepEqual(seen.map(e => [e.n, e.id, e.mine]), [[100001, '111', false], [100002, '222', false], [100003, '333', false]]);
+  // No seller removes an emoji, not even the one whose bot saved it: only the main admin does.
+  assert.ok(list.emojis.every(e => e.mine === false));
+  await other.del(`/api/me/hosting/bots/${theirs.id}/ctl/emojis/100001`).expect(403);
+  await s.as.del(`${s.base}/ctl/emojis/100001`).expect(403);
+  const adminList = (await s.agent.get('/api/admin/hosted-bots/default-design/ctl/emojis').expect(200)).body;
+  assert.deepEqual(adminList.emojis.map(e => [e.n, e.mine]), [[100001, true], [100002, true], [100003, true]]);
   await other.get(`${s.base}/ctl/emojis`).expect(404);
 
   // The owner puts emoji 1 in the Start text and emoji 2 on Shop Now.
-  await s.as.post(`${s.base}/ctl/design`, { screens: { menu: { text: '{e1} Welcome to {shop}', rows: [[{ id: 'shop', label: 'Shop Now', color: 'green', icon: 2 }]] } } }).expect(200);
+  await s.as.post(`${s.base}/ctl/design`, { screens: { menu: { text: '{e100001} Welcome to {shop}', rows: [[{ id: 'shop', label: 'Shop Now', color: 'green', icon: 100002 }]] } } }).expect(200);
   await s.say(555000111, { text: '/start' });
   const start = s.fetcher.of('sendMessage').at(-1).body;
   assert.equal(start.text, '<tg-emoji emoji-id="111">🔥</tg-emoji> Welcome to Raj Keys');
@@ -101,10 +108,50 @@ test("premium emojis the bot admin sends to the bot are saved for that bot only,
   s.fetcher.refuse = null;
 
   // A removed emoji stops showing, and its number is never given to another emoji.
-  await s.as.del(`${s.base}/ctl/emojis/1`).expect(200);
-  await s.as.del(`${s.base}/ctl/emojis/1`).expect(404);
+  await write(s.agent, 'delete', '/api/admin/hosted-bots/default-design/ctl/emojis/100001').expect(200);
+  await write(s.agent, 'delete', '/api/admin/hosted-bots/default-design/ctl/emojis/100001').expect(404);
   await s.say(555000111, { text: '/start' });
   assert.equal(s.fetcher.of('sendMessage').at(-1).body.text, ' Welcome to Raj Keys');
   await s.say(ADMIN, emojiMessage('444'));
-  assert.deepEqual((await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body.emojis.map(e => e.n), [2, 3, 4]);
+  assert.deepEqual((await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body.emojis.map(e => e.n), [100002, 100003, 100004]);
+
+  // An emoji this bot had under its own older number keeps that number, so a design made before the list was shared still shows it.
+  await s.pool.query("INSERT INTO bot_emojis(bot_id,n,emoji_id,fallback) VALUES ($1,7,'222','🔥')", [s.bot.id]);
+  assert.deepEqual((await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body.emojis.map(e => e.n), [7, 100003, 100004]);
+  await s.as.post(`${s.base}/ctl/design`, { screens: { menu: { text: '{e7}{e100003} Hi', rows: [[{ id: 'shop', label: 'Shop Now', color: 'green' }]] } } }).expect(200);
+  await s.say(555000111, { text: '/start' });
+  assert.equal(s.fetcher.of('sendMessage').at(-1).body.text, '<tg-emoji emoji-id="222">🔥</tg-emoji><tg-emoji emoji-id="333">🔥</tg-emoji> Hi');
+});
+
+test('emojis add up over many messages up to 500, duplicates are counted and not saved again, and the bot lists them page by page', async () => {
+  const s = await shop();
+  const ids = (from, count) => Array.from({ length: count }, (_, i) => String(from + i));
+  const last = () => s.fetcher.of('sendMessage').at(-1).body;
+  // Five, then five more: ten in all.
+  await s.say(ADMIN, emojiMessage(...ids(1000, 5)));
+  assert.match(last().text, /5 premium emojis saved \(new\)[\s\S]*Total saved: <b>5<\/b> of 500/);
+  await s.say(ADMIN, emojiMessage(...ids(1005, 5)));
+  assert.match(last().text, /5 premium emojis saved \(new\)[\s\S]*Total saved: <b>10<\/b> of 500/);
+  // Two saved before, one sent twice in the same message, two new: only the two new ones are saved.
+  await s.say(ADMIN, emojiMessage('1000', '1001', '2000', '2000', '2001'));
+  assert.match(last().text, /2 premium emojis saved \(new\)[\s\S]*3 duplicates skipped: 2 premium emojis were saved before, 1 repeated in this message[\s\S]*Total saved: <b>12<\/b> of 500/);
+  await s.say(ADMIN, emojiMessage('1000', '1001'));
+  assert.match(last().text, /Nothing new was saved[\s\S]*2 duplicates skipped[\s\S]*Total saved: <b>12<\/b> of 500/);
+  // The list holds 500 and no more.
+  for (let i = 0; i < 5; i += 1) await s.say(ADMIN, emojiMessage(...ids(5000 + i * 100, 100)));
+  assert.match(last().text, /88 premium emojis saved \(new\)[\s\S]*12 premium emojis not saved: the shared list is full \(500\)[\s\S]*Total saved: <b>500<\/b> of 500/);
+  const view = (await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body;
+  assert.equal(view.max, 500); assert.equal(view.emojis.length, 500);
+  // Inside the bot: 40 on a page, with Next and Previous.
+  let up = 900000;
+  const press = data => s.api.post(`/api/telegram/${s.bot.id}`).set('X-Telegram-Bot-Api-Secret-Token', s.secret)
+    .send({ update_id: ++up, callback_query: { id: 'cb', from: { id: ADMIN, first_name: 'Boss' }, data, message: { message_id: 7, chat: { id: ADMIN, type: 'private' } } } }).expect(200);
+  const shown = () => s.fetcher.of('editMessageText').at(-1).body;
+  await press('aem');
+  assert.match(shown().text, /500 of 500 saved · page 1 of 13/);
+  assert.equal(shown().text.match(/<tg-emoji /g).length, 40);
+  assert.deepEqual(shown().reply_markup.inline_keyboard[0].map(b => b.callback_data), ['aem:2']);
+  await press('aem:13');
+  assert.equal(shown().text.match(/<tg-emoji /g).length, 20);
+  assert.deepEqual(shown().reply_markup.inline_keyboard[0].map(b => b.callback_data), ['aem:12']);
 });

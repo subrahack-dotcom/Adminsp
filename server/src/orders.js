@@ -88,9 +88,9 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
     if (!ownStock && Number(plan.cost_cents) > 0 && price - bonus < Number(plan.cost_cents)) throw new ApiError(409, 'This product is temporarily unavailable at your price. Ask the admin.');
     const after = balanceAfter(user.balance_cents, price, 'debit');
     const id = randomUUID();
-    const row = one(await db.query(`INSERT INTO purchase_orders(id,user_id,product_id,plan_id,product_name,plan_label,upstream_product_id,guild_id,price_cents,bonus_user_id,bonus_cents,via,idempotency_key)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-    [id, user.id, product.id, plan.id, product.name, plan.label, ownStock ? '' : banti ? product.source_ref : plan.source_plan_id, input.guild_id ?? null, price, parent?.id ?? null, bonus, req.portal ? 'dashboard' : 'api', idem]));
+    const row = one(await db.query(`INSERT INTO purchase_orders(id,user_id,product_id,plan_id,product_name,plan_label,upstream_product_id,guild_id,price_cents,bonus_user_id,bonus_cents,via,idempotency_key,cost_cents)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+    [id, user.id, product.id, plan.id, product.name, plan.label, ownStock ? '' : banti ? product.source_ref : plan.source_plan_id, input.guild_id ?? null, price, parent?.id ?? null, bonus, req.portal ? 'dashboard' : 'api', idem, ownStock ? 0 : Number(plan.cost_cents ?? 0)]));
     await db.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [user.id, after]);
     if (price) await db.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)',
       [randomUUID(), user.id, -price, after, `Order reserved: ${id} · ${product.name} ${plan.label}`]);
@@ -192,8 +192,8 @@ async function settleOrderInTransaction(db, id, input, req) {
         [randomUUID(), user.id, Number(row.price_cents), after, `${input.auto ? 'Automatic' : 'Manual'} order refund: ${row.id}`]);
     } else {
       if (!row.guild_id && !input.key?.trim()) throw new ApiError(400, 'Delivered key is required');
-      if (!row.guild_id) await db.query(`INSERT INTO key_sales(id,user_id,product_id,plan_id,product_name,plan_label,key_text,price_cents,via,bonus_user_id,bonus_cents)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [row.id,row.user_id,row.product_id,row.plan_id,row.product_name,row.plan_label,input.key.trim(),row.price_cents,row.via,row.bonus_user_id,row.bonus_cents]);
+      if (!row.guild_id) await db.query(`INSERT INTO key_sales(id,user_id,product_id,plan_id,product_name,plan_label,key_text,price_cents,via,bonus_user_id,bonus_cents,cost_cents)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [row.id,row.user_id,row.product_id,row.plan_id,row.product_name,row.plan_label,input.key.trim(),row.price_cents,row.via,row.bonus_user_id,row.bonus_cents,row.cost_cents]);
       if (row.bonus_user_id && Number(row.bonus_cents)>0) {
         const earner = one(await db.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [row.bonus_user_id]));
         const after = balanceAfter(earner.balance_cents, Number(row.bonus_cents), 'credit');

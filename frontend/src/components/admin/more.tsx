@@ -1,3 +1,5 @@
+import { Ic } from "@/components/icon";
+import { isRecord } from "@/lib/json";
 import { useState } from "react";
 import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, when, type Paged } from "./core";
 import { Confirm } from "./users";
@@ -21,20 +23,6 @@ function UserPicker({ value, onPick }: { value: { id: string; username: string }
       <input className="tx" placeholder="Search user…" aria-label="User" value={q} onChange={(e) => setQ(e.target.value)} />
       {(users.data?.data ?? []).map((u) => <button key={u.id} className="ib" style={{ margin: "6px 6px 0 0" }} onClick={() => onPick(u)}>{u.username}</button>)}
     </>
-  );
-}
-
-const item = (label: string, value: string | number) => <div className="sw" key={label}><span className="note">{label}</span><b>{value}</b></div>;
-export function HomeStats() {
-  const stats = useAdminQuery<{ totalUsers: number; totalProducts: number; salesTodayCents: string; salesToday: number; depositedTodayCents: string; pendingDeposits: number; activeToday: number; stockLeft: number }>("/dashboard");
-  const s = stats.data;
-  if (!s) return null;
-  return (
-    <div className="card" data-testid="home-stats">
-      <h3><Ei n="catalog" /> Today</h3>
-      {item("Users", s.totalUsers)}{item("Products", s.totalProducts)}{item("Sales today", `${s.salesToday} · ${money(s.salesTodayCents)}`)}
-      {item("Deposited today", money(s.depositedTodayCents))}{item("Pending deposits", s.pendingDeposits)}{item("API users today", s.activeToday)}{item("Stock keys left", s.stockLeft)}
-    </div>
   );
 }
 
@@ -96,17 +84,17 @@ export function DepositsPage() {
   return (
     <>
       <PageHead page="a-dep" />
-      <div className="card">
-        <h3><Ei n="plus" /> Record a deposit</h3>
+      <details className="card">
+        <summary><b>Record a deposit by hand</b></summary>
         <UserPicker value={user} onPick={setUser} />
         <div className="row" style={{ marginTop: 8 }}><input className="tx" inputMode="decimal" placeholder="Amount $" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
           <select className="tx" aria-label="Method" value={form.method} onChange={(e) => setForm({ ...form, method: e.target.value })}><option value="manual">Manual</option><option value="upi">UPI</option><option value="usdt">USDT</option></select></div>
         <input className="tx" style={{ marginTop: 8 }} placeholder="Reference (UTR / TxID)" maxLength={100} value={form.reference} onChange={(e) => setForm({ ...form, reference: e.target.value })} />
         <input className="tx" style={{ marginTop: 8 }} placeholder="Note (optional)" maxLength={1000} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} />
-        <button className="btn" disabled={busy} onClick={() => void add()}><Ei n="deposit" p /> RECORD DEPOSIT</button>
-      </div>
-      <div className="row" style={{ marginBottom: 10 }}>
-        {[["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["", "All"]].map(([v, l]) => <button key={l} className={status === v ? "ib g" : "ib"} onClick={() => { setStatus(v ?? ""); setPage(1); }}>{l}</button>)}
+        <button className="btn" disabled={busy} onClick={() => void add()}><Ei n="deposit" p /> Record deposit</button>
+      </details>
+      <div className="tabs" role="group" aria-label="Deposit status">
+        {[["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["", "All"]].map(([v, l]) => <button key={l} className={status === v ? "on" : ""} aria-pressed={status === v} onClick={() => { setStatus(v ?? ""); setPage(1); }}>{l}</button>)}
       </div>
       <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search user or reference…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} /></div>
       <ListState query={deposits} empty={!rows.length} icon="deposit" emptyTitle="No deposits" />
@@ -139,11 +127,11 @@ function NumField({ label, value, onSave, integer }: { label: string; value: num
     if (!Number.isFinite(n) || n < 0 || (integer && !Number.isInteger(n))) return toast(`${label}: enter a valid number`, "bad");
     onSave(n);
   }
-  return (<><span className="lbl">{label}</span><div className="row"><input className="tx" inputMode="decimal" aria-label={label} value={v} onChange={(e) => setV(e.target.value)} /><button className="ib g" style={{ flex: "none" }} onClick={save}>Save</button></div></>);
+  return (<><span className="lbl">{label}</span><div className="row"><input className="tx" inputMode="decimal" aria-label={label} value={v} onChange={(e) => setV(e.target.value)} /><button className="ib g" style={{ flex: "none" }} onClick={save}><Ic n="save" /> Save</button></div></>);
 }
 
 /**
- * Owner's rule: the main admin can stop the 30-minute automatic Load and start it again from the home screen.
+ * Owner's rule: the main admin can stop the 15-minute automatic Load and start it again from the home screen.
  * Mirrors settings.auto_load_on in server/src/settings.js and the check in server/src/auto-load.js; change both together.
  */
 export function AutoLoadHomeCard() {
@@ -154,11 +142,11 @@ export function AutoLoadHomeCard() {
   const on = s.auto_load_on;
   return (
     <div className="card" data-testid="auto-load-home">
-      <div className="h2"><h3>🔄 Auto load (every 30 min)</h3><span className={on ? "tag g" : "tag r"}>{on ? "ON" : "OFF"}</span></div>
-      <div className="note">{on ? "Product prices are refreshed from your suppliers every 30 minutes." : "Stopped. Prices change only when you press Load yourself."}</div>
+      <div className="h2"><h3><Ic n="refresh" /> Automatic load</h3><span className={on ? "tag g" : "tag r"}>{on ? "ON" : "OFF"}</span></div>
+      <div className="note">{on ? "Every 15 minutes: newest supplier prices come in and new products go on sale at your default margin." : "Stopped. Supplier prices and new products come in only when you press Load."}</div>
       <button className={on ? "btn sm ghost" : "btn sm"} style={{ marginTop: 8 }} disabled={busy}
         onClick={() => void run(() => call("PUT", "/settings", { body: { auto_load_on: !on } }), on ? "Auto load turned off" : "Auto load turned on")}>
-        {busy ? "SAVING…" : on ? "TURN OFF AUTO LOAD" : "TURN ON AUTO LOAD"}
+        {busy ? "Saving…" : on ? "Turn off auto load" : "Turn on auto load"}
       </button>
     </div>
   );
@@ -176,11 +164,11 @@ export function PushHomeCard() {
   const on = s.push_on;
   return (
     <div className="card" data-testid="push-home">
-      <div className="h2"><h3>🔔 Push notifications</h3><span className={on ? "tag g" : "tag r"}>{on ? "ON" : "OFF"}</span></div>
+      <div className="h2"><h3><Ic n="bell" /> Push notifications</h3><span className={on ? "tag g" : "tag r"}>{on ? "ON" : "OFF"}</span></div>
       <div className="note">{on ? "Every notification is also pushed to the phones and browsers that allowed it." : "Stopped. Nothing is pushed to anyone; notifications still show under the bell."}</div>
       <button className={on ? "btn sm ghost" : "btn sm"} style={{ marginTop: 8 }} disabled={busy}
         onClick={() => void run(() => call("PUT", "/settings", { body: { push_on: !on } }), on ? "Push notifications turned off" : "Push notifications turned on")}>
-        {busy ? "SAVING…" : on ? "TURN OFF PUSH NOTIFICATIONS" : "TURN ON PUSH NOTIFICATIONS"}
+        {busy ? "Saving…" : on ? "Turn off push notifications" : "Turn on push notifications"}
       </button>
     </div>
   );
@@ -204,21 +192,21 @@ export function SettingsPage() {
             <h3><Ei n="gear" /> Shop</h3>
             <span className="lbl">Shop name</span>
             <div className="row"><input className="tx" maxLength={80} aria-label="Shop name" value={text.shop_name ?? s.shop_name} onChange={(e) => setText({ ...text, shop_name: e.target.value })} />
-              <button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => put({ shop_name: (text.shop_name ?? s.shop_name).trim() })}>Save</button></div>
+              <button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => put({ shop_name: (text.shop_name ?? s.shop_name).trim() })}><Ic n="save" /> Save</button></div>
             <NumField label="Sub-seller starting balance ($)" value={s.subseller_start_balance} onSave={(v) => put({ subseller_start_balance: v })} />
             <NumField label="API calls per minute (default)" integer value={s.api_default_limit} onSave={(v) => v !== null && put({ api_default_limit: v })} />
           </div>
           <div className="card">
             <h3><Ei n="coins" /> Rates</h3>
             <NumField label="₹ for $1 of balance (users) — paying $1 is always ₹100" value={s.inr_per_usd} onSave={(v) => put({ inr_per_usd: v })} />
-            <NumField label="₹ for $1 of balance (👑 pro resellers)" value={s.pro_inr_per_usd} onSave={(v) => put({ pro_inr_per_usd: v })} />
+            <NumField label="₹ for $1 of balance (pro resellers)" value={s.pro_inr_per_usd} onSave={(v) => put({ pro_inr_per_usd: v })} />
             <NumField label="₹ per 1 USDT" value={s.usdt_to_inr} onSave={(v) => put({ usdt_to_inr: v })} />
             <span className="lbl">Add Funds boxes: pay amount = extra % (like 10, 50=0.5)</span>
             <div className="row"><input className="tx" maxLength={500} aria-label="Add Funds bonus" value={text.add_funds_map ?? s.add_funds_map} onChange={(e) => setText({ ...text, add_funds_map: e.target.value })} />
-              <button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => put({ add_funds_map: (text.add_funds_map ?? s.add_funds_map).trim() })}>Save</button></div>
+              <button className="ib g" style={{ flex: "none" }} disabled={busy} onClick={() => put({ add_funds_map: (text.add_funds_map ?? s.add_funds_map).trim() })}><Ic n="save" /> Save</button></div>
           </div>
           <div className="card">
-            <div className="sw"><b>🛠️ Maintenance mode</b><Toggle label="Maintenance mode" {...switches.bind("maintenance_on", s.maintenance_on)} /></div>
+            <div className="sw"><b>Maintenance mode</b><Toggle label="Maintenance mode" {...switches.bind("maintenance_on", s.maintenance_on)} /></div>
             <span className="lbl">Message shown to sellers</span>
             <textarea className="tx" maxLength={500} aria-label="Maintenance message" value={text.maintenance_message ?? s.maintenance_message} onChange={(e) => setText({ ...text, maintenance_message: e.target.value })} />
             <button className="btn sm ghost" style={{ marginTop: 8 }} disabled={busy} onClick={() => put({ maintenance_message: (text.maintenance_message ?? s.maintenance_message).trim() })}>Save message</button>
@@ -226,7 +214,7 @@ export function SettingsPage() {
         </>
       ) : null}
       <PushCard />
-      <SaveSwitches switches={switches} page />
+      <SaveSwitches switches={switches} />
     </>
   );
 }
@@ -273,9 +261,8 @@ export function HostingPage() {
         <div className="card">
           <div className="sw"><b>Bot hosting</b><Toggle label="Bot hosting" {...switches.bind("set", s.hosting_enabled)} /></div>
           <NumField label="Max bots per user" integer value={s.hosting_max_bots} onSave={(v) => v !== null && void run(() => call("PUT", "/settings", { body: { hosting_max_bots: v } }), "Saved")} />
-          <NumField label="Markup for users ($)" value={s.hosting_markup_user} onSave={(v) => void run(() => call("PUT", "/settings", { body: { hosting_markup_user: v } }), "Saved")} />
-          <NumField label="Markup for resellers ($)" value={s.hosting_markup_reseller} onSave={(v) => void run(() => call("PUT", "/settings", { body: { hosting_markup_reseller: v } }), "Saved")} />
-          <div className="note" style={{ marginTop: 8 }}>Keep this off for now: when it is on, sellers can buy and renew plans from their wallet, but the Telegram bot itself is not running yet.</div>
+          <NumField label="Added to each hosting plan for users ($)" value={s.hosting_markup_user} onSave={(v) => void run(() => call("PUT", "/settings", { body: { hosting_markup_user: v } }), "Saved")} />
+          <NumField label="Added to each hosting plan for resellers ($)" value={s.hosting_markup_reseller} onSave={(v) => void run(() => call("PUT", "/settings", { body: { hosting_markup_reseller: v } }), "Saved")} />
         </div>
       ) : null}
       <div className="card">
@@ -283,7 +270,7 @@ export function HostingPage() {
         <div className="row"><input className="tx" placeholder="30 Days" maxLength={40} value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} />
           <input className="tx" inputMode="numeric" placeholder="Days" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value })} />
           <input className="tx" inputMode="decimal" placeholder="Price $" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} /></div>
-        <button className="btn" disabled={busy} onClick={() => void add()}><Ei n="plus" p /> ADD PLAN</button>
+        <button className="btn" disabled={busy} onClick={() => void add()}><Ei n="plus" p /> Add plan</button>
       </div>
       <ListState query={plans} empty={!rows.length} emptyTitle="No hosting plans" />
       {rows.map((p) => (
@@ -298,7 +285,7 @@ export function HostingPage() {
       <BotCreditCodes />
       <DefaultCategories />
       <DefaultBotDesign />
-      <div className="sec">HOSTED BOTS</div>
+      <h2 className="sec">Hosted bots</h2>
       {bots.data?.data.length ? bots.data.data.map((b) => (
         <div className="card" key={b.id} style={{ margin: "0 0 8px" }}>
           <div style={{ minWidth: 0, overflowWrap: "anywhere", marginBottom: 6 }}><b>{b.name}</b>{b.bot_username ? ` · @${b.bot_username}` : ""} · {b.username}<br />
@@ -314,7 +301,7 @@ export function HostingPage() {
           <button className="ib" style={{ marginTop: 8 }} onClick={() => openModal(<ImportUsersModal bot={b} />)}>Bring users from old bot</button>
         </div>
       )) : <div className="note">No seller has a bot yet.</div>}
-      <SaveSwitches switches={switches} page />
+      <SaveSwitches switches={switches} />
     </>
   );
 }
@@ -328,7 +315,7 @@ function ManagerPasswordModal({ manager }: { manager: Manager }) {
   return (
     <Modal title={<>Password · {manager.username}</>}>
       <input className="tx" type="password" autoComplete="new-password" placeholder="At least 8 characters" value={pw} onChange={(e) => setPw(e.target.value)} />
-      <button className="btn" disabled={busy} onClick={() => void (async () => { if (pw.length < 8) return toast("At least 8 characters", "bad"); if (await run(() => call("POST", `/managers/${manager.id}/password`, { body: { password: pw } }), "Password changed")) closeModal(); })()}>Save</button>
+      <button className="btn" disabled={busy} onClick={() => void (async () => { if (pw.length < 8) return toast("At least 8 characters", "bad"); if (await run(() => call("POST", `/managers/${manager.id}/password`, { body: { password: pw } }), "Password changed")) closeModal(); })()}><Ic n="save" /> Save</button>
     </Modal>
   );
 }
@@ -361,25 +348,25 @@ export function ManagersPage() {
         <div className="row"><input className="tx" placeholder="Username" autoCapitalize="off" autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
           <input className="tx" type="password" placeholder="Password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></div>
         <div className="note" style={{ marginTop: 8 }}>New managers start with no access. Tick what they can see below.</div>
-        <button className="btn" disabled={busy} onClick={() => void add()}><Ei n="plus" p /> CREATE MANAGER</button>
+        <button className="btn" disabled={busy} onClick={() => void add()}><Ei n="plus" p /> Create manager</button>
       </div>
       <ListState query={managers} empty={!rows.length} icon="users" emptyTitle="No managers yet" />
       {rows.map((m) => (
         <div className="sub" key={m.id}>
-          <div className="h"><Ei n="user" /> {m.username}{m.disabled ? <span className="tag r">DISABLED</span> : null}{m.totp_enabled ? <span className="tag g">2FA</span> : null}</div>
+          <div className="h"><Ei n="user" /> {m.username}{m.disabled ? <span className="tag r">Disabled</span> : null}{m.totp_enabled ? <span className="tag g">2FA</span> : null}</div>
           <div className="st"><span><Ei n="clock" /> {m.last_login_at ? `Last sign-in ${when(m.last_login_at)}` : "Never signed in"}</span></div>
           {perms.map((p) => (
             <div className="sw" key={p}><span>{PERM_NAMES[p] ?? p}</span>
               <Toggle label={`${m.username} ${PERM_NAMES[p] ?? p}`} {...switches.bind(`${m.id}|${p}`, m.permissions.includes(p))} /></div>
           ))}
           <div className="acts">
-            <button className="ib" onClick={() => void run(() => call("PATCH", `/managers/${m.id}`, { body: { disabled: !m.disabled } }), m.disabled ? "Manager enabled" : "Manager disabled")}>{m.disabled ? "✅ Enable" : "🚫 Disable"}</button>
+            <button className="ib" onClick={() => void run(() => call("PATCH", `/managers/${m.id}`, { body: { disabled: !m.disabled } }), m.disabled ? "Manager enabled" : "Manager disabled")}>{m.disabled ? "Enable" : "Disable"}</button>
             <button className="ib o" onClick={() => openModal(<ManagerPasswordModal manager={m} />)}><Ei n="key" /> Password</button>
             <button className="ib r" aria-label={`Delete ${m.username}`} onClick={() => openModal(<Confirm title="Delete manager" yes="Delete" danger text={<>Delete <b>{m.username}</b>? They are signed out at once.</>} onYes={() => run(() => call("DELETE", `/managers/${m.id}`), "Manager deleted")} />)}><Ei n="trash" /></button>
           </div>
         </div>
       ))}
-      <SaveSwitches switches={switches} page />
+      <SaveSwitches switches={switches} />
     </>
   );
 }
@@ -404,7 +391,7 @@ export function ApiMonitorPage() {
       <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search users…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} /></div>
       <ListState query={mon} empty={!rows.length} icon="api" emptyTitle="No users with API access" emptyText="Turn on API for a user from Users → API." />
       {rows.map((r) => (
-        <div className="sw" key={r.id}><span><b>{r.username}</b>{r.status === "banned" ? <span className="tag r">BANNED</span> : null}</span>
+        <div className="sw" key={r.id}><span><b>{r.username}</b>{r.status === "banned" ? <span className="tag r">Banned</span> : null}</span>
           <span className="note">{r.calls} calls · {r.limited} blocked · {r.api_rate_limit ?? mon.data?.defaultLimit}/min</span></div>
       ))}
       <Pager page={page} total={mon.data?.total ?? 0} limit={20} onPage={setPage} />
@@ -413,6 +400,8 @@ export function ApiMonitorPage() {
 }
 
 type Log = { id: string; actor: string; action: string; target_type: string | null; target_id: string | null; details: unknown; ip: string | null; created_at: string };
+/** A saved margin reads as "50%" or "+0.5"; any other list of values as it is stored. */
+const logValue = (v: unknown): string => (isRecord(v) && "kind" in v && "value" in v ? (v["kind"] === "pct" ? `${String(v["value"])}%` : `+${String(v["value"])}`) : v !== null && typeof v === "object" ? JSON.stringify(v) : String(v));
 export function LogsPage() {
   const [q, setQ] = useState("");
   const [action, setAction] = useState("");
@@ -428,7 +417,7 @@ export function LogsPage() {
       </div>
       <ListState query={logs} empty={!rows.length} icon="log" emptyTitle="No activity yet" />
       {rows.map((l) => {
-        const details = l.details && typeof l.details === "object" ? Object.entries(l.details).map(([k, v]) => `${k}: ${String(v)}`).join(" · ") : "";
+        const details = l.details && typeof l.details === "object" ? Object.entries(l.details).map(([k, v]) => `${k.replaceAll("_", " ")}: ${logValue(v)}`).join(" · ") : "";
         return (
           <div className="sub" key={l.id}>
             <div className="h"><Ei n="log" /> {l.action.replaceAll("_", " ")}<span className="note" style={{ marginLeft: "auto" }}>{when(l.created_at)}</span></div>
@@ -468,10 +457,10 @@ export function AccountPage() {
             <h3><Ei n="key" /> Change password</h3>
             <input className="tx" type="password" autoComplete="current-password" placeholder="Current password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />
             <input className="tx" style={{ marginTop: 8 }} type="password" autoComplete="new-password" placeholder="New password (8+ characters)" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />
-            <button className="btn" disabled={busy} onClick={() => void change()}><Ei n="save" p /> SAVE PASSWORD</button>
+            <button className="btn" disabled={busy} onClick={() => void change()}><Ei n="save" p /> Save password</button>
           </div>
           <div className="card">
-            <div className="h2"><h3>🔐 Two-factor sign-in</h3><span className={on ? "tag g" : "tag r"}>{on ? "ON" : "OFF"}</span></div>
+            <div className="h2"><h3><Ic n="shield" /> Two-factor sign-in</h3><span className={on ? "tag g" : "tag r"}>{on ? "ON" : "OFF"}</span></div>
             {on ? (
               <>
                 <div className="note">To switch it off, enter your password.</div>

@@ -7,9 +7,7 @@ import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { idSchema, one } from '../validation.js';
-import { relinkPresetPrices } from '../master-presets.js';
-import { freeName, matchShared, readShareCode, shareInput, sharedPrices, withCodes } from '../preset-share.js';
-import { officialBotPresets } from '../admin-presets.js';
+import { freeName, matchShared, readShareCode, relinkPresetPrices, shareInput, sharedPrices, withCodes } from '../preset-share.js';
 
 export const MAX_BOT_PRESETS = 20;
 const nameInput = z.string().trim().min(1).max(40);
@@ -29,11 +27,7 @@ export function pricePresetRoutes(router, pool, { logEvent, plans }) {
     await relink(pool);
     const rows = await pool.query(`SELECT p.id,p.name,p.share_code,(SELECT count(*) FROM bot_price_preset_prices x WHERE x.preset_id=p.id) AS plans
       FROM bot_price_presets p WHERE p.bot_id=$1 ORDER BY lower(p.name)`, [req.bot.id]);
-    // Official presets (admin-presets.js): built by the main admin and shown in every bot. `plans` counts the ones this bot sells.
-    const shown = await officialBotPresets(pool);
-    const all = shown.length ? await plans(req.bot) : [];
-    res.json({ max: MAX_BOT_PRESETS, presets: (await withCodes(pool, 'bot', rows.rows)).map(r => ({ id: r.id, name: r.name, plans: Number(r.plans), share_code: r.share_code })),
-      official: shown.map(p => ({ id: p.id, name: p.name, plans: matchShared(p.prices, all).length })) });
+    res.json({ max: MAX_BOT_PRESETS, presets: (await withCodes(pool, 'bot', rows.rows)).map(r => ({ id: r.id, name: r.name, plans: Number(r.plans), share_code: r.share_code })) });
   });
   // Saves the prices the bot has now. A name that already exists is replaced with the new prices.
   router.post('/ctl/presets', async (req, res) => {
@@ -77,25 +71,6 @@ export function pricePresetRoutes(router, pool, { logEvent, plans }) {
       return { ok: true, set: done.rowCount, missing: total - done.rowCount };
     });
     res.json(result);
-  });
-  // Use an official preset: the plans it names that this bot sells get its user and reseller price, never below what this owner
-  // pays (`floor`). Plans are found by product and plan name. Nothing is copied: the admin's later changes count at the next Use.
-  router.post('/ctl/presets/official/:presetId/apply', async (req, res) => {
-    z.object({}).strict().parse(req.body ?? {});
-    const preset = one({ rows: await officialBotPresets(pool, idSchema.parse(req.params.presetId)) });
-    const rows = matchShared(preset.prices, await plans(req.bot));
-    if (!rows.length) throw new ApiError(400, 'None of the plans in this official preset are in your bot, so there is nothing to set.');
-    let raised = 0;
-    const lift = (paise, plan) => { const floor = Math.round(Number(plan.floor ?? 0)); if (paise <= 0) return 0; if (paise < floor) raised += 1; return Math.max(paise, floor); };
-    const set = rows.map(row => ({ id: row.plan.id, price: lift(row.price_paise, row.plan), reseller: lift(row.reseller_price_paise, row.plan) }));
-    await transaction(pool, async client => {
-      await client.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise)
-        SELECT $1,t.plan_id,t.price,t.reseller FROM unnest($2::uuid[],$3::bigint[],$4::bigint[]) AS t(plan_id,price,reseller)
-        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise`,
-      [req.bot.id, set.map(r => r.id), set.map(r => r.price), set.map(r => r.reseller)]);
-      await logEvent(client, req.bot.id, `Official price preset used: ${preset.name} (${set.length} plan price(s) set)`);
-    });
-    res.json({ ok: true, set: set.length, missing: preset.prices.length - set.length, raised });
   });
   // A preset's code (preset-share.js): pasted here, it adds a copy of that preset, whoever saved it.
   // The copy keeps only the plans this bot sells and changes no price: Use sets them, never below what this owner pays.

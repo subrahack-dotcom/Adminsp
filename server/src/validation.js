@@ -34,7 +34,9 @@ export function paged(rows, count, p) { return { data: rows, total: Number(count
 // account type, also while "Original price" is on), else the original (supplier) price when the admin switched
 // "Original price" on for them and the plan has one, else the price of their role. A pro reseller pays the pro price,
 // else the reseller price; a reseller pays the reseller price; anything not set falls back to the normal (user) price.
-export function priceFor(user, plan, customCents) {
+// Owner's rule 2026-12-25: nobody, on any account type and with any special price, buys below what the supplier charges.
+export const priceFor = (user, plan, customCents) => Math.max(rolePrice(user, plan, customCents), Number(plan.cost_cents ?? 0));
+function rolePrice(user, plan, customCents) {
   const set = v => v !== null && v !== undefined;
   if (set(customCents)) return Number(customCents);
   if (user.at_cost && Number(plan.cost_cents) > 0) return Number(plan.cost_cents);

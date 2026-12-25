@@ -109,11 +109,11 @@ test('a special price is charged on every account type, also while Original pric
   for (const [name, kind] of [['sp_user', 'user'], ['sp_reseller', 'reseller'], ['sp_pro', 'pro']]) {
     const user = await createUser(h.agent, name, { startingBalance: '20' }); await tier(h.pool, name, kind);
     const as = await signIn(h.api, name);
-    await write(h.agent, 'put', `/api/admin/users/${user.id}/prices`, { planId: h.plan.id, price: '2.75', silent: true }).expect(200);
-    assert.equal(await price(as), 275, kind);
+    await write(h.agent, 'put', `/api/admin/users/${user.id}/prices`, { planId: h.plan.id, price: '3.40', silent: true }).expect(200);
+    assert.equal(await price(as), 340, kind);
     // Original price on: the special price is still the one charged.
     await write(h.agent, 'patch', `/api/admin/users/${user.id}`, { atCost: true }).expect(200);
-    assert.equal(await price(as), 275, `${kind} at original price`);
+    assert.equal(await price(as), 340, `${kind} at original price`);
     // Removing the special price brings the original price back.
     await write(h.agent, 'put', `/api/admin/users/${user.id}/prices`, { planId: h.plan.id, price: null, silent: true }).expect(200);
     assert.equal(await price(as), 320, `${kind} without a special price`);

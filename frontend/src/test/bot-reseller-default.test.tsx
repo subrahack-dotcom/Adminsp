@@ -25,14 +25,14 @@ describe("Bot products: Use default reseller price", () => {
     const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
     show({ default_reseller: 60 });
     expect(screen.getByText(/default reseller ₹\s?60/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /USE DEFAULT RESELLER PRICE/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Use default reseller price/ }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/products/reseller-default`, { body: {} }));
     expect(ask).toHaveBeenCalledTimes(1);
   });
   it("changes nothing when the owner says no", () => {
     vi.spyOn(window, "confirm").mockReturnValue(false);
     show({ default_reseller: 60 });
-    fireEvent.click(screen.getByRole("button", { name: /USE DEFAULT RESELLER PRICE/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Use default reseller price/ }));
     expect(mocks.call).not.toHaveBeenCalled();
   });
   it("offers no button when the shop set no default, or the server does not know it yet", () => {

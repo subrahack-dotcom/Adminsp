@@ -1,30 +1,39 @@
-// A bot owner's own premium (Telegram custom) emojis. The owner sends them to their own bot from the bot admin account and the bot
-// keeps them for that bot only; the website then offers them for the bot's texts, buttons, products and categories.
+// Premium (Telegram custom) emojis. A bot owner sends them to their own bot from the bot admin account and the bot keeps them in one
+// list shared by every bot (shared_emojis): each emoji is stored once, and the website offers the whole list to every bot owner.
 // Telegram shows a premium emoji only for bots it allows to use them (the bot owner's Telegram account has Premium); everywhere
 // else the customer sees the normal emoji saved beside it, so a text never breaks.
 import { transaction } from '../db/pool.js';
 import { escapeHtml } from './format.js';
-import { BACK_MENU, send } from './ui.js';
+import { BACK_MENU, blue, red, send, show } from './ui.js';
 
-export const MAX_EMOJIS = 150;
-const MAX_PER_MESSAGE = 30;
+export const MAX_EMOJIS = 500;
+const MAX_PER_MESSAGE = 100;   // Telegram allows at most 100 premium emojis in one message
+const PAGE = 40;              // emojis on one page of the bot's own list
 const MAX_IMAGE = 40000;   // bytes; Telegram's emoji pictures are a few KB
 const TOKEN = /\{e(\d{1,6})\}/g;
 
 const cleanFallback = raw => String(raw ?? '').replace(/[<>&{}\s]/g, '').slice(0, 16) || '⭐';
 
-/** The premium emojis in a message, each once, with the normal emoji that stands in for it. */
-export function emojisInMessage(msg) {
-  const out = new Map();
+// Every premium emoji of a message once, and how many more times one of them came again in that same message.
+function scan(msg) {
+  const out = new Map(); let repeated = 0;
   for (const [text, entities] of [[msg?.text, msg?.entities], [msg?.caption, msg?.caption_entities]]) {
     for (const e of Array.isArray(entities) ? entities : []) {
       const id = String(e?.custom_emoji_id ?? '');
-      if (e?.type !== 'custom_emoji' || !/^\d{1,30}$/.test(id) || out.has(id)) continue;
+      if (e?.type !== 'custom_emoji' || !/^\d{1,30}$/.test(id)) continue;
+      if (out.has(id)) { repeated += 1; continue; }
       out.set(id, { id, fallback: cleanFallback(String(text ?? '').slice(e.offset, e.offset + e.length)) });
     }
   }
-  return [...out.values()].slice(0, MAX_PER_MESSAGE);
+  // A premium emoji sent on its own as a sticker counts too.
+  const sticker = String(msg?.sticker?.custom_emoji_id ?? '');
+  if (/^\d{1,30}$/.test(sticker) && !out.has(sticker)) out.set(sticker, { id: sticker, fallback: cleanFallback(msg.sticker.emoji) });
+  return { list: [...out.values()].slice(0, MAX_PER_MESSAGE), repeated };
 }
+/** The premium emojis in a message, each once, with the normal emoji that stands in for it. */
+export const emojisInMessage = msg => scan(msg).list;
+/** How many premium emojis of a message are a second copy of one earlier in that same message. */
+export const repeatsInMessage = msg => scan(msg).repeated;
 
 function imageType(bytes) {
   if (bytes.length > 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
@@ -55,42 +64,61 @@ async function pictures(ctx, ids) {
   return out;
 }
 
-/** Saves the emojis this bot does not have yet. Returns how many were added, were already there, and found no room. */
+/** Saves the emojis the shared list does not have yet. Returns how many were added, were already there, found no room, and the new total. */
 export async function storeEmojis(ctx, found) {
-  const have = new Set((await ctx.pool.query('SELECT emoji_id FROM bot_emojis WHERE bot_id=$1', [ctx.bot.id])).rows.map(r => r.emoji_id));
+  const have = new Set((await ctx.pool.query('SELECT emoji_id FROM shared_emojis WHERE emoji_id=ANY($1)', [found.map(f => f.id)])).rows.map(r => r.emoji_id));
   const fresh = found.filter(f => !have.has(f.id));
-  const take = fresh.slice(0, Math.max(0, MAX_EMOJIS - have.size));
-  let added = 0;
+  const count = async db => Number((await db.query('SELECT count(*) AS n FROM shared_emojis')).rows[0].n);
+  const take = fresh.slice(0, Math.max(0, MAX_EMOJIS - await count(ctx.pool)));
+  let added = 0; let lost = 0;
   if (take.length) {
     const pics = await pictures(ctx, take.map(f => f.id));
     await transaction(ctx.pool, async client => {
+      // One writer at a time, so two bots saving at once cannot go over the limit.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('shared_emojis'))");
+      const room = MAX_EMOJIS - await count(client);
       for (const f of take) {
+        if (added >= room) break;
         const pic = pics.get(f.id);
-        // The bot's row is locked by the counter update, so two messages at once cannot get the same number.
-        const n = (await client.query('UPDATE hosted_bots SET emoji_seq=emoji_seq+1 WHERE id=$1 RETURNING emoji_seq', [ctx.bot.id])).rows[0].emoji_seq;
-        added += (await client.query('INSERT INTO bot_emojis(bot_id,n,emoji_id,fallback,image,image_type) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING',
-          [ctx.bot.id, n, f.id, f.fallback, pic?.bytes ?? null, pic?.type ?? ''])).rowCount;
+        const put = (await client.query(`INSERT INTO shared_emojis(n,emoji_id,fallback,image,image_type,added_by_bot) VALUES (nextval('shared_emoji_seq'),$1,$2,$3,$4,$5) ON CONFLICT (emoji_id) DO NOTHING`,
+          [f.id, f.fallback, pic?.bytes ?? null, pic?.type ?? '', ctx.bot.id])).rowCount;
+        added += put; lost += put ? 0 : 1;   // lost: another bot saved the same emoji a moment ago
       }
     });
   }
-  return { added, already: found.length - fresh.length, full: fresh.length - take.length };
+  const already = found.length - fresh.length + lost;
+  return { added, already, full: found.length - already - added, total: await count(ctx.pool) };
 }
 
 /** The bot admin sent premium emojis to the bot: keep them and say what happened. */
-export async function keepEmojis(ctx, found) {
+export async function keepEmojis(ctx, found, repeated = 0) {
   const r = await storeEmojis(ctx, found);
   const s = n => `${n} premium emoji${n === 1 ? '' : 's'}`;
-  const lines = [];
-  if (r.added) lines.push(`✅ <b>${s(r.added)} saved.</b>`);
-  if (r.already) lines.push(`ℹ️ ${s(r.already)} ${r.already === 1 ? 'was' : 'were'} saved before.`);
-  if (r.full) lines.push(`⚠️ ${s(r.full)} not saved: your list is full (${MAX_EMOJIS}). Remove some on the website first.`);
-  if (r.added) lines.push('', 'Open <b>Manage My Shop → Design</b> on the website to put them in your texts and on your buttons.');
-  return send(ctx, lines.join('\n'), [BACK_MENU]);
+  const dup = r.already + repeated;
+  const lines = [r.added ? `✅ <b>${s(r.added)} saved (new).</b>` : '❌ <b>Nothing new was saved.</b>'];
+  if (dup) lines.push(`♻️ ${dup} duplicate${dup === 1 ? '' : 's'} skipped${r.already ? `: ${s(r.already)} ${r.already === 1 ? 'was' : 'were'} saved before` : ''}${r.already && repeated ? ',' : repeated ? ':' : ''}${repeated ? ` ${repeated} repeated in this message` : ''}.`);
+  if (r.full) lines.push(`⚠️ ${s(r.full)} not saved: the shared list is full (${MAX_EMOJIS}).`);
+  lines.push(`📦 Total saved: <b>${r.total}</b> of ${MAX_EMOJIS} (one list shared by every shop).`);
+  if (r.added) lines.push('', 'Open <b>Manage My Shop → Design</b> on the website to put them in your texts and on your buttons. Every other shop can use them too.');
+  return send(ctx, lines.join('\n'), [[blue('Saved Emojis', 'aem')], BACK_MENU]);
 }
 
-/** This bot's emojis by their short number: Map<n, { id, fallback }>. */
+/** The shared emoji list inside the bot, ${PAGE} on a page, oldest first. */
+export async function emojiList(ctx, arg) {
+  const total = Number((await ctx.pool.query('SELECT count(*) AS n FROM shared_emojis')).rows[0].n);
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  const page = Math.min(pages, Math.max(1, /^\d{1,4}$/.test(String(arg)) ? Number(arg) : 1));
+  const rows = (await ctx.pool.query('SELECT emoji_id,fallback FROM shared_emojis ORDER BY n LIMIT $1 OFFSET $2', [PAGE, (page - 1) * PAGE])).rows;
+  const icons = rows.map(r => `<tg-emoji emoji-id="${r.emoji_id}">${escapeHtml(r.fallback || '⭐')}</tg-emoji>`);
+  const grid = []; for (let i = 0; i < icons.length; i += 8) grid.push(icons.slice(i, i + 8).join(' '));
+  const text = ['⭐ <b>SAVED EMOJIS</b> (shared by every shop)', `📦 ${total} of ${MAX_EMOJIS} saved · page ${page} of ${pages}`, '', ...(total ? grid : ['No emoji saved yet. Send premium emojis here to save them.'])].join('\n');
+  const nav = [...(page > 1 ? [blue('◀ Previous', `aem:${page - 1}`)] : []), ...(page < pages ? [blue('Next ▶', `aem:${page + 1}`)] : [])];
+  return show(ctx, text, [...(nav.length ? [nav] : []), [red('Back', 'adm')]]);
+}
+
+/** The emojis a bot's design can name, by short number: the shared list, plus this bot's own older numbers. Map<n, { id, fallback }>. */
 export async function emojiBook(pool, botId) {
-  const rows = (await pool.query('SELECT n,emoji_id,fallback FROM bot_emojis WHERE bot_id=$1', [botId])).rows;
+  const rows = (await pool.query('SELECT n,emoji_id,fallback FROM bot_emojis WHERE bot_id=$1 UNION ALL SELECT n,emoji_id,fallback FROM shared_emojis', [botId])).rows;
   return new Map(rows.map(r => [Number(r.n), { id: r.emoji_id, fallback: r.fallback || '⭐' }]));
 }
 /** True when a screen as its owner made it carries a premium emoji, so the bot's emojis must be read to show it. */
@@ -102,9 +130,21 @@ export function emojiHtml(html, book) {
 /** The premium emoji shown before a button's name, when the bot still has it. */
 export const emojiIcon = (n, book) => { const e = n ? book?.get(Number(n)) : null; return e ? { icon_custom_emoji_id: e.id } : {}; };
 
-/** The list as the website shows it, pictures included. */
+// The shared list as one bot sees it: an emoji this bot had before the list was shared keeps the bot's own older number.
+// Without a bot (the main admin's view) every emoji shows under its shared number.
+const VIEW = `SELECT COALESCE(b.n,s.n) AS n,s.emoji_id,s.fallback,s.image,s.image_type
+  FROM shared_emojis s LEFT JOIN bot_emojis b ON b.bot_id=$1 AND b.emoji_id=s.emoji_id ORDER BY s.n`;
+/** The list as the website shows it, pictures included. `bot` is null for the main admin, the only one who may remove an emoji (`mine`). */
 export async function emojiView(pool, bot) {
-  const rows = (await pool.query('SELECT n,emoji_id,fallback,image,image_type FROM bot_emojis WHERE bot_id=$1 ORDER BY n', [bot.id])).rows;
-  return { max: MAX_EMOJIS, bot_username: bot.bot_username ?? '', admin_tg_id: String(bot.admin_telegram_id ?? ''),
-    emojis: rows.map(r => ({ n: Number(r.n), id: r.emoji_id, fallback: r.fallback || '⭐', image: r.image && r.image_type ? `data:${r.image_type};base64,${Buffer.from(r.image).toString('base64')}` : '' })) };
+  const rows = (await pool.query(VIEW, [bot?.id ?? null])).rows;
+  return { max: MAX_EMOJIS, shared: true, admin: !bot, bot_username: bot?.bot_username ?? '', admin_tg_id: String(bot?.admin_telegram_id ?? ''),
+    emojis: rows.map(r => ({ n: Number(r.n), id: r.emoji_id, fallback: r.fallback || '⭐', mine: !bot, image: r.image && r.image_type ? `data:${r.image_type};base64,${Buffer.from(r.image).toString('base64')}` : '' })) };
+}
+/** The main admin removes one emoji (by its shared number) from the list for every shop. False when it is not there. */
+export async function removeEmoji(pool, n) {
+  return transaction(pool, async client => {
+    const row = (await client.query('DELETE FROM shared_emojis WHERE n=$1 RETURNING emoji_id', [n])).rows[0];
+    if (row) await client.query('DELETE FROM bot_emojis WHERE emoji_id=$1', [row.emoji_id]);
+    return Boolean(row);
+  });
 }

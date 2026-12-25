@@ -23,7 +23,7 @@ describe("Cancelling a UPI order asks first", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel this order" }));
     expect(screen.getByRole("alertdialog")).toHaveTextContent("If you have already paid, do not cancel.");
     expect(cancels()).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "KEEP WAITING" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep waiting" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(cancels()).toHaveLength(0);
     expect(onClose).not.toHaveBeenCalled();
@@ -40,7 +40,7 @@ describe("Cancelling a UPI order asks first", () => {
   it("cancels only after YES, CANCEL", async () => {
     const onClose = open();
     fireEvent.click(screen.getByRole("button", { name: "Cancel this order" }));
-    fireEvent.click(screen.getByRole("button", { name: "YES, CANCEL" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, cancel" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(cancels()).toEqual([["POST", "/payments/o1/cancel"]]);
   });
@@ -57,7 +57,7 @@ describe("A waiting payment keeps the user informed", () => {
     render(<QueryClientProvider client={new QueryClient()}><PaymentScreen order={order} onClose={vi.fn()} /></QueryClientProvider>);
     expect(await screen.findByRole("alert")).toHaveTextContent("We could not check your payment just now. If you have paid, do not pay again");
     mocks.call.mockResolvedValue({ ...order, status: "paid", balance_cents: "1200" });
-    fireEvent.click(screen.getByRole("button", { name: "I HAVE PAID - CHECK NOW" }));
+    fireEvent.click(screen.getByRole("button", { name: "I have paid - check now" }));
     expect(await screen.findByText("Payment received")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });

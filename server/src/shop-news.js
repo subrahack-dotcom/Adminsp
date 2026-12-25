@@ -41,7 +41,7 @@ export async function announceShop(pool) {
         t.price_cents AS t_price,t.reseller_price_cents AS t_reseller,t.pro_price_cents AS t_pro,t.cost_cents AS t_cost
       FROM product_plans pl JOIN products p ON p.id=pl.product_id JOIN plan_told_prices t ON t.plan_id=pl.id
       WHERE (pl.price_cents,pl.reseller_price_cents,pl.pro_price_cents,pl.cost_cents) IS DISTINCT FROM (t.price_cents,t.reseller_price_cents,t.pro_price_cents,t.cost_cents)
-      ORDER BY p.name,pl.position,pl.created_at`)).rows;
+      ORDER BY p.name,pl.position,pl.cost_cents,pl.created_at`)).rows;
     if (rows.length) await client.query(`UPDATE plan_told_prices t SET price_cents=pl.price_cents,reseller_price_cents=pl.reseller_price_cents,
       pro_price_cents=pl.pro_price_cents,cost_cents=pl.cost_cents FROM product_plans pl WHERE pl.id=t.plan_id AND pl.id = ANY($1::uuid[])`, [rows.map(r => r.id)]);
     const moved = rows.filter(r => r.shown && !freshIds.has(r.product_id)).map(r => ({ id: r.id, product_id: r.product_id, name: r.name, label: r.label,
@@ -99,7 +99,7 @@ export async function ownPrices(db, user, planIds = null) {
   const hidden = new Set((await db.query('SELECT product_id FROM hidden_products WHERE user_id=$1', [user.id])).rows.map(r => r.product_id));
   const { quote } = await pricing(db, user);
   const plans = (await db.query(`SELECT pl.*,p.name FROM product_plans pl JOIN products p ON p.id=pl.product_id
-    WHERE ${SHOWN} AND NOT pl.disabled AND ($1::uuid[] IS NULL OR pl.id = ANY($1::uuid[])) ORDER BY p.name,pl.position,pl.created_at`, [planIds])).rows;
+    WHERE ${SHOWN} AND NOT pl.disabled AND ($1::uuid[] IS NULL OR pl.id = ANY($1::uuid[])) ORDER BY p.name,pl.position,pl.cost_cents,pl.created_at`, [planIds])).rows;
   return plans.filter(pl => !hidden.has(pl.product_id)).map(pl => ({ id: pl.id, name: pl.name, label: pl.label, cents: quote(pl).price }));
 }
 

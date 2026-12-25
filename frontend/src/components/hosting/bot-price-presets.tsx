@@ -1,13 +1,11 @@
+import { Ic } from "@/components/icon";
 import { useState } from "react";
 import { useAdmin, useAdminQuery } from "@/components/admin/core";
-import { officialUsedText, type OfficialPreset, type OfficialUsed } from "@/lib/admin-presets";
 import { presetName, shareCode } from "@/lib/price-presets";
-import { em } from "./emoji";
 import { Busy, useShopAction } from "./shared";
 
 type BotPreset = { id: string; name: string; plans: number; share_code?: string | null };
-/** `official` are the main admin's Public / Official presets, the same in every bot; an older server sends none. */
-type Presets = { max: number; presets: BotPreset[]; official?: OfficialPreset[] };
+type Presets = { max: number; presets: BotPreset[] };
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /**
@@ -23,7 +21,6 @@ export function PricePresets({ base, unsaved, onUsed }: { base: string; unsaved:
   const [code, setCode] = useState("");
   if (!q.data) return null;
   const presets = q.data.presets;
-  const official = q.data.official ?? [];
   async function save() {
     const checked = presetName(name);
     if (!checked.ok) return toast(checked.error, "bad");
@@ -42,14 +39,6 @@ export function PricePresets({ base, unsaved, onUsed }: { base: string; unsaved:
     onUsed();
     toast(`${count(done.set, "price")} set from "${preset.name}"${done.missing ? ` · ${count(done.missing, "plan")} no longer in your shop, skipped` : ""}`, "ok");
   }
-  // An official preset is the main admin's: Use sets its prices here, never below what this bot owner pays.
-  async function applyOfficial(preset: OfficialPreset) {
-    if (!window.confirm(`Use the official preset "${preset.name}"? The user and reseller prices of its ${count(preset.plans, "plan")} are set in your bot now. The prices those plans have at the moment are replaced. A price is never set below your cost.`)) return;
-    let done: OfficialUsed = { set: 0, missing: 0, raised: 0 };
-    if (!(await act(`official-${preset.id}`, async () => { done = await call<OfficialUsed>("POST", `${base}/ctl/presets/official/${preset.id}/apply`, { body: {} }); }))) return;
-    onUsed();
-    toast(officialUsedText(preset.name, done), "ok");
-  }
   // Every preset has a code: pasted under "Add preset from code" in any bot, it adds a copy of the preset there.
   async function addShared() {
     const checked = shareCode(code, "bot");
@@ -60,17 +49,9 @@ export function PricePresets({ base, unsaved, onUsed }: { base: string; unsaved:
     setCode("");
   }
   const copyCode = (text: string) => void navigator.clipboard?.writeText(text).then(() => toast("Code copied", "ok"), () => toast("Could not copy. Select the code and copy it.", "bad"));
-  return <div className="card" data-testid="price-presets" style={{ marginBottom: 12 }}><h3>{em("🏷")} Price presets</h3>
+  return <div className="card" data-testid="price-presets" style={{ marginBottom: 12 }}><h3><Ic n="tag" /> Price presets</h3>
     <div className="note" style={{ marginBottom: 8 }}>Save the User and Reseller prices your bot has now under a name, and put them back later in one tap (for example normal rates and sale rates).</div>
-    {official.length ? <div data-testid="official-presets" style={{ marginBottom: 10 }}>
-      {official.map((p) => <div key={p.id} style={{ borderTop: "1px solid rgba(255,255,255,.08)", padding: "8px 0" }}>
-        <div style={{ minWidth: 0 }}><b style={{ fontSize: 13, overflowWrap: "anywhere" }}>{p.name}</b> <span className="tag g">OFFICIAL PRESET</span><span className="note"> · {p.plans ? `${count(p.plans, "plan")} in your bot` : "none of its plans are in your bot"}</span></div>
-        <div className="row" style={{ marginTop: 6, gap: 6 }}>
-          <button className="ib g" style={{ height: 36 }} aria-label={`Use official preset ${p.name}`} disabled={busy !== null || !p.plans} onClick={() => void applyOfficial(p)}><Busy on={busy === `official-${p.id}`}>Use</Busy></button>
-        </div></div>)}
-      <div className="note" style={{ marginTop: 4 }}>Official presets are made by the shop admin. Use sets their prices in your bot; a price never goes below your cost.</div>
-    </div> : null}
-    {presets.length ? presets.map((p) => <div key={p.id} style={{ borderTop: "1px solid rgba(255,255,255,.08)", padding: "8px 0" }}>
+    {presets.length ? presets.map((p) => <div key={p.id} style={{ borderTop: "1px solid var(--line)", padding: "8px 0" }}>
       <div style={{ minWidth: 0 }}><b style={{ fontSize: 13, overflowWrap: "anywhere" }}>{p.name}</b><span className="note"> · {count(p.plans, "plan")}</span></div>
       <div className="row" style={{ marginTop: 6, gap: 6 }}>
         <button className="ib g" style={{ height: 36 }} aria-label={`Use preset ${p.name}`} disabled={busy !== null} onClick={() => void use(p)}><Busy on={busy === `use-${p.id}`}>Use</Busy></button>

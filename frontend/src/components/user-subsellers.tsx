@@ -1,9 +1,11 @@
-import { Ban, Check, CircleDollarSign, KeyRound, Lock, Plus, RectangleHorizontal, Settings, Trash2, TrendingUp, User, Users, Wallet, type LucideIcon } from "lucide-react";
+import { Ic } from "@/components/icon";
+import { Ban, Check, CircleDollarSign, KeyRound, Lock, Plus, RectangleHorizontal, Settings, Trash2, TrendingUp, User, Wallet, type LucideIcon } from "lucide-react";
 import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
 import { useEffect, useState, type ReactNode } from "react";
 import { ListState, Pager, SaveSwitches, Toggle, amountInput, money, useAction, useAdmin, useAdminQuery, useSwitches, type Paged } from "@/components/admin/core";
 import { takeBackLimit } from "@/lib/sub-payment";
 import { PRESET_NAME_MAX, changedFromPreset, fillPrices, lowPlans, lowWarning, matchesPlan, presetName, presetPrices, shareCode, type Preset, type SavedPrice } from "@/lib/price-presets";
+import { UserPageHead } from "./user-portal-shared";
 import { SubPaymentCard } from "./user-sub-funds";
 
 export type SubSeller = {
@@ -128,9 +130,9 @@ export function PricesModal({ title, intro, path, others = [] }: { title: string
   if (ask) {
     return (
       <div className="ss-modal" data-testid="preset-update-prompt">
-        <h3>Update preset?</h3>
+        <h3><Ic n="refresh" /> Update preset?</h3>
         <p className="ss-intro">Prices saved. Do you also want to update the preset “{ask.name}” with these new prices?</p>
-        <div className="ss-foot"><button type="button" className="ss-line" disabled={busy} onClick={closeModal}>NO</button><button type="button" className="btn" disabled={busy} onClick={() => void updatePreset()}>YES, UPDATE</button></div>
+        <div className="ss-foot"><button type="button" className="ss-line" disabled={busy} onClick={closeModal}>NO</button><button type="button" className="btn" disabled={busy} onClick={() => void updatePreset()}><Ic n="check" /> Yes, update</button></div>
       </div>
     );
   }
@@ -147,12 +149,12 @@ export function PricesModal({ title, intro, path, others = [] }: { title: string
               <option value="">{saved.length ? "Use a saved preset…" : "No saved presets yet"}</option>
               {saved.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.plans} {item.plans === 1 ? "price" : "prices"})</option>)}
             </select>
-            {picked ? <button type="button" className="ss-line" disabled={busy} onClick={() => void removePreset()}>DELETE</button> : null}
+            {picked ? <button type="button" className="ss-line" disabled={busy} onClick={() => void removePreset()}><Ic n="trash" /> Delete</button> : null}
           </div>
           {pickedPreset?.share_code ? (
             <div className="ss-preset-row" data-testid="preset-code">
               <p className="ss-intro" style={{ alignSelf: "center" }}>Code: <b style={{ userSelect: "all", overflowWrap: "anywhere" }}>{pickedPreset.share_code}</b></p>
-              <button type="button" className="ss-line" onClick={() => copyCode(pickedPreset.share_code ?? "")}>COPY CODE</button>
+              <button type="button" className="ss-line" onClick={() => copyCode(pickedPreset.share_code ?? "")}>Copy code</button>
             </div>
           ) : null}
           {others.length ? (
@@ -163,12 +165,12 @@ export function PricesModal({ title, intro, path, others = [] }: { title: string
           ) : null}
           <div className="ss-preset-row">
             <input className="tx" aria-label="Preset name" placeholder="Preset name, like VIP Rates" maxLength={PRESET_NAME_MAX} value={name} onChange={(event) => setName(event.target.value)} />
-            <button type="button" className="ss-line" disabled={busy} onClick={() => void savePreset()}>SAVE PRESET</button>
+            <button type="button" className="ss-line" disabled={busy} onClick={() => void savePreset()}>Save preset</button>
           </div>
           <p className="ss-intro">A preset stays saved even when you delete a sub-seller. The same name again replaces it.</p>
           <div className="ss-preset-row">
             <input className="tx" aria-label="Preset code" placeholder="Paste a preset code, like SP-ABCDE23456" maxLength={40} autoComplete="off" autoCapitalize="characters" value={code} onChange={(event) => setCode(event.target.value)} />
-            <button type="button" className="ss-line" disabled={busy} onClick={() => void addShared()}>ADD PRESET</button>
+            <button type="button" className="ss-line" disabled={busy} onClick={() => void addShared()}>Add preset</button>
           </div>
           <p className="ss-intro">Every preset has its own code. Copy it and paste it here to get that preset. Nobody's price changes until you press SAVE ALL.</p>
         </div>
@@ -188,7 +190,7 @@ export function PricesModal({ title, intro, path, others = [] }: { title: string
           </div>
         </>
       ) : null}
-      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>CLOSE</button><button type="button" className="btn" disabled={busy || !rows?.length} onClick={() => void save()}>SAVE ALL</button></div>
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>Close</button><button type="button" className="btn" disabled={busy || !rows?.length} onClick={() => void save()}><Ic n="save" /> Save all</button></div>
     </div>
   );
 }
@@ -213,7 +215,7 @@ function BalanceModal({ sub, mine }: { sub: SubSeller; mine: string }) {
   }
   return (
     <div className="ss-modal ss-bal">
-      <h3>Balance - {sub.username}</h3>
+      <h3><Ic n="wallet" /> Balance - {sub.username}</h3>
       <div className="ss-tabs" role="group" aria-label="Direction">
         <button type="button" className={give ? "on g" : ""} aria-pressed={give} onClick={() => setDirection("give")}><Plus aria-hidden="true" /> Send</button>
         <button type="button" className={give ? "" : "on r"} aria-pressed={!give} onClick={() => setDirection("take")}>− Take back</button>
@@ -224,7 +226,7 @@ function BalanceModal({ sub, mine }: { sub: SubSeller; mine: string }) {
         <input id="ss-amount" className="tx" inputMode="decimal" placeholder="0.00" value={amount} onChange={(event) => setAmount(event.target.value)} />
         <button type="button" className="ss-max" onClick={() => setAmount((limit / 100).toFixed(2))}>MAX</button>
       </div>
-      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>CANCEL</button><button type="button" className="btn" disabled={busy} onClick={() => void send()}>{give ? "SEND" : "TAKE BACK"}</button></div>
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>Cancel</button><button type="button" className="btn" disabled={busy} onClick={() => void send()}>{give ? "Send" : "Take back"}</button></div>
     </div>
   );
 }
@@ -240,12 +242,12 @@ function AccessModal({ sub }: { sub: SubSeller }) {
   }, "Access saved");
   return (
     <div className="ss-modal">
-      <h3>Access for {sub.username}</h3>
+      <h3><Ic n="shield" /> Access for {sub.username}</h3>
       <p className="ss-intro">Choose what this sub-seller may use on their own.</p>
       <div className="sw"><span>API</span><Toggle label="API" {...switches.bind("apiEnabled", state.apiEnabled)} /></div>
       <div className="sw"><span>Add Funds</span><Toggle label="Add Funds" {...switches.bind("canAddFunds", state.canAddFunds)} /></div>
       <SaveSwitches switches={switches} />
-      <div className="ss-foot one"><button type="button" className="ss-line" onClick={closeModal}>CLOSE</button></div>
+      <div className="ss-foot one"><button type="button" className="ss-line" onClick={closeModal}>Close</button></div>
     </div>
   );
 }
@@ -260,10 +262,10 @@ function PasswordModal({ sub }: { sub: SubSeller }) {
   }
   return (
     <div className="ss-modal">
-      <h3>New password for {sub.username}</h3>
+      <h3><Ic n="key" /> New password for {sub.username}</h3>
       <p className="ss-intro">They are signed out everywhere and must use the new password.</p>
       <input className="tx" type="password" autoComplete="new-password" aria-label="New password" placeholder="New password" value={password} onChange={(event) => setPassword(event.target.value)} />
-      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>CLOSE</button><button type="button" className="btn" disabled={busy} onClick={() => void save()}>SAVE</button></div>
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>Close</button><button type="button" className="btn" disabled={busy} onClick={() => void save()}><Ic n="save" /> Save</button></div>
     </div>
   );
 }
@@ -276,9 +278,9 @@ function DeleteModal({ sub }: { sub: SubSeller }) {
   }
   return (
     <div className="ss-modal">
-      <h3>Delete {sub.username}?</h3>
+      <h3><Ic n="trash" /> Delete {sub.username}?</h3>
       <p className="ss-intro">Their remaining balance ({money(sub.balance_cents)}) returns to you. A sub-seller who has bought keys or made payments cannot be deleted; ban them instead.</p>
-      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>KEEP</button><button type="button" className="ss-danger" disabled={busy} onClick={() => void remove()}>YES, DELETE</button></div>
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>Keep</button><button type="button" className="ss-danger" disabled={busy} onClick={() => void remove()}>Yes, delete</button></div>
     </div>
   );
 }
@@ -295,10 +297,10 @@ function BanModal({ sub }: { sub: SubSeller }) {
   }
   return (
     <div className="ss-modal">
-      <h3>Ban {sub.username}?</h3>
+      <h3><Ic n="ban" /> Ban {sub.username}?</h3>
       <p className="ss-intro">They cannot sign in or buy until you unban them. Their balance and history are kept.</p>
       <textarea className="tx" aria-label="Ban reason" style={{ height: 80, padding: "10px 12px" }} maxLength={BAN_REASON_MAX} placeholder="Reason (they see this on the sign-in page)" value={reason} onChange={(event) => setReason(event.target.value)} />
-      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>CANCEL</button><button type="button" className="ss-danger" disabled={busy} onClick={() => void ban()}>BAN</button></div>
+      <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>Cancel</button><button type="button" className="ss-danger" disabled={busy} onClick={() => void ban()}>BAN</button></div>
     </div>
   );
 }
@@ -307,7 +309,7 @@ export function SubSellerCard({ sub, busy, on }: { sub: SubSeller; busy?: boolea
   const banned = sub.status === "banned";
   return (
     <div className="sub ss-sub" data-testid="sub-seller">
-      <div className="h"><I icon={User} /> <b>{sub.username}</b>{banned ? <span className="tag r">BANNED</span> : null}</div>
+      <div className="h"><I icon={User} /> <b>{sub.username}</b>{banned ? <span className="tag r">Banned</span> : null}</div>
       {banned && sub.ban_reason ? <div className="ss-facts"><span style={{ overflowWrap: "anywhere" }}><I icon={Ban} /> Reason: {sub.ban_reason}</span></div> : null}
       <div className="ss-facts"><span><I icon={Wallet} /> {money(sub.balance_cents)}</span><span><I icon={KeyRound} /> {sub.keys ?? 0} keys</span><span><I icon={TrendingUp} /> spent {money(sub.spent_cents ?? 0)}</span></div>
       <div className="ss-facts"><span><I icon={sub.api_enabled ? Check : Ban} /> API</span><span><I icon={sub.can_add_funds ? Check : Ban} /> Add Funds</span><span><I icon={CircleDollarSign} /> {pricingLabel(sub)}</span></div>
@@ -327,7 +329,7 @@ export function SubSellerCard({ sub, busy, on }: { sub: SubSeller; busy?: boolea
 }
 
 type ViewProps = {
-  allowed: boolean; list: SubSellerList | undefined; start: number; mine: string; busy?: boolean | undefined;
+  allowed: boolean | undefined; list: SubSellerList | undefined; start: number; mine: string; busy?: boolean | undefined;
   form: { username: string; password: string }; onForm: (form: { username: string; password: string }) => void;
   onCreate: () => void; onDefaults: () => void; on: SubActions; payment?: ReactNode;
 };
@@ -335,7 +337,7 @@ export function SubSellersView({ allowed, list, start, mine, busy, form, onForm,
   const earned = Number(list?.bonus_cents ?? 0);
   return (
     <>
-      <div className="page-t portal-title"><I icon={Users} /> Sub-Sellers</div>
+      <UserPageHead page="subs" />
       {allowed ? (
         <>
           <div className="card ss-card">
@@ -350,7 +352,7 @@ export function SubSellersView({ allowed, list, start, mine, busy, form, onForm,
           <div className="card ss-card">
             <h3><I icon={CircleDollarSign} /> Default price for all sub-sellers</h3>
             <p className="ss-text">Set one price per plan and every sub-seller pays it, unless you give someone a special price. It can't be lower than your own price.</p>
-            <button type="button" className="ss-line wide" onClick={onDefaults}>SET DEFAULT PRICES</button>
+            <button type="button" className="ss-line wide" onClick={onDefaults}>Set default prices</button>
           </div>
           <div className="card ss-card">
             <h3><I icon={Plus} /> Create Sub-Seller ({list?.total ?? 0}/{list?.max ?? SUB_SELLER_LIMIT})</h3>
@@ -359,11 +361,11 @@ export function SubSellersView({ allowed, list, start, mine, busy, form, onForm,
               <input className="tx" aria-label="Sub-seller password" type="password" placeholder="Password" autoComplete="new-password" value={form.password} onChange={(event) => onForm({ ...form, password: event.target.value })} />
             </div>
             <p className="ss-text">The new seller starts with <b className="g">${start}</b>, taken from your balance ({money(mine)}). You cannot take this first amount back later.</p>
-            <button type="button" className="btn" disabled={busy} onClick={onCreate}><I icon={Plus} plain /> CREATE</button>
+            <button type="button" className="btn" disabled={busy} onClick={onCreate}><I icon={Plus} plain /> Create</button>
           </div>
           {payment}
         </>
-      ) : <div className="note">Sub-Sellers is switched off for your account.</div>}
+      ) : allowed === false ? <div className="note">Sub-sellers are switched off for your account.</div> : null}
       {(list?.data ?? []).map((sub) => <SubSellerCard key={sub.id} sub={sub} busy={busy} on={on} />)}
     </>
   );
@@ -395,7 +397,7 @@ export function SubSellersPage() {
   return (
     <>
       <SubSellersView
-        allowed={Boolean(overview.data?.can_sub_sellers && !overview.data.parent_id)} list={subs.data} mine={mine} busy={busy}
+        allowed={overview.data ? overview.data.can_sub_sellers && !overview.data.parent_id : undefined} list={subs.data} mine={mine} busy={busy}
         start={overview.data?.settings.subSellerStartBalance ?? 0} form={form} payment={<SubPaymentCard />} onForm={setForm} onCreate={() => void create()} on={on}
         onDefaults={() => openModal(<PricesModal title="Default price for sub-sellers" intro="Every sub-seller pays this price, unless you give them a special price or switch “Your price” on for them. Not lower than your own price. Empty = normal price." path="/sub-sellers/default-prices" others={(subs.data?.data ?? []).filter((other) => (other.special_prices ?? 0) > 0)} />)}
       />

@@ -2,11 +2,14 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tan
 import { useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Ban, Box, CircleCheck, ClipboardList, Clock3, Coins, CreditCard, FileText, Inbox, KeyRound, Landmark, Pencil, Plug, Plus, RotateCcw, Save, Settings, Tag, Trash2, TriangleAlert, User, Users, Wallet, X, Zap, type LucideIcon } from "lucide-react";
+import { PAGE_ICONS } from "./page-icons";
+import { PageIcon } from "@/components/icon";
 import { adminApi, portalApi } from "@/lib/admin-auth.functions";
 
 export type PageId =
   | "a-home" | "a-users" | "a-prod" | "a-keys" | "a-dep" | "a-host" | "a-mgr"
-  | "a-api" | "a-src" | "a-reset" | "a-set" | "a-log" | "a-acct" | "a-cp" | "a-comp" | "a-notif" | "a-presets";
+  | "a-api" | "a-src" | "a-reset" | "a-set" | "a-log" | "a-acct" | "a-cp" | "a-comp" | "a-notif" | "a-price";
 export type IconName =
   | "key" | "save" | "api" | "gear" | "empty" | "price" | "deposit" | "user" | "clock" | "warn" | "users" | "box"
   | "reset" | "log" | "bank" | "coins" | "check" | "trash" | "plus" | "cross" | "edit" | "test" | "catalog" | "wallet";
@@ -25,8 +28,6 @@ type AdminContext = {
   connected: boolean;
   role: string;
   portal: boolean;
-  icons: Record<IconName, string>;
-  titles: Record<string, string>;
   go: (page: string) => void;
   call: <T>(method: Method, path: string, options?: { query?: Query; body?: unknown }) => Promise<T>;
   toast: (message: string, kind?: "ok" | "bad") => void;
@@ -44,8 +45,6 @@ export function AdminProvider(props: {
   connected: boolean;
   role: string;
   portal?: boolean;
-  icons: Record<IconName, string>;
-  titles: Record<string, string>;
   go: (page: string) => void;
   children: ReactNode;
 }) {
@@ -76,23 +75,31 @@ export function AdminProvider(props: {
     },
     [portal, sendAdmin, sendPortal, navigate],
   );
+  const open = modal !== null;
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setModal(null); };
+    const before = document.body.style.overflow;
+    document.body.style.overflow = "hidden";   // the page behind a pop-up stays where it was
+    window.addEventListener("keydown", close);
+    return () => { document.body.style.overflow = before; window.removeEventListener("keydown", close); };
+  }, [open]);
   useEffect(() => {
     document.addEventListener("focusin", keepFieldInView);
     return () => document.removeEventListener("focusin", keepFieldInView);
   }, []);
-  const { connected, role, icons, titles, go } = props;
+  const { connected, role, go } = props;
   const value = useMemo<AdminContext>(
-    () => ({ connected, role, portal, icons, titles, go, call, toast, openModal: setModal, closeModal: () => setModal(null) }),
-    [connected, role, portal, icons, titles, go, call, toast],
+    () => ({ connected, role, portal, go, call, toast, openModal: setModal, closeModal: () => setModal(null) }),
+    [connected, role, portal, go, call, toast],
   );
 
   return (
     <Context.Provider value={value}>
       {props.children}
-      <style>{MODAL_FIELDS_CSS}</style>
       <div id="toast" role="status" className={`${toastState.on ? "on" : ""} ${toastState.kind}`}>{toastState.message}</div>
       <div id="modal" role="presentation" className={modal ? "" : "hide"} onClick={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
-        {modal ? <div className="box" role="dialog" aria-modal="true" style={{ maxHeight: "min(86vh, 86dvh)", overflowY: "auto" }}>{modal}</div> : null}
+        {modal ? <div className="box" role="dialog" aria-modal="true">{modal}</div> : null}
       </div>
     </Context.Provider>
   );
@@ -135,25 +142,44 @@ export function useAction() {
   return { run, busy: mutation.isPending };
 }
 
-export function Ei({ n, p }: { n: IconName; p?: boolean }) {
-  const { icons } = useAdmin();
-  return <span className={p ? "ei p" : "ei"} dangerouslySetInnerHTML={{ __html: icons[n] }} />;
+const ICONS: Record<IconName, LucideIcon> = {
+  key: KeyRound, save: Save, api: Plug, gear: Settings, empty: Inbox, price: Tag, deposit: CreditCard, user: User, clock: Clock3, warn: TriangleAlert, users: Users, box: Box,
+  reset: RotateCcw, log: FileText, bank: Landmark, coins: Coins, check: CircleCheck, trash: Trash2, plus: Plus, cross: Ban, edit: Pencil, test: Zap, catalog: ClipboardList, wallet: Wallet,
+};
+export function Ei({ n }: { n: IconName; p?: boolean }) {
+  const Icon = ICONS[n];
+  return <span className="ei"><Icon aria-hidden="true" /></span>;
 }
 
+/** Every admin screen: its name in the menu and on the page, and one line on what it is for. */
+export const ADMIN_PAGES: Record<PageId, { title: string; text: string }> = {
+  "a-home": { title: "Home", text: "" },
+  "a-prod": { title: "Products", text: "What your shop sells: switch products on or off and add keys to your own stock." },
+  "a-price": { title: "Pricing", text: "Selling price = supplier price + your margin. A load never changes a margin." },
+  "a-src": { title: "Suppliers", text: "Where products and their prices come from." },
+  "a-keys": { title: "Orders and keys", text: "Orders waiting for you and every key sold." },
+  "a-users": { title: "Users", text: "Balance, access and prices of each account." },
+  "a-dep": { title: "Deposits", text: "Approve payments and record the ones you took by hand." },
+  "a-cp": { title: "Special prices", text: "Accounts that pay a price of their own. A special price is never below your cost." },
+  "a-comp": { title: "Complaints", text: "" },
+  "a-notif": { title: "Send notification", text: "" },
+  "a-host": { title: "Telegram bots", text: "Hosting plans, bot defaults and every hosted bot." },
+  "a-set": { title: "Settings", text: "Shop name, money rates and maintenance." },
+  "a-reset": { title: "Key reset", text: "Which products' keys a user may reset." },
+  "a-api": { title: "API use", text: "How much each account calls your API." },
+  "a-mgr": { title: "Managers", text: "Staff accounts that see only what you allow." },
+  "a-log": { title: "Activity log", text: "Who changed what, and when." },
+  "a-acct": { title: "Account and security", text: "Your password and two-step sign-in." },
+};
 export function PageHead({ page }: { page: PageId }) {
-  const { go, titles } = useAdmin();
-  return (
-    <>
-      <button className="back" onClick={() => go("a-home")}>‹ Control Center</button>
-      <div className="page-t" dangerouslySetInnerHTML={{ __html: titles[page] ?? "" }} />
-    </>
-  );
+  const { title, text } = ADMIN_PAGES[page];
+  return <header className="page-head"><h1><PageIcon icon={PAGE_ICONS[page]} />{title}</h1>{text ? <p>{text}</p> : null}</header>;
 }
 
 export function Empty({ icon = "empty", title, children }: { icon?: IconName; title: string; children?: ReactNode }) {
   return (
     <div className="empty">
-      <div style={{ fontSize: 34 }}><Ei n={icon} /></div>
+      <Ei n={icon} />
       <b>{title}</b>
       {children}
     </div>
@@ -164,18 +190,14 @@ export function Empty({ icon = "empty", title, children }: { icon?: IconName; ti
 export function ListState(props: { query: { isLoading: boolean; error: unknown; data: unknown }; empty: boolean; emptyTitle: string; emptyText?: ReactNode; icon?: IconName }) {
   const { connected } = useAdmin();
   if (!connected) return <Empty icon="warn" title="Server not connected">Nothing can be shown or saved until your server is deployed and its address is added.</Empty>;
-  if (props.query.isLoading) return <div className="note" style={{ textAlign: "center", padding: 20 }} role="status">Loading…</div>;
+  if (props.query.isLoading) return <div className="skeleton" role="status" aria-label="Loading"><i /><i /><i /></div>;
   if (props.query.error) return <Empty icon="warn" title="Could not load">{props.query.error instanceof Error ? props.query.error.message : "Try again."}</Empty>;
   if (props.empty) return <Empty icon={props.icon ?? "empty"} title={props.emptyTitle}>{props.emptyText}</Empty>;
   return null;
 }
 
-// Phone keyboards in pop-ups (owner's report 2026-12-21): a tap on a box must bring the keyboard up at once.
-// - touch-action: manipulation: the browser stops waiting for a second tap (double-tap zoom) before it focuses the box.
-// - 16px text on touch screens: below that iPhones zoom the page on focus, which moves the box away from the finger.
-// - the pop-up is sized by the visible screen (dvh), and the focused box is scrolled back into view once the keyboard is up.
-const MODAL_FIELDS_CSS = `#modal input, #modal textarea, #modal select, #modal button { touch-action: manipulation; }
-@media (pointer: coarse) { #modal input.tx, #modal textarea.tx, #modal select.tx, #modal .inp input { font-size: 16px; } }`;
+// Phone keyboards in pop-ups (owner's report 2026-12-21): the focused box is scrolled back into view once the keyboard is up.
+// The no-zoom text size and the touch rule are in src/styles/app.css.
 function keepFieldInView(event: FocusEvent) {
   const field = event.target;
   if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) || !field.closest("#modal")) return;
@@ -187,9 +209,9 @@ export function Modal({ title, children }: { title: ReactNode; children: ReactNo
   const { closeModal } = useAdmin();
   return (
     <>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-        <h3 style={{ margin: 0, flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
-        <button className="x" aria-label="Close" onClick={closeModal}>✕</button>
+      <div className="modal-head">
+        <h3>{title}</h3>
+        <button className="x" aria-label="Close" onClick={closeModal}><X aria-hidden="true" /></button>
       </div>
       {children}
     </>
@@ -244,13 +266,13 @@ export function useSwitches(send: (changes: [string, boolean][]) => Promise<unkn
     bind: (key: string, saved: boolean) => ({ on: changes[key] ?? saved, disabled: busy, onChange: (next: boolean) => flip(key, saved, next) }),
   };
 }
-/** Shows only while switches wait to be saved. `page` keeps it above the bottom menu of a full page. */
-export function SaveSwitches({ switches, page = false }: { switches: ReturnType<typeof useSwitches>; page?: boolean }) {
+/** Shows only while switches wait to be saved. */
+export function SaveSwitches({ switches }: { switches: ReturnType<typeof useSwitches> }) {
   if (!switches.count) return null;
   return (
-    <div className="row" data-testid="save-switches" style={{ position: "sticky", bottom: page ? "calc(72px + env(safe-area-inset-bottom, 0px))" : 0, zIndex: 5, marginTop: 10, padding: 8, borderRadius: 14, border: "1px solid var(--line)", background: "var(--card)" }}>
+    <div className="save-bar" data-testid="save-switches">
       <button type="button" className="btn ghost sm" disabled={switches.busy} onClick={switches.cancel}>Cancel</button>
-      <button type="button" className="btn sm" style={{ flex: 1 }} disabled={switches.busy} onClick={() => void switches.save()}>{switches.busy ? "SAVING…" : `SAVE CHANGES (${switches.count})`}</button>
+      <button type="button" className="btn sm" disabled={switches.busy} onClick={() => void switches.save()}>{switches.busy ? "Saving…" : `Save changes (${switches.count})`}</button>
     </div>
   );
 }
@@ -260,9 +282,9 @@ export function Pager({ page, total, limit, onPage }: { page: number; total: num
   if (pages <= 1) return null;
   return (
     <div className="row" style={{ margin: "10px 0" }}>
-      <button className="btn ghost sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>‹ Prev</button>
+      <button className="btn ghost sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button>
       <div className="note" style={{ textAlign: "center" }}>Page {page} of {pages}</div>
-      <button className="btn ghost sm" disabled={page >= pages} onClick={() => onPage(page + 1)}>Next ›</button>
+      <button className="btn ghost sm" disabled={page >= pages} onClick={() => onPage(page + 1)}>Next</button>
     </div>
   );
 }

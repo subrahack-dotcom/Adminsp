@@ -31,12 +31,12 @@ describe("Load products pop-up", () => {
     show();
     await waitFor(() => expect(screen.getByText("Drip Client")).toBeTruthy());
     expect(screen.getByText("0 of 3 selected")).toBeTruthy();
-    expect(screen.getByText(/3 plans · 📁 Games/)).toBeTruthy();
+    expect(screen.getAllByText((_, el) => /^3 plans · \s*Games/.test(el?.textContent ?? "")).length).toBeGreaterThan(0);
     expect(screen.getByText(/already in your bot/)).toBeTruthy();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: /LOAD/ }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Load/ }).disabled).toBe(true);
     fireEvent.click(box("Windows Key"));
     fireEvent.click(box("Drip Lite"));
-    fireEvent.click(screen.getByRole("button", { name: "LOAD 2 PRODUCTS" }));
+    fireEvent.click(screen.getByRole("button", { name: "Load 2 products" }));
     await waitFor(() => expect(mocks.closeModal).toHaveBeenCalled());
     expect(mocks.call).toHaveBeenLastCalledWith("POST", `${base}/ctl/products/load`, { body: { pids: ["p2", "p3"] } });
     expect(mocks.toast).toHaveBeenCalledWith("2 products loaded · 5 plan prices updated · 1 category added", "ok");
@@ -52,7 +52,7 @@ describe("Load products pop-up", () => {
     fireEvent.change(screen.getByLabelText("Search products to load"), { target: { value: "drip" } });
     fireEvent.click(box("Select all"));
     expect(screen.getByText("2 of 3 selected")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "LOAD 2 PRODUCTS" }));
+    fireEvent.click(screen.getByRole("button", { name: "Load 2 products" }));
     await waitFor(() => expect(mocks.closeModal).toHaveBeenCalled());
     expect(mocks.call).toHaveBeenLastCalledWith("POST", `${base}/ctl/products/load`, { body: { pids: ["p1", "p3"] } });
   });
@@ -69,7 +69,7 @@ describe("Load products pop-up", () => {
     show();
     await waitFor(() => expect(screen.getByText("Drip Client")).toBeTruthy());
     expect(screen.getAllByTestId("new-product").map((t) => t.parentElement?.textContent?.replace(/\d+ plan.*/, ""))).toEqual(["Drip Client NEW"]);
-    expect(screen.getAllByTestId("price-move").map((t) => t.parentElement?.textContent?.replace(/\d+ plan.*/, ""))).toEqual(["Windows Key ▲ PRICE INCREASE", "Drip Lite ▼ PRICE DECREASE"]);
+    expect(screen.getAllByTestId("price-move").map((t) => t.parentElement?.textContent?.replace(/\d+ plan.*/, ""))).toEqual(["Windows Key  Price up", "Drip Lite  Price down"]);
   });
   it("shows no NEW tag on a first Load, when nothing is in the bot yet", async () => {
     mocks.call.mockImplementation(async (method: string, path: string) => (path.endsWith("/ctl/settings") ? { api_auto: false, direct_on: false, direct_allowed: false }
@@ -84,8 +84,8 @@ describe("Load products pop-up", () => {
     await waitFor(() => expect(screen.getByText(/API key is not set/)).toBeTruthy());
     expect(mocks.call).toHaveBeenCalledTimes(1);
   });
-  it("words the result for one product and for prices that already match", () => {
-    expect(loadedText({ products: 1, added: 0 })).toBe("1 product loaded · prices already match");
+  it("words the result for one product and for prices the owner already has", () => {
+    expect(loadedText({ products: 1, added: 0 })).toBe("1 product loaded · your prices kept");
     expect(loadedText({ products: 4, added: 1, categories_added: 2 })).toBe("4 products loaded · 1 plan price updated · 2 categories added");
   });
 });

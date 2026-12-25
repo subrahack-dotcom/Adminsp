@@ -120,13 +120,10 @@ test('unmapped providers and insufficient balances never send to upstream or res
   await assert.rejects(placeOrder(h.pool,h.req,h.body,fetcher),/Insufficient balance/);
   assert.equal(calls,0);assert.equal(Number((await h.pool.query('SELECT count(*) FROM purchase_orders')).rows[0].count),0);
 });
-test('a sale below the supplier cost is refused before anything is charged or ordered',{skip:!REAL},async()=>{
+test('a price that fell below the supplier cost is charged at that cost, never less',{skip:!REAL},async()=>{
   const h=await setup();let calls=0;const fetcher=async()=>{calls++;return response({keys:['X']});};
   await h.pool.query('UPDATE product_plans SET cost_cents=300 WHERE id=$1',[h.product.plans[0].id]);   // costs $3.00, sells at $2.50
-  await assert.rejects(placeOrder(h.pool,h.req,h.body,fetcher),/unavailable at your price/);
-  assert.equal(calls,0);assert.equal(await h.balance(),1000);
-  await h.pool.query('UPDATE product_plans SET cost_cents=250 WHERE id=$1',[h.product.plans[0].id]);   // at cost is allowed
-  assert.equal((await placeOrder(h.pool,h.req,h.body,fetcher)).status,'completed');assert.equal(calls,1);
+  assert.equal((await placeOrder(h.pool,h.req,h.body,fetcher)).status,'completed');assert.equal(calls,1);assert.equal(await h.balance(),700);
 });
 test('a key the supplier generated is saved even when finishing the order fails, and can then only be delivered, never refunded',{skip:!REAL},async()=>{
   const h=await setup();

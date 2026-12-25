@@ -1,8 +1,7 @@
-
-
 import { type KeyboardEvent as ReactKeyboardEvent } from "react";
 
-import { PortalIcon as Ei, type PortalIconName } from "./user-portal-icons";
+import { portalIcon, type PortalIconName } from "./user-portal-icons";
+import { PageIcon } from "@/components/icon";
 
 import { useAdminQuery } from "@/components/admin/core";
 
@@ -34,17 +33,17 @@ export type Overview = {
   };
 };
 export const PAGE_META: Record<UserPageId, { title: string; icon: PortalIconName }> = {
-  home: { title: "Statistics", icon: "statistics" },
-  shop: { title: "Generate Keys", icon: "key" },
-  purchases: { title: "Key History", icon: "log" },
-  transactions: { title: "Balance Transaction History", icon: "bank" },
-  reset: { title: "Reset License Key", icon: "reset" },
-  hosting: { title: "Bot Hosting", icon: "hosting" },
-  funds: { title: "Add Balance", icon: "deposit" },
-  subs: { title: "Sub-Sellers", icon: "users" },
+  home: { title: "Home", icon: "home" },
+  shop: { title: "Buy keys", icon: "key" },
+  purchases: { title: "Key history", icon: "log" },
+  transactions: { title: "Transactions", icon: "bank" },
+  reset: { title: "Reset a key", icon: "reset" },
+  hosting: { title: "Telegram bot", icon: "hosting" },
+  funds: { title: "Add funds", icon: "deposit" },
+  subs: { title: "Sub-sellers", icon: "users" },
   api: { title: "API Access", icon: "api" },
-  account: { title: "Account & Security", icon: "gear" },
-  complaints: { title: "Complain to Admin", icon: "complain" },
+  account: { title: "Account and security", icon: "gear" },
+  complaints: { title: "Complain to admin", icon: "complain" },
 };
 export const isUserPage = (page: string): page is UserPageId => page in PAGE_META;
 /** A list entry that works by tap, Enter or Space. */
@@ -55,11 +54,11 @@ export const pressable = (press: () => void) => ({
 export const useOverview = () => useAdminQuery<Overview>("/overview");
 
 export function UserPageHead({ page }: { page: UserPageId }) {
-  const meta = PAGE_META[page];
-  return <div className="page-t portal-title"><Ei n={meta.icon} /> {meta.title}</div>;
+  return <header className="page-head"><h1><PageIcon icon={portalIcon(PAGE_META[page].icon)} />{PAGE_META[page].title}</h1></header>;
 }
 
-export type Stats = { totalKeys: number; apiKeys: number; dashboardKeys: number; products: { id: string; name: string; keys: number }[]; usage: { day: string; calls: number; limited: number }[]; lastCall?: { at: string; ip: string | null } | null };
+/** keysToday, the two profits (bonus earned from sub-sellers) and the two spends (paid for own keys) come from a server of 2026-12-25.user-profit-1 or newer. */
+export type Stats = { totalKeys: number; keysToday?: number; profitCents?: string; profitTodayCents?: string; spentCents?: string; spentTodayCents?: string; apiKeys: number; dashboardKeys: number; products: { id: string; name: string; keys: number }[]; usage: { day: string; calls: number; limited: number }[]; lastCall?: { at: string; ip: string | null } | null };
 export const useStats = () => useAdminQuery<Stats>("/stats");
 export const copy = (text: string, toast: (m: string, t?: "ok" | "bad") => void) => void navigator.clipboard?.writeText(text).then(() => toast("Copied", "ok"), () => toast("Could not copy", "bad"));
 

@@ -4,8 +4,7 @@ import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
-import { relinkPresetPrices } from '../master-presets.js';
-import { freeName, matchShared, readShareCode, shareInput, sharedPrices, withCodes } from '../preset-share.js';
+import { freeName, matchShared, readShareCode, relinkPresetPrices, shareInput, sharedPrices, withCodes } from '../preset-share.js';
 import { ownPrices, tellPriceChange } from '../shop-news.js';
 import { hashPassword } from '../security.js';
 import { subPaymentSettingsRoutes, takeBackLimit } from '../sub-funds.js';
@@ -34,7 +33,7 @@ export function subSellersRouter(pool) {
     const rows = await db.query(`SELECT pl.*,pr.name AS product_name FROM product_plans pl JOIN products pr ON pr.id=pl.product_id
       WHERE pr.active=true AND pr.disabled=false AND pl.disabled=false
       AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id=$1)
-      ORDER BY pr.created_at DESC,pr.id,pl.position,pl.created_at`, [me.id]);
+      ORDER BY pr.created_at DESC,pr.id,pl.position,pl.cost_cents,pl.created_at`, [me.id]);
     return rows.rows.map(plan => ({ plan, own: quote(plan).price }));
   }
   async function listPrices(db, me, table, ownerId) {

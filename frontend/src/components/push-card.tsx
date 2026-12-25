@@ -1,5 +1,6 @@
+import { Ic } from "@/components/icon";
 import { useCallback, useEffect, useState } from "react";
-import { useAdmin, useAdminQuery } from "@/components/admin/core";
+import { Modal, useAdmin, useAdminQuery } from "@/components/admin/core";
 import { ADMIN_INBOX_BASE, NOTICES_BASE } from "@/lib/notifications";
 import { PUSH_WORKER, keyBytes, pushNote, pushPath, pushSupport, sameBytes, subscriptionBody, type PushState } from "@/lib/push";
 
@@ -7,32 +8,16 @@ const support = () =>
   pushSupport({ worker: "serviceWorker" in navigator, manager: "PushManager" in window, permission: "Notification" in window ? Notification.permission : null });
 const current = async () => (await navigator.serviceWorker.getRegistration(PUSH_WORKER))?.pushManager.getSubscription() ?? null;
 
-const ASK_CSS = `.push-ask { text-align: center; }
-.push-ask .push-sym { width: 76px; height: 76px; margin: 4px auto 12px; display: grid; place-items: center; border-radius: 50%; font-size: 40px; line-height: 1; background: rgba(245,158,11,.22); border: 2px solid #f59e0b; box-shadow: rgba(245,158,11,.55) 0 0 22px; animation: push-ring 1.6s ease-in-out infinite; }
-.push-ask h3 { margin: 0 0 8px; }
-.push-ask ul { list-style: none; margin: 12px 0 0; padding: 0; text-align: left; display: grid; gap: 8px; }
-.push-ask li { display: flex; gap: 8px; align-items: flex-start; line-height: 1.35; }
-.push-ask .btn { width: 100%; margin-top: 10px; }
-@keyframes push-ring { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-12deg); } 40% { transform: rotate(10deg); } 60% { transform: rotate(-6deg); } 80% { transform: rotate(4deg); } }
-@media (prefers-reduced-motion: reduce) { .push-ask .push-sym { animation: none; } }`;
-
 /** Our own pop-up before the browser's question: it says what will come and that the next step is the browser's "Allow". */
 function AskPush({ onAllow, onLater }: { onAllow: () => void; onLater: () => void }) {
   return (
-    <div className="push-ask" data-testid="push-ask">
-      <style>{ASK_CSS}</style>
-      <div className="push-sym" aria-hidden="true">🔔</div>
-      <h3>Allow notifications</h3>
-      <div className="note">Get every update on this device, even when the site is closed.</div>
-      <ul>
-        <li><span aria-hidden="true">💰</span><span>Price goes up or down</span></li>
-        <li><span aria-hidden="true">🆕</span><span>A new product is added</span></li>
-        <li><span aria-hidden="true">📢</span><span>Messages and other alerts</span></li>
-      </ul>
-      <div className="note" style={{ marginTop: 12 }}>Your browser will ask next. Tap <b>Allow</b> there.</div>
-      <button className="btn" onClick={onAllow}>✅ ALLOW</button>
-      <button className="btn ghost" onClick={onLater}>NOT NOW</button>
-    </div>
+    <Modal title="Allow notifications">
+      <div data-testid="push-ask">
+        <p className="note">Price changes, new products and messages reach this device, even when the site is closed.</p>
+        <p className="note" style={{ marginTop: 8 }}>Your browser asks next. Tap <b>Allow</b> there.</p>
+        <div className="row" style={{ marginTop: 14 }}><button className="btn ghost sm" onClick={onLater}>Not now</button><button className="btn sm" onClick={onAllow}><Ic n="bell" /> Allow</button></div>
+      </div>
+    </Modal>
   );
 }
 
@@ -107,10 +92,10 @@ export function PushCard() {
 
   return (
     <div className="card" data-testid="push-card">
-      <h3>🔔 Browser notifications</h3>
+      <h3><Ic n="bell" /> Browser notifications</h3>
       <div className="note" role="status">{pushNote(state)}</div>
-      {state === "on" ? <button className="btn ghost sm" style={{ marginTop: 10 }} disabled={busy} onClick={() => void turnOff()}>TURN OFF ON THIS BROWSER</button> : null}
-      {state === "off" || state === "blocked" ? <button className="btn" style={{ marginTop: 10 }} disabled={busy} onClick={() => openModal(<AskPush onAllow={() => { closeModal(); void turnOn(); }} onLater={closeModal} />)}>ALLOW NOTIFICATIONS</button> : null}
+      {state === "on" ? <button className="btn ghost sm" style={{ marginTop: 10 }} disabled={busy} onClick={() => void turnOff()}>Turn off on this browser</button> : null}
+      {state === "off" || state === "blocked" ? <button className="btn" style={{ marginTop: 10 }} disabled={busy} onClick={() => openModal(<AskPush onAllow={() => { closeModal(); void turnOn(); }} onLater={closeModal} />)}>Allow notifications</button> : null}
     </div>
   );
 }

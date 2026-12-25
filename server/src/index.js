@@ -65,7 +65,7 @@ try {
   };
   const webPayTimer = setInterval(checkWebPayments, 2000);
   webPayTimer.unref();
-  // Automatic Load: asked every minute, done once every 30 minutes (the time of the last round is kept in the database,
+  // Automatic Load: asked every minute, done once every 15 minutes (the time of the last round is kept in the database,
   // so a restart neither skips nor repeats one).
   let loading = 0;
   const autoLoad = async () => {

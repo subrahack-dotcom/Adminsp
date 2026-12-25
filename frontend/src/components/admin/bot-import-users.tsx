@@ -47,7 +47,7 @@ export function ImportUsersModal({ bot }: { bot: { id: string; name: string } })
           <input className="tx" type="file" accept=".db,.sqlite,.sqlite3" aria-label="Old bot backup file" style={{ height: "auto", padding: 8 }} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           <span className="lbl" style={{ marginTop: 10 }}>Or its PostgreSQL address</span>
           <input className="tx" type="password" disabled={file !== null} autoComplete="off" aria-label="Old bot database address" placeholder="postgresql://user:password@host:5432/db" value={url} onChange={(e) => setUrl(e.target.value)} />
-          <button className="btn" style={{ marginTop: 10 }} disabled={busy} onClick={() => void go()}>{busy ? "BRINGING USERS…" : "BRING USERS"}</button>
+          <button className="btn" style={{ marginTop: 10 }} disabled={busy} onClick={() => void go()}>{busy ? "Bringing users…" : "Bring users"}</button>
         </>
       )}
     </Modal>

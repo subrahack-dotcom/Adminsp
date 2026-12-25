@@ -1,3 +1,4 @@
+import { Ic } from "@/components/icon";
 import { useState } from "react";
 import { useAdmin, useAdminQuery } from "@/components/admin/core";
 import { FIELD_HELP, notifyPreview, notifyProblem, tidyButtons, type NotifyConfig } from "@/lib/purchase-notify";
@@ -36,7 +37,7 @@ function NotifyForm({ base, data, shop }: { base: string; data: NotifyData; shop
     toast(said || done, said ? "bad" : "ok");
   }
   return <>
-    <div className="card"><h3>{em("📣")} Purchase message</h3>
+    <div className="card"><h3><Ic n="chat" /> Purchase message</h3>
       <div className="note" style={{ marginBottom: 8 }}>Sent each time a customer gets a key in your bot. A waiting, failed or refunded order is never announced, and the full key is never shown: only its last 3 characters can appear.</div>
       <textarea className="tx" maxLength={1000} aria-label="Purchase message" style={{ minHeight: 140, paddingTop: 10 }} value={c.text} onChange={(e) => set({ text: e.target.value })} />
       <div className="note" style={{ textAlign: "right", margin: "4px 0 8px" }}>{c.text.length} / 1000</div>
@@ -49,22 +50,22 @@ function NotifyForm({ base, data, shop }: { base: string; data: NotifyData; shop
         <ButtonsPreview buttons={c.buttons} style={{ marginTop: 10 }} /></div>
     </div>
     <ButtonsEditor buttons={c.buttons} max={data.max_buttons} colors={data.button_colors ?? []} onChange={(buttons) => set({ buttons })} />
-    <div className="card"><h3>{em("👥")} Where it is sent</h3>
+    <div className="card"><h3><Ic n="send" /> Where it is sent</h3>
       <Switch label="Broadcast to all bot users" note="Every user of your bot gets the message, except the buyer." on={c.broadcast_on} onChange={(on) => set({ broadcast_on: on })} />
       <Switch label="Send to a group or topic" note="One message in your Telegram group, or in one topic of it." on={c.group_on} onChange={(on) => set({ group_on: on })} />
       {data.can_test_me ? <><button className="ib" style={{ marginTop: 10, height: 38, padding: "0 12px" }} disabled={busy !== null || !saved || !c.text.trim()} onClick={() => void test("testme", "/ctl/notify/test-me", "Test message sent to your bot admin Telegram")}>
-        <Busy on={busy === "testme"} text="SENDING">Send a test message to me only</Busy></button>
+        <Busy on={busy === "testme"} text="Sending">Send a test message to me only</Busy></button>
       <div className="note" style={{ marginTop: 6 }}>Shows how the broadcast looks. It goes only to the bot admin's Telegram, no user gets it.</div></> : null}
       <span className="lbl" style={{ marginTop: 10 }}>Group ID</span><input className="tx" aria-label="Group ID" autoCapitalize="off" autoComplete="off" maxLength={64} placeholder="-1001234567890" value={c.group_chat} onChange={(e) => set({ group_chat: e.target.value })} />
       <span className="lbl">Topic ID (only for a group with topics)</span><input className="tx" aria-label="Topic ID" inputMode="numeric" maxLength={10} placeholder="Leave empty for the whole group" value={c.group_topic} onChange={(e) => set({ group_topic: e.target.value })} />
       <div className="note" style={{ marginTop: 8 }}>How to find them: add your bot to the group, then send <b>/id</b> in the group (inside the topic, if you use one) from your bot admin account. The bot replies with the Group ID and Topic ID. The bot must be allowed to send messages there.</div>
       <button className="ib" style={{ marginTop: 10, height: 38, padding: "0 12px" }} disabled={busy !== null || !saved || !c.group_chat.trim()} onClick={() => void test("test", "/ctl/notify/test", "Test message sent to the group")}>
-        <Busy on={busy === "test"} text="SENDING">Send a test message to the group</Busy></button>
-      {!saved ? <div className="note" style={{ marginTop: 6, color: "#fcd34d" }}>Not saved yet. Press Save purchase notifications below, then you can send a test.</div> : null}
-      {warning ? <div className="note" role="alert" style={{ color: "#fca5a5", marginTop: 6 }}>{warning}</div> : null}
+        <Busy on={busy === "test"} text="Sending">Send a test message to the group</Busy></button>
+      {!saved ? <div className="note" style={{ marginTop: 6, color: "var(--warn)" }}>Not saved yet. Press Save purchase notifications below, then you can send a test.</div> : null}
+      {warning ? <div className="note" role="alert" style={{ color: "var(--bad)", marginTop: 6 }}>{warning}</div> : null}
       {!c.broadcast_on && !c.group_on ? <div className="note" style={{ marginTop: 6 }}>Both switches are off: a real purchase is not announced anywhere.</div> : null}
     </div>
-    <button className="btn" disabled={busy !== null} onClick={() => void save()}><Busy on={busy === "save"} text="SAVING">{em("💾 Save purchase notifications")}</Busy></button>
+    <button className="btn" disabled={busy !== null} onClick={() => void save()}><Busy on={busy === "save"} text="Saving">{em("💾 Save purchase notifications")}</Busy></button>
     <RecentSends title="Last real purchase messages" rows={data.recent ?? []} problem={lastSaleLine(data.last_sale, "purchase message")} label={(kind) => (kind === "group" ? "To the group" : "To all bot users")}
       empty="No real purchase has been announced yet. A message is made only when a customer gets a key after you switched a destination on and saved. The buyer does not get the broadcast, so buying with your own account shows you nothing." />
   </>;
@@ -74,6 +75,6 @@ function NotifyForm({ base, data, shop }: { base: string; data: NotifyData; shop
 export function NotifyTab({ base, shop }: { base: string; shop: string }) {
   const q = useAdminQuery<NotifyData>(`${base}/ctl/notify`);
   if (!q.data) return q.error ? <LoadError error={q.error} /> : <Loading />;
-  if (!q.data.allowed) return <div className="card"><h3>{em("📣")} Purchase notifications</h3><div className="note">This is not open for your bot yet. Ask the admin to turn it on.</div></div>;
+  if (!q.data.allowed) return <div className="card"><h3><Ic n="bell" /> Purchase notifications</h3><div className="note">This is not open for your bot yet. Ask the admin to turn it on.</div></div>;
   return <NotifyForm base={base} data={q.data} shop={shop} />;
 }

@@ -1,3 +1,4 @@
+import { Ic } from "@/components/icon";
 import { formText } from "@/lib/json";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -7,26 +8,10 @@ import { COMPLAINT, guestDraft, ticketLogin, type GuestKey, type GuestTicket } f
 import { guestChat, guestStart } from "@/lib/guest-complaint.functions";
 import { clearGuestKey, loadGuestKey, saveGuestKey } from "@/lib/guest-ticket-store";
 
-// Classes the sign-in page's stylesheet does not carry; scoped to this window so the dashboards are untouched.
 const CSS = `
-.gc { color: var(--txt); font-size: 14px; }
-.gc .note { color: var(--mut); font-size: 12px; line-height: 1.45; }
-.gc .tag { border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .4px; padding: 3px 10px; border: 1px solid var(--line); white-space: nowrap; }
-.gc .tag.g { color: var(--ok); border-color: var(--ok); }
-.gc .tag.s { color: var(--mut); }
-.gc .h2 { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
-.gc h3 { font-size: 15px; font-weight: 700; margin: 0; }
-.gc .sub { padding: 9px 11px; border-radius: 14px; }
-.gc label { color: var(--acc2); display: block; font-size: 12px; letter-spacing: .4px; margin: 10px 0 5px; text-transform: uppercase; }
-.gc input.tx, .gc textarea.tx { color: var(--txt); }
-.gc textarea.tx { height: 96px; padding: 10px 12px; resize: vertical; }
-/* Same bronze as the Sign In button. */
-.gc .btn { width: 100%; height: 46px; border-radius: 13px; font-size: 14px; letter-spacing: .6px; display: flex; align-items: center; justify-content: center; color: #fff;
-  background: linear-gradient(90deg, rgb(106,52,16) 0%, rgb(168,91,35) 24%, rgb(220,141,62) 52%, rgb(168,91,35) 78%, rgb(106,52,16) 100%);
-  border: 1px solid var(--site-import-primary); text-shadow: rgba(0,0,0,0.45) 0px 1px 2px; }
-.gc .btn:disabled { opacity: .7; }
-.gc .lnk { background: none; border: 0; color: var(--acc2); cursor: pointer; font-size: 13px; padding: 10px 0 0; text-decoration: underline; width: 100%; }
-.gc code { color: var(--acc2); font-size: 12px; overflow-wrap: anywhere; user-select: all; }
+.gc label { display: block; margin: 12px 0 6px; color: var(--mut); font-size: 13px; font-weight: 600; }
+.gc .lnk { width: 100%; margin-top: 10px; }
+.gc code { color: var(--acc); font-size: 13px; overflow-wrap: anywhere; user-select: all; }
 `;
 
 /** The sign-in page's complaint window for someone without an account: start a ticket, or open an earlier one, then chat with the admin. */
@@ -127,12 +112,12 @@ export default function GuestComplaint({ onClose }: { onClose: () => void }) {
   const t = ticket.data;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-[10px] sm:items-center" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-(--veil) p-[10px] sm:items-center" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <style>{CSS}</style>
-      <div className="gc flex max-h-[92dvh] w-full max-w-[440px] flex-col rounded-[20px] border-[1.5px] border-solid border-[#7a4a26] bg-[#150c05] shadow-[0_0_40px_rgba(0,0,0,0.8)]" role="dialog" aria-modal="true" aria-labelledby="gc-title">
-        <div className="flex items-center gap-[10px] border-0 border-b border-solid border-[#543e2c] px-[16px] py-[12px]">
-          <h2 id="gc-title" className="min-w-0 flex-1 text-[16px] font-bold text-[#f0c27d]">Complain to Admin</h2>
-          <button type="button" aria-label="Close" onClick={onClose} className="h-[32px] w-[32px] cursor-pointer rounded-[9px] border border-solid border-[#7a4a26] bg-[#231910] text-[16px] text-[#f0c27d]">✕</button>
+      <div className="gc flex max-h-[92dvh] w-full max-w-[440px] flex-col rounded-[20px] border border-border bg-card" role="dialog" aria-modal="true" aria-labelledby="gc-title">
+        <div className="flex items-center gap-[10px] border-0 border-b border-solid border-border px-[16px] py-[12px]">
+          <h2 id="gc-title" className="min-w-0 flex-1 text-[16px] font-bold text-foreground"><Ic n="help" /> Complain to Admin</h2>
+          <button type="button" aria-label="Close" onClick={onClose} className="x">✕</button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-[14px]">
           {!ready ? null : key ? (
@@ -142,13 +127,13 @@ export default function GuestComplaint({ onClose }: { onClose: () => void }) {
                   <div className="note">Hello {t.guest_name}. Only the main admin reads this chat. Keep this window open or come back later: the admin's answer shows here.</div>
                 </ThreadView>
                 <TicketKey ticket={key} />
-                {t.status === "closed" ? <button type="button" className="btn" onClick={() => leave()}>START A NEW TICKET</button> : null}
+                {t.status === "closed" ? <button type="button" className="btn" onClick={() => leave()}><Ic n="plus" /> Start a new ticket</button> : null}
               </>
             ) : ticket.error ? (
               <div className="card">
                 <b>Could not load your ticket</b>
                 <div className="note" style={{ margin: "6px 0 10px" }}>{ticket.error.message}</div>
-                <button type="button" className="btn" onClick={() => void ticket.refetch()}>TRY AGAIN</button>
+                <button type="button" className="btn" onClick={() => void ticket.refetch()}><Ic n="refresh" /> Try again</button>
               </div>
             ) : (
               <div className="note" style={{ textAlign: "center", padding: 20 }} role="status">Opening your ticket…</div>
@@ -164,7 +149,7 @@ export default function GuestComplaint({ onClose }: { onClose: () => void }) {
               <input className="tx" id="gc-phone" name="phone" maxLength={COMPLAINT.phoneMax} inputMode="tel" autoComplete="tel" />
               <label htmlFor="gc-body">What happened?</label>
               <textarea className="tx" id="gc-body" name="body" maxLength={COMPLAINT.bodyMax} placeholder="Who, what you paid, when, and what went wrong." />
-              <button className="btn" style={{ marginTop: 12 }} type="submit" disabled={startTicket.isPending}>{startTicket.isPending ? "STARTING…" : "START TICKET CHAT"}</button>
+              <button className="btn" style={{ marginTop: 12 }} type="submit" disabled={startTicket.isPending}>{startTicket.isPending ? "Starting…" : <><Ic n="chat" /> Start ticket chat</>}</button>
               <button type="button" className="lnk" onClick={() => { setView("have"); setError(""); }}>I already have a ticket</button>
             </form>
           ) : (
@@ -174,11 +159,11 @@ export default function GuestComplaint({ onClose }: { onClose: () => void }) {
               <input className="tx" id="gc-number" name="number" inputMode="numeric" maxLength={13} placeholder="for example 12" />
               <label htmlFor="gc-secret">Secret</label>
               <input className="tx" id="gc-secret" name="secret" maxLength={80} placeholder="ct_…" autoCapitalize="off" autoComplete="off" spellCheck={false} />
-              <button className="btn" style={{ marginTop: 12 }} type="submit" disabled={openTicket.isPending}>{openTicket.isPending ? "OPENING…" : "OPEN MY TICKET"}</button>
+              <button className="btn" style={{ marginTop: 12 }} type="submit" disabled={openTicket.isPending}>{openTicket.isPending ? "Opening…" : <><Ic n="ticket" /> Open my ticket</>}</button>
               <button type="button" className="lnk" onClick={() => { setView("new"); setError(""); }}>Start a new ticket instead</button>
             </form>
           )}
-          <div className="mt-[10px] min-h-[16px] text-center text-[13px] text-[#ff9a8a]" role="alert">{error}</div>
+          <div className="mt-[10px] min-h-[16px] text-center text-[13px] text-(--bad)" role="alert">{error}</div>
         </div>
       </div>
     </div>
@@ -198,7 +183,7 @@ function TicketKey({ ticket }: { ticket: GuestKey }) {
   }
   return (
     <div className="card">
-      <div className="h2"><h3>Your ticket details</h3><button type="button" className="tag" style={{ cursor: "pointer", background: "none", color: "var(--acc2)" }} onClick={() => void copy()}>{copied ? "COPIED" : "COPY"}</button></div>
+      <div className="h2"><h3><Ic n="ticket" /> Your ticket details</h3><button type="button" className="tag" style={{ cursor: "pointer", background: "none", color: "var(--acc2)" }} onClick={() => void copy()}>{copied ? "Copied" : "Copy"}</button></div>
       <div className="note">Saved in this browser. To open this chat on another phone, choose "I already have a ticket" and enter these. Do not share the secret with anyone.</div>
       <div style={{ marginTop: 8 }}>Ticket ID: <code data-testid="ticket-number">{ticket.number}</code></div>
       <div>Secret: <code data-testid="ticket-secret">{ticket.token}</code></div>
