@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { tidyReply } from './supplier-reply.js';
 import { z } from 'zod';
 import { transaction } from './db/pool.js';
 import { ApiError } from './errors.js';
@@ -28,12 +29,16 @@ const AUTO_REFUND = { stock: { state: NO_STOCK, note: 'Refunded automatically: o
 /** Why an order is still waiting, in words the main admin can act on, with the supplier's own answer when it gave one. */
 export function pendingReason(row) {
   const why = waitingWhy(row);
+  // The full answer (supplier_reply) already holds the supplier's sentence.
+  if (row.supplier_reply && String(row.upstream_state ?? '') === 'uncertain') return why;
   return why && row.supplier_message ? `${why} Supplier answered: "${row.supplier_message}"` : why;
 }
 function waitingWhy(row) {
   if (row.status !== 'pending') return '';
   const state = String(row.upstream_state ?? '');
   if (state === 'delivered') return 'Key received from the supplier, but finishing the order failed. Complete it with the saved key.';
+  // Owner's rule (2026-12-26): the main admin reads what really came back, not a general "timeout". Orders from before 075 have none.
+  if (state === 'uncertain' && row.supplier_reply) return `The supplier gave no key. What came back: ${row.supplier_reply} · Check the supplier account before settling.`;
   if (state === 'uncertain') return 'Supplier timeout or unclear answer (no clear reply within 60s). Check the supplier account before settling.';
   if (row.guild_id && row.upstream_launch_id) return `Glory launch awaiting confirmation (supplier state: ${state || 'unknown'})`;
   if (!state) return Date.now() - new Date(row.created_at).getTime() < 90000 ? 'The request to the supplier is still in flight.' : 'No answer was recorded from the supplier. Awaiting manual key assignment.';
@@ -116,6 +121,8 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
       else {
         // Glory remains pending even for upstream done/failed/refunded until the owner reviews it.
         const launch = data?.launch;
+        // An answer that says yes but holds neither a key nor a launch: kept as it came, for the main admin.
+        if (!launch) await pool.query('UPDATE purchase_orders SET supplier_reply=$2 WHERE id=$1', [row.id, tidyReply(`Answered OK, but no key was in it: ${JSON.stringify(data ?? null)}`, [reserved.cfg?.token, reserved.cfg?.apiKey, reserved.cfg?.masterKey])]).catch(() => {});
         await pool.query(`UPDATE purchase_orders SET delivery=$2,upstream_state=$3,upstream_launch_id=$4,updated_at=now() WHERE id=$1 AND status='pending'`,
           [row.id, JSON.stringify(launch ? { launch: { id: launch.id, state: launch.state, guild_id: row.guild_id, refunded: Boolean(launch.refunded), ...(typeof launch.detail === 'string' ? { detail: launch.detail.slice(0, 200) } : {}) } } : {}),
           String(launch?.state ?? 'uncertain').slice(0,30), launch?.id == null ? null : String(launch.id).slice(0,100)]);
@@ -127,6 +134,9 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
       // customers keep their usual message. upstream.js / banti.js leave it empty for "insufficient balance". Only that sentence: never a token or a raw body.
       const said = String(error?.said ?? '').slice(0, 300);
       if (said) await pool.query('UPDATE purchase_orders SET supplier_message=$2 WHERE id=$1', [row.id, said]).catch(() => {});
+      // What really came back (HTTP status, time taken, the answer as sent, or no reply at all): main admin only, see supplier-reply.js.
+      const reply = typeof error?.reply === 'string' && error.reply ? error.reply : tidyReply(`This server failed before a reply was read: ${error?.message ?? error}`);
+      await pool.query('UPDATE purchase_orders SET supplier_reply=$2 WHERE id=$1', [row.id, reply.slice(0, 700)]).catch(() => {});
       const refunded = auto ? await settleOrder(pool, row.id, { action: 'refund', note: auto.note, auto: true }, null)
         .then(() => pool.query('UPDATE purchase_orders SET upstream_state=$2 WHERE id=$1', [row.id, auto.state])).then(() => true).catch(() => false) : false;
       // Anything else, and no answer at all: no rollback, refund or retry; the order waits for a person. A saved key ('delivered') is kept.

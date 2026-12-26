@@ -10,7 +10,9 @@ export const MARGIN_ROLES = [
 export type MarginRole = (typeof MARGIN_ROLES)[number]["id"];
 export type Margins = Partial<Record<MarginRole, Margin>>;
 export type Prices = Record<MarginRole, number | null>;
-export type MarginDraft = Record<MarginRole, { kind: Margin["kind"]; value: string }>;
+/** One box while it is being filled in. "inr" is a shop margin typed in rupees; it exists only here and is saved as a fixed amount in dollars. */
+export type MarginBox = { kind: Margin["kind"] | "inr"; value: string };
+export type MarginDraft = Record<MarginRole, MarginBox>;
 
 /** Cost + margin in the smallest unit (cents or paise), rounded up and never below cost. */
 export function withMargin(cost: number, m: Margin): number {
@@ -24,25 +26,35 @@ export function rolePrice(costCents: number, role: MarginRole, m: Margin | null 
   return cost > 0 ? withMargin(cost, m) : null;
 }
 export const roleMoney = (role: MarginRole, amount: number | null) => (amount === null ? "—" : `${role.startsWith("bot") ? "₹" : "$"}${(amount / 100).toFixed(2)}`);
-export const marginText = (role: MarginRole, m: Margin) => (m.kind === "pct" ? `${m.value}%` : `+${role.startsWith("bot") ? "₹" : "$"}${m.value}`);
+/** Cents as rupees at the shop's own rate, only to show beside the dollars. Empty when there is no rate or no amount. */
+export const inrText = (cents: number | null, inrPerUsd: number) => (cents === null || !(inrPerUsd > 0) ? "" : `₹${((cents * inrPerUsd) / 100).toFixed(2)}`);
+/** A margin in words. With a rate, a shop's dollar amount also says what it is in rupees. */
+export function marginText(role: MarginRole, m: Margin, inrPerUsd = 0): string {
+  if (m.kind === "pct") return `${m.value}%`;
+  if (role.startsWith("bot")) return `+₹${m.value}`;
+  return `+$${m.value}${inrPerUsd > 0 ? ` (${inrText(m.value * 100, inrPerUsd)})` : ""}`;
+}
 
 /** The boxes for a set of margins. A role without its own margin starts empty: an empty box means "use the margin above". */
 export function marginDraft(margins: Margins | null | undefined, fallback?: Margins | null): MarginDraft {
   const box = (role: MarginRole) => { const m = margins?.[role]; return { kind: m?.kind ?? fallback?.[role]?.kind ?? ("pct" as const), value: m ? String(m.value) : "" }; };
   return { user: box("user"), reseller: box("reseller"), pro: box("pro"), bot: box("bot"), bot_reseller: box("bot_reseller") };
 }
-/** One box as a margin: null when it is empty, "bad" when it is not a number from 0 (to 1000 for a percentage). */
-export function readMargin(box: { kind: Margin["kind"]; value: string }): Margin | null | "bad" {
+/** One box as a margin: null when it is empty, "bad" when it is not a number from 0 (to 1000 for a percentage).
+ *  Rupees become dollars at the shop's rate, rounded up to a whole cent so the margin is never less than what was typed. */
+export function readMargin(box: MarginBox, inrPerUsd = 0): Margin | null | "bad" {
   const text = box.value.trim();
   if (!text) return null;
-  const value = Number(text);
-  return Number.isFinite(value) && value >= 0 && value <= (box.kind === "pct" ? 1000 : 1000000) ? { kind: box.kind, value } : "bad";
+  const typed = Number(text), rupees = box.kind === "inr";
+  if (rupees && !(inrPerUsd > 0)) return "bad";
+  const value = rupees ? Math.max(0, Math.ceil((typed / inrPerUsd) * 100 - 1e-6) / 100) : typed;
+  return Number.isFinite(value) && typed >= 0 && value <= (box.kind === "pct" ? 1000 : 1000000) ? { kind: box.kind === "pct" ? "pct" : "fixed", value } : "bad";
 }
 /** All boxes read together, or the message to show. `required` roles may not be left empty. */
-export function readMargins(draft: MarginDraft, required: readonly MarginRole[] = []): { ok: true; margins: Margins } | { ok: false; error: string } {
+export function readMargins(draft: MarginDraft, required: readonly MarginRole[] = [], inrPerUsd = 0): { ok: true; margins: Margins } | { ok: false; error: string } {
   const margins: Margins = {};
   for (const role of MARGIN_ROLES) {
-    const m = readMargin(draft[role.id]);
+    const m = readMargin(draft[role.id], inrPerUsd);
     if (m === "bad") return { ok: false, error: `${role.name}: enter 0 or more${draft[role.id].kind === "pct" ? ", at most 1000%" : ""}. A margin cannot be negative.` };
     if (m) margins[role.id] = m;
     else if (required.includes(role.id)) return { ok: false, error: `Enter the ${role.name} margin` };

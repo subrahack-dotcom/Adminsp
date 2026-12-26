@@ -995,6 +995,15 @@ test('Pay with Wallet takes the price once, delivers a key from own stock throug
   assert.match(lastEdit().text, /🎮 Windows Key\n   ⏳ 1 Day\n   🔑 <code>KEY-1<\/code>\n   💰 ₹120\.00 │ 📅 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d/);
   const orders = (await t.pool.query('SELECT item,price_paise FROM bot_orders WHERE bot_id=$1', [t.bot.id])).rows;
   assert.deepEqual(orders.map(o => [o.item, Number(o.price_paise)]), [['Windows Key — 1 Day', 12000]]);
+  // Profit (owner's rule 2026-12-26): the customer paid ₹120, the shop charged the bot owner $2 = ₹50, so the owner's profit is ₹70. A later cost change does not rewrite it.
+  const figures = async () => { const d = (await t.as.get(`/api/me/hosting/bots/${t.bot.id}/ctl/dashboard`).expect(200)).body; return [d.revenue_inr, d.profit_inr, d.profit_today_inr, d.profit_month_inr]; };
+  assert.deepEqual(await figures(), [120, 70, 70, 70]);
+  // The owner's website dashboard counts the same ₹70, in dollars at ₹25: $2.80.
+  const home = (await t.as.get('/api/me/stats').expect(200)).body;
+  assert.deepEqual([home.profitCents, home.profitTodayCents, home.subProfitCents, home.botProfitCents], ['280', '280', '0', '280']);
+  await t.pool.query('UPDATE product_plans SET cost_cents=cost_cents+100 WHERE id=$1', [planId]);
+  assert.deepEqual(await figures(), [120, 70, 70, 70]);
+  await t.pool.query('UPDATE product_plans SET cost_cents=cost_cents-100 WHERE id=$1', [planId]);
   // A coupon is applied automatically, and comes back with the money when the key cannot be delivered.
   await t.pool.query("INSERT INTO bot_coupons(bot_id,code,tg_user_id,percent) VALUES ($1,'SPIN-AAAAAA',$2,10)", [t.bot.id, t.from.id]);
   await t.pool.query("UPDATE users SET balance_cents=0 WHERE username='bot_owner'");   // the owner's own wallet is empty

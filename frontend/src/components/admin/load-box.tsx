@@ -5,14 +5,14 @@ import { ApiError, Modal, money, useAction, useAdmin } from "./core";
 type CostChange = { label: string; from: number; to: number };
 type Item = { name: string; plans: number; loaded: boolean; off: boolean; up?: number; down?: number; changes?: CostChange[] };
 type Catalog = { products: Item[]; prices?: Record<string, { label: string; cost?: number }[]> };
-type Synced = { created: number; updated: number; total: number; waiting?: number };
+type Synced = { created: number; updated: number; total: number; waiting?: number; hidden?: string[]; back?: string[] };
 type View = "all" | "new" | "moved";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const moved = (p: Item) => (p.up ?? 0) + (p.down ?? 0) > 0;
 /** What the admin is told after a load. */
 export function loadedText(products: number, r: Synced) {
-  return `${plural(products, "product")} loaded: ${plural(r.created, "new plan")}, ${r.updated} updated${r.waiting ? ". Set your default margin to put them on sale." : ""}`;
+  return `${plural(products, "product")} loaded: ${plural(r.created, "new plan")}, ${r.updated} updated${r.waiting ? ". Set your default margin to put them on sale." : ""}${r.hidden?.length ? `. ${plural(r.hidden.length, "product")} no longer at the supplier hidden, margins kept.` : ""}${r.back?.length ? `. ${plural(r.back.length, "product")} back on sale.` : ""}`;
 }
 
 /** Suppliers: every product a supplier offers. Only the ticked ones are loaded; the rest, and every margin, stay as they are. */

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ComplaintThread } from "@/components/complaint-thread";
-import { ApiError, ListState, PageHead, Pager, useAction, useAdmin, useAdminQuery, when, type Paged } from "@/components/admin/core";
+import { ApiError, ListState, PageHead, Pager, useAction, useAdmin, useAdminQuery, useSettled, when, type Paged } from "@/components/admin/core";
 import { COMPLAINTS_BASE, complainantLine, statusLabel, ticketLabel, type AdminComplaint } from "@/lib/complaints";
 
 const useCount = (enabled: boolean) => useAdminQuery<{ open: number; unread: number }>(`${COMPLAINTS_BASE}/count`, undefined, enabled);
@@ -19,7 +19,8 @@ export function AdminComplaintsPage() {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const main = role === "admin";
-  const list = useAdminQuery<Paged<AdminComplaint>>(COMPLAINTS_BASE, { q: q.trim(), ...(status ? { status } : {}), page: String(page), limit: "20" }, main);
+  const term = useSettled(q.trim());
+  const list = useAdminQuery<Paged<AdminComplaint>>(COMPLAINTS_BASE, { q: term, ...(status ? { status } : {}), page: String(page), limit: "20" }, main, true);
   const rows = list.data?.data ?? [];
   const head = <PageHead page="a-comp" />;
 

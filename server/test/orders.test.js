@@ -254,9 +254,35 @@ test('the supplier answering "Key service is temporarily unavailable" refunds th
   const held=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'held-token'},refuse('Invalid token',401));
   assert.equal(held.status,'pending');assert.equal(held.message,'Order pending admin review. Do not place a new order or expect an automatic refund.');
   const row=(await h.pool.query("SELECT * FROM purchase_orders WHERE idempotency_key='held-token'")).rows[0];
-  assert.equal(row.supplier_message,'Invalid token');assert.match(pendingReason(row),/Supplier answered: "Invalid token"$/);
+  assert.equal(row.supplier_message,'Invalid token');assert.match(pendingReason(row),/What came back: HTTP 401 after \d+\.\ds: \{"ok":false,"error":\{"message":"Invalid token"\}\} · Check the supplier account/);
   // Insufficient balance is refunded as before and its words are never kept.
   await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'low'},refuse('Insufficient balance',402));
   assert.equal((await h.pool.query("SELECT supplier_message FROM purchase_orders WHERE idempotency_key='low'")).rows[0].supplier_message,'');
   assert.equal(await h.balance(),750);
+});
+
+test('the main admin is shown what really came back from the supplier for an order that got no key',{skip:!REAL},async()=>{
+  const {pendingReason}=await import('../src/orders.js');
+  const h=await setup();
+  const text=(status,body)=>async()=>({ok:status<400,status,text:async()=>body});
+  await h.pool.query('UPDATE users SET balance_cents=5000 WHERE id=$1',[h.req.user.id]);
+  const cases=[
+    ['json',text(400,'{"ok":false,"error":"Product 62 is disabled"}'),/^HTTP 400 after \d+\.\ds: \{"ok":false,"error":"Product 62 is disabled"\}$/],
+    ['html',text(502,'<html>\n  <body>Bad Gateway</body></html>'),/^HTTP 502 after \d+\.\ds, not JSON: <html> <body>Bad Gateway<\/body><\/html>$/],
+    ['nokey',text(200,'{"ok":true,"data":{"licenses":["K"]}}'),/^Answered OK, but no key was in it: \{"licenses":\["K"\]\}$/],
+    ['slow',async()=>{throw Object.assign(new Error('The operation was aborted due to timeout'),{name:'TimeoutError'});},/^No reply: timed out after \d+\.\ds$/],
+    ['down',async()=>{throw Object.assign(new TypeError('fetch failed'),{cause:{code:'ECONNRESET'}});},/^No reply: connection failed after \d+\.\ds \(ECONNRESET\)$/],
+  ];
+  for(const [key,fetcher,want] of cases) {
+    const result=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:key},fetcher);
+    assert.equal(result.status,'pending',key);
+    // The buyer never reads it.
+    assert.ok(!/HTTP|Bad Gateway|ECONNRESET|licenses|disabled/.test(JSON.stringify(result)),key);
+    const row=(await h.pool.query('SELECT * FROM purchase_orders WHERE idempotency_key=$1',[key])).rows[0];
+    assert.match(row.supplier_reply,want,key);
+    assert.ok(pendingReason(row).includes(row.supplier_reply),key);assert.doesNotMatch(pendingReason(row),/no clear reply within 60s/,key);
+  }
+  // This shop's own supplier token never lands in the kept answer, even when the supplier echoes it.
+  const {tidyReply}=await import('../src/supplier-reply.js');
+  assert.equal(tidyReply('HTTP 401: {"error":"Bad token  sk-live-123456"}',['sk-live-123456']),'HTTP 401: {"error":"Bad token ***"}');
 });

@@ -1,4 +1,4 @@
-# Project Migration Studio
+# Project Migration Hub
 
 /skill:migrate-external-project Source: code archive. Migrate the attached project into Lovable.
 
@@ -6,7 +6,7 @@ This project was built with [Lovable](https://lovable.dev).
 
 ## Build with Lovable
 
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/f01cdbdd-1ef7-4f87-819f-82c3be853bbc).
+Continue developing this project in the [Lovable editor](https://lovable.dev/projects/d5417d54-4ec8-49fd-8955-99bb6a5c8ff3).
 
 - **Ship faster**: describe what you want to build and Lovable handles the code.
 - **Stay in sync**: every change made in Lovable is committed straight to this repository.

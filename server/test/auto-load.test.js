@@ -59,7 +59,7 @@ test('the automatic load refreshes only the products the admin loaded and tells 
   assert.equal((await agent.get('/api/admin/inbox').expect(200)).body.data.length, 0);
 });
 
-test('a bot keeps its own prices; its owner is only told about cost changes of the plans it sells and about new products', async () => {
+test('a bot keeps its own prices; its owner is told about cost changes of the plans it sells, and a new product is added hidden and marked new', async () => {
   const { fetcher } = world();
   const { api, agent, pool } = await harness({ fetcher });
   await createUser(agent, 'shop_one', { startingBalance: '10' });
@@ -92,14 +92,26 @@ test('a bot keeps its own prices; its owner is only told about cost changes of t
   assert.deepEqual(r.changes, [{ name: 'Test Product', label: '1 Day', from: 5000, to: 7500 }]);
   assert.deepEqual(r.fresh, ['Brand New']);
   const now = await prices(product.id);
-  assert.deepEqual([now.price, now.reseller_price, now.cost], [90, 70, 75]);   // the bot's prices are never moved
+  assert.deepEqual([now.price, now.reseller_price, now.cost], [115, 95, 75]);   // the bot's prices follow the cost: the margins (+₹40, +₹20) stay
+  assert.deepEqual([now.margin, now.reseller_margin], [{ kind: 'fixed', value: 40 }, { kind: 'fixed', value: 20 }]);
   assert.notEqual(now.change, '');   // the price list still shows the move until the owner loads again
   assert.equal((await prices(unsold.id)).price, 0);   // never put on sale by itself
   const told = await mine();
   assert.deepEqual(told.map(n => n.title).sort(), ['New products: My Shop', 'Price update: My Shop']);
-  assert.match(told.find(n => n.title.startsWith('Price')).body, /▲ Test Product · 1 Day: ₹50\.00 → ₹75\.00 ⚠ your price ₹70\.00 is below your cost, so the bot sells at ₹75\.00/);
-  assert.match(told.find(n => n.title.startsWith('Price')).body, /NOT changed/);
+  assert.match(told.find(n => n.title.startsWith('Price')).body, /▲ Test Product · 1 Day: ₹50\.00 → ₹75\.00/);
+  assert.match(told.find(n => n.title.startsWith('Price')).body, /moved with it; your margins stayed the same/);
   assert.match(told.find(n => n.title.startsWith('New')).body, /• Brand New/);
+  // The new product is in the bot hidden and marked new, not on sale; the product the bot already had is untouched.
+  const list = async () => (await as.get(`${base}/ctl/products`).expect(200)).body.products;
+  const brandNew = (await list()).find(p => p.name === 'Brand New');
+  assert.deepEqual([brandNew.hidden, brandNew.fresh, brandNew.plans[0].price, brandNew.plans[0].visible], [true, true, 0, false]);
+  assert.deepEqual((await list()).filter(p => p.pid !== brandNew.pid).map(p => [p.hidden, p.fresh]), [[false, false], [false, false]]);
+  assert.match(told.find(n => n.title.startsWith('New')).body, /hidden and marked New/);
+  // Its owner sets a margin and shows it: it goes on sale and is no longer new.
+  await as.post(`${base}/ctl/plans/${brandNew.plans[0].id}`, { margin: { kind: 'fixed', value: 10 }, reseller_margin: null }).expect(200);
+  await as.post(`${base}/ctl/products/${brandNew.pid}/flags`, { hidden: false }).expect(200);
+  const shown = (await list()).find(p => p.pid === brandNew.pid);
+  assert.deepEqual([shown.hidden, shown.fresh, shown.plans[0].price, shown.plans[0].visible], [false, false, 35, true]);
 
   // A second round with nothing new tells nothing again.
   assert.deepEqual(await refreshBot(pool, fetcher, await bot(), settings), { changes: [], fresh: [] });
@@ -130,4 +142,66 @@ test('the admin can switch the automatic load off and on; only the main admin ma
   // On again: the next ask runs a round.
   await write(agent, 'put', '/api/admin/settings', { auto_load_on: true }).expect(200);
   assert.match(await autoLoadTick(pool, fetcher), /problem/);
+});
+
+test('a product the parent shop no longer offers is hidden with its margins kept and comes back, but never on an empty or badly cut answer', async () => {
+  const { state, fetcher } = world();
+  const { agent, pool } = await harness({ fetcher });
+  await saveUpstream(pool, { url: 'https://parent.example', token: 'parent-token' });
+  const own = await createProduct(agent, { price: '2.00', name: 'Own Stock' });
+  state.products = [item(1, 'Alpha', 1), item(2, 'Beta', 2)];
+  await syncCatalog(pool, await upstreamConfig(pool), fetcher);
+  const supplier = { source: 'upstream', name: 'Parent Shop', lock: 'upstream-settings', config: upstreamConfig, ready: c => Boolean(c.url && c.token), sync: syncCatalog };
+  const shown = async () => (await pool.query('SELECT name,active FROM products ORDER BY name')).rows.map(r => `${r.name}:${r.active}`);
+  await pool.query("UPDATE products SET active=true,awaiting_margin=false,margins='{\"user\":{\"kind\":\"percent\",\"value\":40}}' WHERE source='upstream'");
+  const margins = async () => JSON.stringify((await pool.query("SELECT margins FROM products WHERE name='Beta'")).rows[0].margins);
+  const kept = await margins();
+
+  // An empty answer hides nothing.
+  state.products = [];
+  await refreshSupplier(pool, fetcher, supplier);
+  assert.deepEqual(await shown(), ['Alpha:true', 'Beta:true', 'Own Stock:true']);
+
+  // Beta is gone at the supplier: hidden here, not deleted, margins and plans kept; the admin is told; own stock and Alpha stay.
+  state.products = [item(1, 'Alpha', 1)];
+  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), { changes: [], fresh: [], hidden: ['Beta'] });
+  assert.deepEqual(await shown(), ['Alpha:true', 'Beta:false', 'Own Stock:true']);
+  assert.equal(await margins(), kept);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.name='Beta'")).rows[0].n, 1);
+  assert.equal((await pool.query('SELECT id FROM products WHERE id=$1 AND active', [own.id])).rowCount, 1);
+  let inbox = (await agent.get('/api/admin/inbox').expect(200)).body.data;
+  assert.equal(inbox[0].title, 'Products hidden: Parent Shop');
+  assert.match(inbox[0].body, /• Beta/);
+  // The next round says nothing more about it.
+  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), { changes: [], fresh: [] });
+
+  // Beta is offered again: back on sale with the same margins, and the admin is told.
+  state.products = [item(1, 'Alpha', 1), item(2, 'Beta', 2)];
+  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), { changes: [], fresh: [], back: ['Beta'] });
+  assert.deepEqual(await shown(), ['Alpha:true', 'Beta:true', 'Own Stock:true']);
+  assert.equal(await margins(), kept);
+  inbox = (await agent.get('/api/admin/inbox').expect(200)).body.data;
+  assert.equal(inbox[0].title, 'Products back: Parent Shop');
+
+  // A product the admin hid by hand is left alone: not reported as gone, and not shown again when it is offered.
+  await pool.query("UPDATE products SET active=false WHERE name='Beta'");
+  state.products = [item(1, 'Alpha', 1)];
+  assert.deepEqual(await refreshSupplier(pool, fetcher, supplier), { changes: [], fresh: [] });
+  state.products = [item(1, 'Alpha', 1), item(2, 'Beta', 2)];
+  await refreshSupplier(pool, fetcher, supplier);
+  assert.deepEqual(await shown(), ['Alpha:true', 'Beta:false', 'Own Stock:true']);
+
+  // A product that is only switched off at the supplier stays shown (maintenance).
+  state.products = [{ ...item(1, 'Alpha', 1), disabled: true }, item(2, 'Beta', 2)];
+  await refreshSupplier(pool, fetcher, supplier);
+  assert.deepEqual((await pool.query("SELECT active,disabled FROM products WHERE name='Alpha'")).rows, [{ active: true, disabled: true }]);
+
+  // More than five and more than half missing at once looks like a broken answer: nothing is hidden.
+  state.products = Array.from({ length: 8 }, (_, i) => item(10 + i, `Bulk ${i}`, 1)).concat(item(1, 'Alpha', 1), item(2, 'Beta', 2));
+  await syncCatalog(pool, await upstreamConfig(pool), fetcher);
+  await pool.query("UPDATE products SET active=true,awaiting_margin=false WHERE source='upstream' AND name LIKE 'Bulk%'");
+  state.products = [item(1, 'Alpha', 1), item(10, 'Bulk 0', 1)];
+  const out = await syncCatalog(pool, await upstreamConfig(pool), fetcher, { mode: 'auto' });
+  assert.deepEqual([out.hidden, out.held], [[], 7]);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM products WHERE source='upstream' AND active")).rows[0].n, 9);
 });

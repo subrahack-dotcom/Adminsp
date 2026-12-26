@@ -1,11 +1,12 @@
 import { Ic } from "@/components/icon";
 import { isRecord } from "@/lib/json";
 import { useState } from "react";
-import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, when, type Paged } from "./core";
+import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSettled, useSwitches, when, type Paged } from "./core";
 import { Confirm } from "./users";
 import { DefaultCategories } from "./bot-defaults";
 import { BotCreditCodes } from "./bot-credit-codes";
 import { DefaultBotDesign } from "./bot-default-design";
+import { PremiumEmojis } from "./premium-emojis";
 import { ImportUsersModal } from "./bot-import-users";
 import { AuthenticatorSetup } from "../authenticator-setup";
 import { OrderHistory } from "../order-history";
@@ -68,7 +69,8 @@ export function DepositsPage() {
   const [page, setPage] = useState(1);
   const [form, setForm] = useState({ amount: "", reference: "", method: "manual", note: "" });
   const [user, setUser] = useState<{ id: string; username: string } | null>(null);
-  const deposits = useAdminQuery<Paged<Deposit>>("/deposits", { ...(status ? { status } : {}), q: q.trim(), page: String(page), limit: "20" });
+  const term = useSettled(q.trim());
+  const deposits = useAdminQuery<Paged<Deposit>>("/deposits", { ...(status ? { status } : {}), q: term, page: String(page), limit: "20" }, true, true);
   async function add() {
     if (!user) return toast("Pick a user", "bad");
     const amount = amountInput(form.amount);
@@ -284,6 +286,7 @@ export function HostingPage() {
       ))}
       <BotCreditCodes />
       <DefaultCategories />
+      <PremiumEmojis />
       <DefaultBotDesign />
       <h2 className="sec">Hosted bots</h2>
       {bots.data?.data.length ? bots.data.data.map((b) => (
@@ -375,7 +378,7 @@ type ApiRow = { id: string; username: string; status: string; api_rate_limit: nu
 export function ApiMonitorPage() {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
-  const mon = useAdminQuery<Paged<ApiRow> & { usersWithApi: number; callsToday: number; limitedToday: number; defaultLimit: number }>("/api-monitor", { q: q.trim(), page: String(page), limit: "20" });
+  const mon = useAdminQuery<Paged<ApiRow> & { usersWithApi: number; callsToday: number; limitedToday: number; defaultLimit: number }>("/api-monitor", { q: useSettled(q.trim()), page: String(page), limit: "20" }, true, true);
   const rows = mon.data?.data ?? [];
   return (
     <>
@@ -406,7 +409,7 @@ export function LogsPage() {
   const [q, setQ] = useState("");
   const [action, setAction] = useState("");
   const [page, setPage] = useState(1);
-  const logs = useAdminQuery<Paged<Log> & { actions: string[] }>("/logs", { q: q.trim(), ...(action ? { action } : {}), page: String(page), limit: "30" });
+  const logs = useAdminQuery<Paged<Log> & { actions: string[] }>("/logs", { q: useSettled(q.trim()), ...(action ? { action } : {}), page: String(page), limit: "30" }, true, true);
   const rows = logs.data?.data ?? [];
   return (
     <>

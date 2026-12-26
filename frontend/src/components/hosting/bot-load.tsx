@@ -23,6 +23,8 @@ export function LoadBox({ base }: { base: string }) {
   const [problem, setProblem] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
+  // Off: the margins the bot owner set stay. On: the chosen products go back to the shop's default price.
+  const [reset, setReset] = useState(false);
   useEffect(() => {
     let live = true;
     void (async () => {
@@ -47,14 +49,14 @@ export function LoadBox({ base }: { base: string }) {
   const flipAll = () => { const next = new Set(picked); for (const p of shown) { if (allOn) next.delete(p.pid); else next.add(p.pid); } setPicked(next); };
   async function load() {
     let result: Loaded = { products: 0, added: 0 };
-    const ok = await act("load", async () => { result = await call<Loaded>("POST", `${base}/ctl/products/load`, { body: { pids: [...picked] } }); });
+    const ok = await act("load", async () => { result = await call<Loaded>("POST", `${base}/ctl/products/load`, { body: reset ? { pids: [...picked], reset: true } : { pids: [...picked] } }); });
     if (!ok) return;
     toast(loadedText(result), "ok");
     closeModal();
   }
   return <>
     <h3><Ic n="download" /> Load products</h3>
-    <div className="note" style={{ marginBottom: 8 }}>Tick the products to load, or choose Select all. A plan with no price yet is set to the shop's default price, your own prices stay, and the product goes into the shop's default category by itself.</div>
+    <div className="note" style={{ marginBottom: 8 }}>Tick the products to load, or choose Select all. A plan with no price yet is set to the shop's default price, and the product goes into the shop's default category by itself. <b>The margins you set are not changed</b>, unless you tick the box at the bottom.</div>
     <input className="tx" placeholder="Search products" aria-label="Search products to load" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} />
     <label className="sw" style={{ cursor: "pointer", marginTop: 6 }}><b>Select all{term ? " shown" : ""} ({shown.length})</b>
       <input type="checkbox" aria-label="Select all" style={{ width: 20, height: 20, flex: "none" }} checked={allOn} disabled={!shown.length} onChange={flipAll} /></label>
@@ -64,6 +66,8 @@ export function LoadBox({ base }: { base: string }) {
       <input type="checkbox" aria-label={p.name} style={{ width: 20, height: 20, flex: "none" }} checked={picked.has(p.pid)} onChange={() => flip(p.pid)} /></label>)
       : <div className="note">No product found. Try a different word.</div> : <div className="note">The shop has no products for you right now.</div>}</div>
     <div className="note" style={{ margin: "8px 0" }}>{picked.size} of {items.length} selected</div>
+    <label className="loadreset"><input type="checkbox" aria-label="Update prices to the shop's default" checked={reset} onChange={(e) => setReset(e.target.checked)} />
+      <span><b>Update prices to the shop's default</b><span className="note" style={{ display: "block" }}>{reset ? "The margins you set on the selected products will be replaced by the default price." : "Leave this off to keep the margins you set. Tick it only if you want the default price again."}</span></span></label>
     <div className="row"><button className="btn ghost" style={{ margin: 0 }} disabled={busy !== null} onClick={closeModal}>Cancel</button>
       <button className="btn" style={{ margin: 0 }} disabled={busy !== null || !picked.size} onClick={() => void load()}><Busy on={busy === "load"} text="Loading">Load {picked.size || ""} product{picked.size === 1 ? "" : "s"}</Busy></button></div>
   </>;

@@ -15,6 +15,8 @@ import { Busy, LoadError, Loading, rupee, useShopAction } from "./shared";
 
 type Info = { id: string; shop_name: string; bot_username: string; admin_tg_id: string; running: boolean; notify_allowed?: boolean; alerts_allowed?: boolean };
 type Dashboard = {
+  /** Profit = what customers paid - what the bot owner paid the shop; from a server of 2026-12-26.profit-1 or newer. */
+  profit_inr?: number; profit_today_inr?: number; profit_month_inr?: number;
   revenue_inr: number; revenue_today_inr: number; orders_today: number; revenue_month_inr: number; orders_month: number; orders: number;
   users: number; resellers: number; banned: number; wallet_inr: number; plans_live: number; plans_total: number;
   top: { item: string; orders: number; revenue_inr: number }[];
@@ -33,6 +35,9 @@ function SalesTab({ base }: { base: string }) {
   const d = q.data;
   if (!d) return q.error ? <LoadError error={q.error} /> : <Loading />;
   return <>
+    {d.profit_inr === undefined ? null : <><div className="sec">Profit</div><div className="grid2" data-testid="bot-profit">
+      {st("💵 Total profit", rupee(d.profit_inr), "stc hl")}{st("📅 Profit today", rupee(d.profit_today_inr ?? 0))}{st("🗓 Profit this month", rupee(d.profit_month_inr ?? 0), "stc wide")}</div>
+      <div className="note">Profit = what your customers paid − what you paid the shop for those keys. Keys you uploaded yourself cost nothing.</div></>}
     <div className="sec">Sales</div><div className="grid2">
       {st("💰 Total revenue", rupee(d.revenue_inr), "stc hl")}{st("📅 Revenue today", rupee(d.revenue_today_inr))}{st("🛒 Orders today", d.orders_today)}
       {st("🗓 Revenue this month", rupee(d.revenue_month_inr))}{st("🗓 Orders this month", d.orders_month)}{st("🛒 Total orders", d.orders, "stc wide")}</div>

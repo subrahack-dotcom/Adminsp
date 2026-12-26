@@ -17,6 +17,7 @@ const show = (plan: object) => {
   mocks.data = { [`${base}/ctl/products`]: { products: [{ pid: "p1", name: "Drip Client", emoji_id: "", disabled: false, maintenance: false, stock_out: false,
     plans: [{ id: "pl1", duration: "1 Day", price: 80, reseller_price: 70, visible: true, cost: 50, sold: 0, ...plan }] }] } };
   render(<QueryClientProvider client={new QueryClient()}><ProductsTab base={base} /></QueryClientProvider>);
+  fireEvent.click(screen.getByText("Drip Client"));   // a product is opened first
 };
 
 describe("Bot products: Use default reseller price", () => {

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { idSchema, one } from '../validation.js';
+import { syncPrices } from './plan-margins.js';
 import { freeName, matchShared, readShareCode, relinkPresetPrices, shareInput, sharedPrices, withCodes } from '../preset-share.js';
 
 export const MAX_BOT_PRESETS = 20;
@@ -35,6 +36,8 @@ export function pricePresetRoutes(router, pool, { logEvent, plans }) {
     const all = await plans(req.bot), live = all.map(pl => pl.id), named = new Map(all.map(pl => [pl.id, pl]));
     const saved = await transaction(pool, async client => {
       await client.query('SELECT id FROM hosted_bots WHERE id=$1 FOR UPDATE', [req.bot.id]);
+      // A preset keeps prices: first bring them up to date with today's cost and the owner's margins.
+      await syncPrices(client, req.bot.id, all.map(pl => [pl.id, Math.round(Number(pl.floor ?? 0))]));
       const prices = (await client.query('SELECT plan_id,price_paise,reseller_price_paise FROM bot_plan_prices WHERE bot_id=$1 AND (price_paise>0 OR reseller_price_paise>0) AND plan_id = ANY($2::uuid[])', [req.bot.id, live])).rows;
       if (!prices.length) throw new ApiError(400, 'Set and save at least one price first, then save the preset');
       let id = (await client.query('SELECT id FROM bot_price_presets WHERE bot_id=$1 AND lower(name)=lower($2)', [req.bot.id, name])).rows[0]?.id;
@@ -66,7 +69,9 @@ export function pricePresetRoutes(router, pool, { logEvent, plans }) {
       const done = await client.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise)
         SELECT $1,x.plan_id,CASE WHEN x.price_paise>0 THEN GREATEST(x.price_paise,f.floor) ELSE 0 END,CASE WHEN x.reseller_price_paise>0 THEN GREATEST(x.reseller_price_paise,f.floor) ELSE 0 END
         FROM bot_price_preset_prices x JOIN unnest($3::uuid[],$4::bigint[]) AS f(plan_id,floor) ON f.plan_id=x.plan_id WHERE x.preset_id=$2
-        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise`, [req.bot.id, preset.id, live, floors]);
+        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise,margin=NULL,reseller_margin=NULL`, [req.bot.id, preset.id, live, floors]);
+      // Bot prices by margin: the preset's prices replace the margins of its plans, kept from now on as a fixed margin over today's cost.
+      await syncPrices(client, req.bot.id, all.map((pl, i) => [pl.id, floors[i]]));
       await logEvent(client, req.bot.id, `Price preset used: ${preset.name} (${done.rowCount} plan price(s) set)`);
       return { ok: true, set: done.rowCount, missing: total - done.rowCount };
     });

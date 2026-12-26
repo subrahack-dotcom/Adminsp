@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { rememberPlans, rememberProducts } from '../deleted-products.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { transaction } from '../db/pool.js';
@@ -29,7 +30,9 @@ async function savePlans(client, productId, plans) {
   const saved = (await client.query("SELECT pl.id,(p.source<>'stock' AND pl.cost_cents>0) AS by_margin FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE pl.product_id=$1", [productId])).rows;
   const existing = saved.map(r => r.id), byMargin = new Set(saved.filter(r => r.by_margin).map(r => r.id));
   if (keep.some(id => !existing.includes(id))) throw new ApiError(400, 'A plan does not belong to this product');
-  for (const id of existing.filter(id => !keep.includes(id))) await client.query('DELETE FROM product_plans WHERE id=$1', [id]);
+  const dropped = existing.filter(id => !keep.includes(id));
+  await rememberPlans(client, dropped);
+  for (const id of dropped) await client.query('DELETE FROM product_plans WHERE id=$1', [id]);
   let position = 0;
   for (const plan of plans) {
     const values = [plan.label, toCents(plan.price), plan.resellerPrice ? toCents(plan.resellerPrice) : null, plan.sourcePlanId, position++, plan.proPrice ? toCents(plan.proPrice) : null];
@@ -41,6 +44,8 @@ async function savePlans(client, productId, plans) {
 }
 
 async function deleteProducts(client, ids) {
+  // A supplier product loaded again later comes back with its margins (deleted-products.js).
+  await rememberProducts(client, ids);
   const gone = await client.query('DELETE FROM products WHERE id = ANY($1::uuid[]) RETURNING id,name', [ids]);
   return gone.rows;
 }

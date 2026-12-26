@@ -41,6 +41,18 @@ describe("Load products pop-up", () => {
     expect(mocks.call).toHaveBeenLastCalledWith("POST", `${base}/ctl/products/load`, { body: { pids: ["p2", "p3"] } });
     expect(mocks.toast).toHaveBeenCalledWith("2 products loaded · 5 plan prices updated · 1 category added", "ok");
   });
+  it("keeps the owner's margins unless the box is ticked: only then is the price update asked for", async () => {
+    answers();
+    show();
+    await waitFor(() => expect(screen.getByText("Drip Client")).toBeTruthy());
+    const update = box("Update prices to the shop's default");
+    expect(update.checked).toBe(false);
+    fireEvent.click(box("Windows Key"));
+    fireEvent.click(update);
+    fireEvent.click(screen.getByRole("button", { name: "Load 1 product" }));
+    await waitFor(() => expect(mocks.closeModal).toHaveBeenCalled());
+    expect(mocks.call).toHaveBeenLastCalledWith("POST", `${base}/ctl/products/load`, { body: { pids: ["p2"], reset: true } });
+  });
   it("Select all ticks every product, and with a search only the ones shown", async () => {
     answers();
     show();

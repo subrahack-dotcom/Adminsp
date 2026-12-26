@@ -6,6 +6,7 @@ import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { hashPassword, newTotpSecret, totpUri, verifyPassword, verifyTotp } from '../security.js';
 import { publicSettings } from '../settings.js';
+import { BOT_GAIN, BOT_GAIN_JOINS } from '../bot/profit.js';
 import { audit, idSchema, one, paged, pagination, passwordSchema } from '../validation.js';
 import { resellerRouter } from './reseller.js';
 import { paymentsRouter } from '../payments.js';
@@ -52,9 +53,18 @@ export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) 
       (SELECT COALESCE(sum(bonus_cents),0) FROM key_sales WHERE bonus_user_id=$1 AND created_at>=date_trunc('day',now())) AS key_profit_today,
       (SELECT COALESCE(sum(bonus_cents),0) FROM purchase_orders WHERE bonus_user_id=$1 AND guild_id IS NOT NULL AND status='completed') AS glory_profit,
       (SELECT COALESCE(sum(bonus_cents),0) FROM purchase_orders WHERE bonus_user_id=$1 AND guild_id IS NOT NULL AND status='completed' AND updated_at>=date_trunc('day',now())) AS glory_profit_today`, [id]));
+    // Profit (owner's rule 2026-12-26: the same for everyone, selling price - the price paid to the shop above). A seller sells in two ways:
+    // to sub-sellers (the bonus is exactly their price - this seller's own price) and through their bots (customer's price - this seller's price).
+    // Bot sales are in rupees; they are shown here in the wallet's currency at today's rate.
+    const bots = one(await pool.query(`SELECT COALESCE(sum(${BOT_GAIN}),0) AS profit,COALESCE(sum(${BOT_GAIN}) FILTER (WHERE o.created_at>=date_trunc('day',now())),0) AS profit_today
+      FROM bot_orders o JOIN hosted_bots hb ON hb.id=o.bot_id ${BOT_GAIN_JOINS} WHERE hb.user_id=$1`, [id]));
+    const rate = Number((await publicSettings(pool)).inr_per_usd);
+    const botCents = paise => (rate > 0 ? Math.round(Number(paise) / rate) : 0);
+    const subProfit = Number(money.key_profit) + Number(money.glory_profit), subProfitToday = Number(money.key_profit_today) + Number(money.glory_profit_today);
     res.json({ totalKeys: sales.rows.length, apiKeys: api, dashboardKeys: sales.rows.length - api, keysToday: Number(money.keys_today),
       spentCents: String(Number(money.key_spent) + Number(money.glory_spent)), spentTodayCents: String(Number(money.key_spent_today) + Number(money.glory_spent_today)),
-      profitCents: String(Number(money.key_profit) + Number(money.glory_profit)), profitTodayCents: String(Number(money.key_profit_today) + Number(money.glory_profit_today)),
+      profitCents: String(subProfit + botCents(bots.profit)), profitTodayCents: String(subProfitToday + botCents(bots.profit_today)),
+      subProfitCents: String(subProfit), botProfitCents: String(botCents(bots.profit)),
       products: products.rows.map(p => ({ id: p.id, name: p.name, keys: counts[p.id] ?? 0 })),
       lastCall: last ? { at: new Date(last.last_call_at).toISOString(), ip: last.last_ip } : null,
       usage: usage.rows.map(u => ({ day: new Date(u.day).toISOString().slice(0, 10), calls: Number(u.calls), limited: Number(u.limited) })) });

@@ -1,9 +1,10 @@
 import { refusalKind, refusalMessage, refusalTexts, shownRefusal } from './refusals.js';
-import { randomUUID } from 'node:crypto';
 import { ApiError } from './errors.js';
+import { gotReply, noReply, readReply, tidyReply } from './supplier-reply.js';
 import { readSettings, writeSetting } from './settings.js';
 import { neatDuration } from './durations.js';
 import { repricePlans } from './margins.js';
+import { planAgain, productAgain } from './deleted-products.js';
 import { loadGate, noteChange, previewRow, UNAVAILABLE } from './upstream.js';
 
 // Bantibhaiya Shop: a second supplier beside the Parent Admin Shop. One local product per supplier product (PID), one plan per duration.
@@ -37,14 +38,16 @@ function ratesReady(cfg) {
 // Sellers, API users and bot customers get UNAVAILABLE; only the main admin sees the supplier's own words.
 export async function bantiCall(cfg, fields, fetcher = fetch, timeout = 30000) {
   if (!bantiConnected(cfg)) throw new ApiError(409, UNAVAILABLE, 'Bantibhaiya Shop is not connected: add its API key and master key in Sources');
-  let response;
+  let response; const started = Date.now(), secrets = [cfg.apiKey, cfg.masterKey];
+  const fail = (detail, reply) => Object.assign(new ApiError(502, UNAVAILABLE, detail), { reply });   // see supplier-reply.js
   try {
     response = await fetcher(cfg.url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'x-master-key': cfg.masterKey, Accept: 'application/json', 'User-Agent': AGENT },
       body: new URLSearchParams({ api_key: cfg.apiKey, ...fields }).toString(), redirect: 'manual', signal: AbortSignal.timeout(timeout) });
-  } catch { throw new ApiError(502, UNAVAILABLE, 'Bantibhaiya Shop could not be reached'); }
-  let json; try { json = await response.json(); } catch { throw new ApiError(502, UNAVAILABLE, 'Bantibhaiya Shop sent an unreadable answer'); }
+  } catch (error) { throw fail('Bantibhaiya Shop could not be reached', noReply(error, started)); }
+  const { json, text } = await readReply(response);
+  if (json === undefined) throw fail('Bantibhaiya Shop sent an unreadable answer', gotReply(response, started, text, secrets, ', not JSON'));
   if (!response.ok || json?.status !== 'success') {
-    const error = new ApiError(502, UNAVAILABLE, `Bantibhaiya Shop: ${json?.msg ?? json?.message ?? json?.error ?? `HTTP ${response.status}`}`.slice(0, 300));
+    const error = fail(`Bantibhaiya Shop: ${json?.msg ?? json?.message ?? json?.error ?? `HTTP ${response.status}`}`.slice(0, 300), gotReply(response, started, text, secrets));
     const kind = refusalKind(refusalTexts(json));   // see refusals.js
     if (response.status < 500 || kind === 'unavailable') error.refusal = kind;
     error.said = shownRefusal(kind, refusalMessage(json));
@@ -99,8 +102,9 @@ export async function bantiSync(client, cfg, fetcher, { only = null, mode = 'cho
       let product = (await client.query('SELECT id,awaiting_margin FROM products WHERE source=$1 AND source_ref=$2', [BANTI, ref])).rows[0];
       if (!product && !gate.mayAdd(ref)) continue;
       if (!product) {
-        const id = randomUUID();
-        await client.query("INSERT INTO products(id,name,sku,badge,source,source_ref,active,awaiting_margin,price_cents) VALUES ($1,$2,$3,'',$4,$5,$6,$7,0)", [id, name, `bb-${id}`.slice(0, 100), BANTI, ref, gate.priced, !gate.priced]);
+        // Deleted before and loaded again: the same id and the margins it had (deleted-products.js).
+        const { id, margins } = await productAgain(client, BANTI, ref);
+        await client.query("INSERT INTO products(id,name,sku,badge,source,source_ref,active,awaiting_margin,price_cents,margins) VALUES ($1,$2,$3,'',$4,$5,$6,$7,0,$8::jsonb)", [id, name, `bb-${id}`.slice(0, 100), BANTI, ref, gate.priced, !gate.priced, margins]);
         product = { id, awaiting_margin: !gate.priced }; fresh.push(name); if (!gate.priced) waiting++;
       }
       await client.query('UPDATE products SET disabled=$2 WHERE id=$1', [product.id, off]);
@@ -113,7 +117,10 @@ export async function bantiSync(client, cfg, fetcher, { only = null, mode = 'cho
         const label = neatDuration(d.label).slice(0, 60);
         if (plan) { await client.query('UPDATE product_plans SET cost_cents=$2,label=CASE WHEN label=source_plan_id THEN $3 ELSE label END WHERE id=$1', [plan.id, cost, label]); updated++; }
         else if (!gate.priced && !product.awaiting_margin) skipped++;
-        else { await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id) VALUES ($1,$2,$3,$4,$4,$5)', [randomUUID(), product.id, label, cost, d.label]); created++; }
+        else {
+          const old = await planAgain(client, BANTI, ref, d.label);
+          await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,margins) VALUES ($1,$2,$3,$4,$4,$5,$6::jsonb)', [old.id, product.id, label, cost, d.label, old.margins]); created++;
+        }
       }
     }
     await gate.remember();
@@ -130,6 +137,7 @@ export async function bantiBuy(cfg, { pid, duration }, fetcher) {
   const data = await bantiCall(cfg, { action: 'buy', product_id: pid, duration, quantity: '1' }, fetcher, 20000);
   const first = Array.isArray(data?.keys) ? data.keys[0] : data?.key;
   const key = typeof first === 'string' ? first : typeof first?.key === 'string' ? first.key : '';
-  if (!key.trim()) throw new ApiError(502, UNAVAILABLE, 'Bantibhaiya Shop answered success without a key');
+  if (!key.trim()) throw Object.assign(new ApiError(502, UNAVAILABLE, 'Bantibhaiya Shop answered success without a key'),
+    { reply: tidyReply(`Answered success, but no key was in it: ${JSON.stringify(data)}`, [cfg.apiKey, cfg.masterKey]) });
   return key.trim().slice(0, 2000);
 }

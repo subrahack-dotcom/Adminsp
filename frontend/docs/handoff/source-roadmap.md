@@ -1,7 +1,7 @@
 # Tasks
 
 ## Import of 2026-12-21 (code archive into a new Lovable project)
-- Done: website at the project root, `server/` beside it, SESSION_SECRET and BACKEND_URL (https://adminshops.up.railway.app, /health answered 200) set, 187 website tests pass, sign-in page checked at phone size, a wrong password is refused by the live server.
+- Done: website at the project root, `server/` beside it, SESSION_SECRET and BACKEND_URL (the address in the BACKEND_URL setting, /health answered 200) set, 187 website tests pass, sign-in page checked at phone size, a wrong password is refused by the live server.
 - Decided 2026-12-21: the owner keeps the Railway server; database, logins and bots do not move to Lovable Cloud. Ledger: `.lovable/migrate-external-project/ledger.json`.
 - Open: a real admin and seller sign-in and the dashboards are unchecked here (needs the owner's login). Server tests were not run in this project.
 - Left out of the import: `vercel.json`, `.vercelignore` (Vercel export files) and the duplicate fonts/sound in `docs/handoff/media/` (copies are in `public/media/`).
@@ -22,7 +22,7 @@ Built already per the owner (in server/src/bot/): main menu, shop, Pay with Wall
 
 11. (2026-12-17) Ninth import: a real admin and seller sign-in is still unchecked in this project (needs the owner's login).
 
-12. (2026-12-17 22:50 UTC) Tenth import: the server address in BACKEND_URL (https://adminshops.up.railway.app) and the older Railway address both answer 404 "Application not found". Sign-in cannot work until the owner gives the current server address or restarts the Railway service. Owner answered 22:50 UTC that the address is still https://adminshops.up.railway.app; re-checked, still 404 "Application not found" (Railway's own reply: no running service is attached to that address). Waiting on the owner to start/redeploy the service or re-attach the domain in Railway.
+12. (2026-12-17 22:50 UTC) Tenth import: the server address in BACKEND_URL (the address in the BACKEND_URL setting) and the older Railway address both answer 404 "Application not found". Sign-in cannot work until the owner gives the current server address or restarts the Railway service. Owner answered 22:50 UTC that the address is still the address in the BACKEND_URL setting; re-checked, still 404 "Application not found" (Railway's own reply: no running service is attached to that address). Waiting on the owner to start/redeploy the service or re-attach the domain in Railway.
 
 13. (2026-12-17 23:00 UTC) Bantibhaiya Shop: never tried against the real supplier (only a stand-in with the field names used in server/src/banti.js: `products[].product_id/name/status/durations[].duration/price_pro_credit`, buy answer `keys[]` or `key`). Needs the Railway redeploy (server version `2026-12-18.bantibhaiya-2`, migration 039), then the owner's real keys, Test connection, one Load and one cheap purchase.
 

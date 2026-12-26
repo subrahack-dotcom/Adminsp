@@ -1,9 +1,10 @@
 import { refusalKind, refusalMessage, refusalTexts, shownRefusal } from './refusals.js';
-import { randomUUID } from 'node:crypto';
 import { ApiError } from './errors.js';
+import { gotReply, noReply, readReply } from './supplier-reply.js';
 import { readSettings, writeSetting } from './settings.js';
 import { neatDuration } from './durations.js';
 import { defaultMargin, repricePlans } from './margins.js';
+import { planAgain, productAgain } from './deleted-products.js';
 
 // A plan's shown name is the tidy spelling ("7 DaYs" -> "7 Days"), the same neatDuration rule as the Bantibhaiya load.
 // Parent Admin Shop connection. The token is stored server-side only and never returned to any client.
@@ -23,14 +24,17 @@ export const UNAVAILABLE = 'This service is temporarily unavailable. Please try 
 export const UPSTREAM_TIMEOUT_MS = 60000;
 export async function upstreamCall(cfg, method, path, body, fetcher = fetch) {
   if (!cfg.url || !cfg.token) throw new ApiError(409, UNAVAILABLE, 'Parent shop is not connected: add its URL and token in Sources');
-  let response;
+  let response; const started = Date.now(), secrets = [cfg.token];
+  // `reply` on every failure: what really came back, for the main admin's order list only (supplier-reply.js).
+  const fail = (detail, reply) => Object.assign(new ApiError(502, UNAVAILABLE, detail), { reply });
   try {
     response = await fetcher(`${cfg.url}${path}`, { method, headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
-  } catch { throw new ApiError(502, UNAVAILABLE, 'Parent shop could not be reached'); }
-  let json; try { json = await response.json(); } catch { throw new ApiError(502, UNAVAILABLE, 'Parent shop sent an unreadable answer'); }
+  } catch (error) { throw fail('Parent shop could not be reached', noReply(error, started)); }
+  const { json, text } = await readReply(response);
+  if (json === undefined) throw fail('Parent shop sent an unreadable answer', gotReply(response, started, text, secrets, ', not JSON'));
   if (!response.ok || json?.ok === false) {
-    const error = new ApiError(502, UNAVAILABLE, `Parent shop: ${json?.error?.message ?? json?.error ?? `HTTP ${response.status}`}`.slice(0, 300));
+    const error = fail(`Parent shop: ${json?.error?.message ?? json?.error ?? `HTTP ${response.status}`}`.slice(0, 300), gotReply(response, started, text, secrets));
     // A clear "out of stock" / "insufficient balance" from the supplier itself (never a 5xx): the one case an order is refunded by itself.
     const kind = refusalKind(refusalTexts(json));
     if (response.status < 500 || kind === 'unavailable') error.refusal = kind;
@@ -104,6 +108,24 @@ export async function loadGate(client, source, mode, refs) {
       : client.query('INSERT INTO supplier_seen(source,ref) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING', [source, [...new Set(refs)]])) };
 }
 
+/**
+ * Owner's rule (2026-12-25): a product the supplier no longer offers is hidden in this shop (active=false) by every Load, by hand
+ * or automatic. It is never deleted, so its margins and every bot's own price stay; gone_at marks that the Load hid it, and the
+ * Load shows it again when the supplier brings it back (syncCatalog). A product the admin shows again by hand stays shown.
+ * offered: every product name in the supplier's answer. Guards against a broken answer: an empty list hides nothing, and so
+ * does a list that would take away more than GONE_MAX products and more than half of what this shop loaded (held = how many).
+ */
+export const GONE_MAX = 5;
+export async function hideGone(client, source, offered) {
+  if (!offered.length) return { hidden: [], held: 0 };
+  const have = (await client.query('SELECT id,name,source_ref,active,gone_at FROM products WHERE source=$1', [source])).rows;
+  const names = new Set(offered), gone = have.filter(p => p.active && !p.gone_at && !names.has(p.source_ref));
+  if (!gone.length) return { hidden: [], held: 0 };
+  if (gone.length > GONE_MAX && gone.length * 2 > have.length) return { hidden: [], held: gone.length };
+  await client.query('UPDATE products SET active=false,gone_at=now(),updated_at=now() WHERE id = ANY($1::uuid[])', [gone.map(p => p.id)]);
+  return { hidden: gone.map(p => p.name), held: 0 };
+}
+
 // Pulls the parent catalog: one local product per product_name, one plan per parent product_id (duration). Only the supplier's price
 // (cost_cents) is written here; the selling prices follow from the margins (repricePlans) and no margin is ever touched.
 // only: the product names the admin chose; every other product is left exactly as it is. mode: see loadGate.
@@ -114,7 +136,7 @@ export async function syncCatalog(client, cfg, fetcher, { only = null, mode = 'c
   const wanted = only ? new Set([...only].map(name => String(name).trim().slice(0, 200))) : null;
   const items = wanted ? all.filter(item => wanted.has(itemName(item))) : all;
   let created = 0, updated = 0, skipped = 0;
-  const fresh = [], productState = new Map(); // product id -> true while every plan seen is disabled
+  const fresh = [], back = [], productState = new Map(); // product id -> true while every plan seen is disabled
   try {
     const gate = await loadGate(client, 'upstream', mode, all.filter(itemValid).map(item => itemName(item).slice(0, 100)));
     const added = new Set();
@@ -123,25 +145,32 @@ export async function syncCatalog(client, cfg, fetcher, { only = null, mode = 'c
       const cost = parentCostCents(item, cfg);
       if (!ref || !name || !Number.isFinite(cost) || cost <= 0) { skipped++; continue; }
       const off = isDisabled(item);
-      let product = (await client.query("SELECT id,awaiting_margin FROM products WHERE source='upstream' AND source_ref=$1", [name.slice(0, 100)])).rows[0];
+      let product = (await client.query("SELECT id,awaiting_margin,gone_at FROM products WHERE source='upstream' AND source_ref=$1", [name.slice(0, 100)])).rows[0];
       if (!product && !gate.mayAdd(name.slice(0, 100))) continue;
       if (!product) {
-        const id = randomUUID();
-        await client.query("INSERT INTO products(id,name,sku,badge,source,source_ref,active,awaiting_margin,price_cents) VALUES ($1,$2,$3,'','upstream',$4,$5,$6,0)", [id, name, `up-${id}`.slice(0, 100), name.slice(0, 100), gate.priced, !gate.priced]);
+        // Deleted before and loaded again: the same id and the margins it had (deleted-products.js).
+        const { id, margins } = await productAgain(client, 'upstream', name.slice(0, 100));
+        await client.query("INSERT INTO products(id,name,sku,badge,source,source_ref,active,awaiting_margin,price_cents,margins) VALUES ($1,$2,$3,'','upstream',$4,$5,$6,0,$7::jsonb)", [id, name, `up-${id}`.slice(0, 100), name.slice(0, 100), gate.priced, !gate.priced, margins]);
         product = { id, awaiting_margin: !gate.priced }; added.add(id); fresh.push(name);
       }
+      // Hidden by hideGone and offered again: back on sale with the margins it had.
+      if (product.gone_at) { await client.query('UPDATE products SET active=true,gone_at=NULL,updated_at=now() WHERE id=$1', [product.id]); product.gone_at = null; back.push(name); }
       productState.set(product.id, (productState.get(product.id) ?? true) && off);
       const label = neatDuration(String(item.duration ?? ref)).slice(0, 60) || ref;
       const plan = (await client.query('SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.source_plan_id=$2', ['upstream', ref])).rows[0];
       if (plan) { await client.query('UPDATE product_plans SET label=$2,cost_cents=$3,disabled=$4,needs_guild_id=$5 WHERE id=$1', [plan.id, label, cost, off, item.needs_guild_id === true]); updated++; }
       // A new plan of a product on sale needs a margin to be priced; repricePlans below replaces the cost it starts with.
       else if (!gate.priced && !product.awaiting_margin) skipped++;
-      else { await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,disabled,needs_guild_id) VALUES ($1,$2,$3,$4,$4,$5,$6,$7)', [randomUUID(), product.id, label, cost, ref, off, item.needs_guild_id === true]); created++; }
+      else {
+        const old = await planAgain(client, 'upstream', name.slice(0, 100), ref);
+        await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,disabled,needs_guild_id,margins) VALUES ($1,$2,$3,$4,$4,$5,$6,$7,$8::jsonb)', [old.id, product.id, label, cost, ref, off, item.needs_guild_id === true, old.margins]); created++;
+      }
     }
     for (const [id, off] of productState) await client.query('UPDATE products SET disabled=$2 WHERE id=$1', [id, off]);
+    const { hidden, held } = await hideGone(client, 'upstream', all.map(item => itemName(item).slice(0, 100)).filter(Boolean));
     await gate.remember();
     await repricePlans(client, { source: 'upstream' });
-    return { created, updated, skipped, total: items.length, fresh, waiting: gate.priced ? 0 : added.size };
+    return { created, updated, skipped, total: items.length, fresh, waiting: gate.priced ? 0 : added.size, hidden, back, held };
   } catch (error) {
     if (error instanceof ApiError) throw error;
     // Admin-only route: show the database reason so the owner can act on it.

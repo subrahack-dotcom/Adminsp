@@ -1,7 +1,7 @@
 import { Ic } from "@/components/icon";
 import { useState } from "react";
 import { SOURCE_FILTERS, bulkDeleteBody, isSourceFilter, productsQuery, type SourceFilter } from "@/lib/products";
-import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, type Paged } from "./core";
+import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSettled, useSwitches, type Paged } from "./core";
 import { Confirm, PricesModal } from "./users";
 
 type Plan = { id: string; label: string; cost_cents?: string | null; price_cents: string; reseller_price_cents: string | null; pro_price_cents?: string | null; source_plan_id: string; stock: string };
@@ -211,7 +211,7 @@ export function ResetPage() {
 export function CustomPricesPage() {
   const { openModal } = useAdmin();
   const [search, setSearch] = useState("");
-  const users = useAdminQuery<{ data: { id: string; username: string; count: string }[] }>("/users/custom-priced", { q: search.trim() });
+  const users = useAdminQuery<{ data: { id: string; username: string; count: string }[] }>("/users/custom-priced", { q: useSettled(search.trim()) }, true, true);
   const rows = users.data?.data ?? [];
   return (
     <>

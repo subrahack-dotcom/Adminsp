@@ -99,6 +99,38 @@ test('a product new at the supplier goes on sale by itself at the default margin
   assert.deepEqual((await s.round()).fresh, []);
 });
 
+test('a deleted supplier product that is loaded again comes back with its own margins, in the shop and in a bot', async () => {
+  const s = await shop([item(1, 'Alpha', 2), item(2, 'Alpha', 10, '7 Days'), item(3, 'Beta', 4)], { rate: 25 });
+  await margins(s.agent, { user: pct(50) });
+  await s.load();
+  const alpha = (await s.list()).find(p => p.name === 'Alpha'), day = alpha.plans.find(p => p.label === '1 Day'), week = alpha.plans.find(p => p.label === '7 Days');
+  await write(s.agent, 'put', `/api/admin/margins/products/${alpha.id}`, { margins: { user: fixed(1) } }).expect(200);
+  await write(s.agent, 'put', `/api/admin/margins/plans/${week.id}`, { margins: { user: pct(100) } }).expect(200);
+  const before = await s.prices();
+  assert.deepEqual([before['Alpha · 1 Day'][1], before['Alpha · 7 Days'][1]], [300, 2000]);
+  // What a bot saved for the plan (its margin) and for the product (hidden) is kept under their ids.
+  const botId = '00000000-0000-4000-8000-0000000000b1';
+  const user = await createUser(s.agent, 'bot_owner', { startingBalance: '5' });
+  await s.pool.query("INSERT INTO hosted_bots(id,user_id,name,bot_token,admin_telegram_id,expires_at) VALUES ($1,$2,'Bot','123:abc',1,now()+interval '1 day')", [botId, user.id]);
+  await s.pool.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise,margin) VALUES ($1,$2,9000,0,'{"kind":"fixed","value":15}')`, [botId, day.id]);
+  await s.pool.query('INSERT INTO bot_products(bot_id,product_id,hidden) VALUES ($1,$2,true)', [botId, alpha.id]);
+  const inBot = async () => (await s.pool.query(`SELECT bp.margin,b.hidden FROM bot_plan_prices bp JOIN product_plans pl ON pl.id=bp.plan_id
+    JOIN bot_products b ON b.bot_id=bp.bot_id AND b.product_id=pl.product_id WHERE bp.bot_id=$1`, [botId])).rows;
+  await s.agent.delete(`/api/admin/products/${alpha.id}`).set('Origin', ORIGIN).expect(204);
+  assert.equal((await s.list()).some(p => p.name === 'Alpha'), false);
+  // Loaded again by hand: the same product and plans, with the product margin and the plan margin they had.
+  await s.load(['Alpha']);
+  const back = (await s.list()).find(p => p.name === 'Alpha');
+  assert.equal(back.id, alpha.id);
+  assert.deepEqual(back.plans.map(p => p.id).sort(), [day.id, week.id].sort());
+  assert.deepEqual(await s.prices(), before);
+  assert.deepEqual(await inBot(), [{ margin: { kind: 'fixed', value: 15 }, hidden: true }]);   // the bot's margin and its Hidden switch fit the product again
+  // A second delete and Load works the same way.
+  await s.agent.delete(`/api/admin/products/${alpha.id}`).set('Origin', ORIGIN).expect(204);
+  await s.load(['Alpha']);
+  assert.deepEqual(await s.prices(), before);
+});
+
 test('products loaded before the first margin stay off sale until it is saved; an old price below cost is lifted', async () => {
   const s = await shop([item(1, 'Alpha', 2)]);
   assert.equal((await s.load()).waiting, 1);

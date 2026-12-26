@@ -1,30 +1,38 @@
 import { Ic } from "@/components/icon";
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
-import { changeText, marginDraft, marginText, MARGIN_ROLES, readMargin, readMargins, roleMoney, rolePrice, type MarginChange, type MarginDraft, type MarginRole, type Margins, type PricedPlan, type PricedProduct, type PricingInfo } from "@/lib/margins";
-import { ApiError, ListState, Modal, PageHead, Pager, money, useAction, useAdmin, useAdminQuery, when, type Paged } from "./core";
+import { changeText, inrText, marginDraft, marginText, MARGIN_ROLES, readMargin, readMargins, roleMoney, rolePrice, type Margin, type MarginBox, type MarginChange, type MarginDraft, type MarginRole, type Margins, type PricedPlan, type PricedProduct, type PricingInfo } from "@/lib/margins";
+import { ApiError, ListState, Modal, PageHead, Pager, money, useAction, useAdmin, useAdminQuery, useSettled, when, type Paged } from "./core";
 import { Confirm } from "./users";
 
 const PATH = "/margins";
 const SOURCE_NAME: Record<string, string> = { upstream: "Parent shop", bantibhaiya: "Bantibhaiya" };
 export const usePricing = (enabled = true) => useAdminQuery<PricingInfo>(PATH, undefined, enabled);
 
-/** One role: % or a fixed amount, the number, and what that makes of `cost`. An empty box shows the margin that counts instead. */
+/** Dollars with the same amount in rupees beside them. */
+const both = (cents: number, rate: number) => (rate > 0 ? `${money(cents)} (${inrText(cents, rate)})` : money(cents));
+/** The margin above, in the unit of the empty box that shows it. */
+const hint = (above: Margin | null, kind: MarginBox["kind"], rate: number) => (!above ? "0" : kind === "inr" && above.kind === "fixed" ? String(Number((above.value * rate).toFixed(2))) : String(above.value));
+
+/** One role: % or a fixed amount (a shop role's in dollars or rupees), the number, and what that makes of `cost`. An empty box shows the margin that counts instead. */
 function MarginRow({ role, draft, onChange, inherited, cost, rate }: { role: (typeof MARGIN_ROLES)[number]; draft: MarginDraft[MarginRole]; onChange: (next: MarginDraft[MarginRole]) => void; inherited?: Margins | null; cost: number | null; rate: number }) {
-  const typed = readMargin(draft), above = inherited?.[role.id] ?? null;
+  const typed = readMargin(draft, rate), above = inherited?.[role.id] ?? null;
   const used = typed === "bad" ? null : typed ?? above;
   const price = cost === null ? null : rolePrice(cost, role.id, used, rate);
+  const shop = role.money === "$", inr = shop && price !== null ? inrText(price, rate) : "";
+  const adds = shop && typed !== null && typed !== "bad" && typed.kind === "fixed" ? `adds ${both(Math.round(typed.value * 100), rate)}` : "";
   return (
     <div className="mg-row">
       <div>
         <b>{role.name}</b>
-        <small>{cost !== null && price !== null ? <>sells at <strong>{roleMoney(role.id, price)}</strong></> : typed === null && above ? `uses ${marginText(role.id, above)}` : typed === null ? "no margin yet" : ""}</small>
+        <small>{cost !== null && price !== null ? <>{adds ? `${adds}, ` : ""}sells at <strong>{roleMoney(role.id, price)}{inr ? ` (${inr})` : ""}</strong></> : typed === null && above ? `uses ${marginText(role.id, above, rate)}` : typed === null ? "no margin yet" : adds}</small>
       </div>
       <div className="mg-kind" role="group" aria-label={`${role.name}: percent or fixed amount`}>
         <button type="button" className={draft.kind === "pct" ? "on" : ""} aria-pressed={draft.kind === "pct"} aria-label={`${role.name} percent`} onClick={() => onChange({ ...draft, kind: "pct" })}>%</button>
         <button type="button" className={draft.kind === "fixed" ? "on" : ""} aria-pressed={draft.kind === "fixed"} aria-label={`${role.name} fixed amount`} onClick={() => onChange({ ...draft, kind: "fixed" })}>{role.money}</button>
+        {shop && rate > 0 ? <button type="button" className={draft.kind === "inr" ? "on" : ""} aria-pressed={draft.kind === "inr"} aria-label={`${role.name} amount in rupees`} onClick={() => onChange({ ...draft, kind: "inr" })}>₹</button> : null}
       </div>
-      <input className="tx" inputMode="decimal" aria-label={`${role.name} margin`} aria-invalid={typed === "bad"} placeholder={above ? String(above.value) : "0"} value={draft.value} onChange={(e) => onChange({ ...draft, value: e.target.value })} />
+      <input className="tx" inputMode="decimal" aria-label={`${role.name} margin`} aria-invalid={typed === "bad"} placeholder={hint(above, draft.kind, rate)} value={draft.value} onChange={(e) => onChange({ ...draft, value: e.target.value })} />
     </div>
   );
 }
@@ -39,7 +47,7 @@ function MarginRows({ draft, onChange, inherited, cost, rate }: { draft: MarginD
       {rows(false)}
       <div className="mg-group">Telegram bots: the price a new bot starts with</div>
       {rows(true)}
-      {rate > 0 ? null : <div className="note">Bot prices are in rupees. Set the ₹ for $1 rate in Settings first.</div>}
+      <div className="note">{rate > 0 ? `$1 = ₹${rate}, from Settings. A shop margin typed in ₹ is saved in $.` : "Bot prices are in rupees. Set the ₹ for $1 rate in Settings first, then ₹ shows beside every $ here too."}</div>
     </>
   );
 }
@@ -47,7 +55,7 @@ function MarginRows({ draft, onChange, inherited, cost, rate }: { draft: MarginD
 /** A product's or one plan's own margins. An empty box keeps using the margin above it. */
 function OwnMargins({ title, path, margins, inherited, cost, rate }: { title: string; path: string; margins: Margins | null; inherited: Margins; cost: number | null; rate: number }) {
   const { call, toast, closeModal } = useAdmin();
-  const { run, busy } = useAction();
+  const { run, busy } = useAction({ wait: false });
   const [draft, setDraft] = useState(() => marginDraft(margins, inherited));
   async function save(next: Margins | null) {
     const done = await run(() => call<MarginChange>("PUT", path, { body: { margins: next } }));
@@ -56,14 +64,14 @@ function OwnMargins({ title, path, margins, inherited, cost, rate }: { title: st
     closeModal();
   }
   function submit() {
-    const read = readMargins(draft);
+    const read = readMargins(draft, [], rate);
     if (!read.ok) return toast(read.error, "bad");
     // Every box emptied is the same as removing the margin.
     void save(Object.keys(read.margins).length ? read.margins : null);
   }
   return (
     <Modal title={title}>
-      <div className="note">{cost === null ? "For every plan of this product." : <>Supplier price <b>{money(cost)}</b>.</>} Leave a box empty to keep the margin it has now.</div>
+      <div className="note">{cost === null ? "For every plan of this product." : <>Supplier price <b>{both(cost, rate)}</b>.</>} Leave a box empty to keep the margin it has now.</div>
       <MarginRows draft={draft} onChange={setDraft} inherited={inherited} cost={cost} rate={rate} />
       <button className="btn" disabled={busy} onClick={submit}><Ic n="save" /> Save margin</button>
       {margins ? <button className="btn ghost" style={{ marginTop: 8 }} disabled={busy} onClick={() => void save(null)}><Ic n="undo" /> Remove own margin</button> : null}
@@ -73,7 +81,7 @@ function OwnMargins({ title, path, margins, inherited, cost, rate }: { title: st
 
 function DefaultMargins({ info }: { info: PricingInfo }) {
   const { call, toast, openModal } = useAdmin();
-  const { run, busy } = useAction();
+  const { run, busy } = useAction({ wait: false });
   const [draft, setDraft] = useState<MarginDraft>(() => {
     if (info.default || !info.suggested) return marginDraft(info.default);
     const s = info.suggested;
@@ -81,7 +89,7 @@ function DefaultMargins({ info }: { info: PricingInfo }) {
   });
   const [checking, setChecking] = useState(false);
   async function save() {
-    const read = readMargins(draft, ["user", "reseller", "pro", ...(info.inrPerUsd > 0 ? (["bot", "bot_reseller"] as const) : [])]);
+    const read = readMargins(draft, ["user", "reseller", "pro", ...(info.inrPerUsd > 0 ? (["bot", "bot_reseller"] as const) : [])], info.inrPerUsd);
     if (!read.ok) return toast(read.error, "bad");
     const body = { margins: read.margins };
     setChecking(true);
@@ -96,14 +104,14 @@ function DefaultMargins({ info }: { info: PricingInfo }) {
   return (
     <section className="card" data-testid="default-margin">
       <h3><Ic n="percent" /> Default margin</h3>
-      <div className="note">Used for everything that has no margin of its own, new products included. The example is a plan that costs you $2.00.</div>
+      <div className="note">Used for everything that has no margin of its own, new products included. The example is a plan that costs you {both(200, info.inrPerUsd)}.</div>
       <MarginRows draft={draft} onChange={setDraft} cost={200} rate={info.inrPerUsd} />
       <button className="btn" disabled={busy || checking} onClick={() => void save()}>{checking ? "Checking…" : "Save default margin"}</button>
     </section>
   );
 }
 
-const ownRoles = (m: Margins | null) => MARGIN_ROLES.filter((r) => m?.[r.id]).map((r) => { const own = m?.[r.id]; return own ? `${r.name} ${marginText(r.id, own)}` : ""; }).join(" · ");
+const ownRoles = (m: Margins | null, rate: number) => MARGIN_ROLES.filter((r) => m?.[r.id]).map((r) => { const own = m?.[r.id]; return own ? `${r.name} ${marginText(r.id, own, rate)}` : ""; }).join(" · ");
 
 function ProductPrices({ product, info }: { product: PricedProduct; info: PricingInfo }) {
   const { openModal, toast } = useAdmin();
@@ -118,9 +126,9 @@ function ProductPrices({ product, info }: { product: PricedProduct; info: Pricin
       <summary>
         <span>
           <b>{product.name}</b>
-          <span className="note">{SOURCE_NAME[product.source] ?? product.source} · {product.plans.length} plan{product.plans.length === 1 ? "" : "s"} · costs {low === high ? money(low) : `${money(low)} to ${money(high)}`}</span>
+          <span className="note">{SOURCE_NAME[product.source] ?? product.source} · {product.plans.length} plan{product.plans.length === 1 ? "" : "s"} · costs {low === high ? both(low, info.inrPerUsd) : `${both(low, info.inrPerUsd)} to ${both(high, info.inrPerUsd)}`}</span>
           <span style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: product.margins || product.awaiting_margin || product.disabled ? 6 : 0 }}>
-            {product.margins ? <span className="tag p">{ownRoles(product.margins)}</span> : null}
+            {product.margins ? <span className="tag p">{ownRoles(product.margins, info.inrPerUsd)}</span> : null}
             {product.awaiting_margin ? <span className="tag r">Waiting for a margin</span> : product.disabled ? <span className="tag r">Off at supplier</span> : product.active ? null : <span className="tag r">Not on sale</span>}
           </span>
         </span>
@@ -130,11 +138,11 @@ function ProductPrices({ product, info }: { product: PricedProduct; info: Pricin
         <button className="ib o" onClick={editProduct}>{product.margins ? "Change product margin" : "Set product margin"}</button>
         {product.plans.map((plan) => (
           <button type="button" className="price-plan" key={plan.id} aria-label={`Margin for ${product.name} ${plan.label}`} onClick={() => editPlan(plan)}>
-            <span className="line"><b>{plan.label}</b><span className="cost">supplier {money(plan.cost_cents)}</span></span>
+            <span className="line"><b>{plan.label}</b><span className="cost">supplier {both(plan.cost_cents, info.inrPerUsd)}</span></span>
             <span className="price-cells">
               {MARGIN_ROLES.slice(0, 3).map((role) => {
                 const m = plan.margins?.[role.id] ?? inherited[role.id];
-                return <span key={role.id}><small>{role.name}</small><b>{roleMoney(role.id, plan.prices[role.id])}</b>{m && info.default ? <> <i>{marginText(role.id, m)}{plan.margins?.[role.id] ? " own" : ""}</i></> : null}</span>;
+                return <span key={role.id}><small>{role.name}</small><b>{roleMoney(role.id, plan.prices[role.id])}</b><em>{inrText(plan.prices[role.id], info.inrPerUsd)}</em>{m && info.default ? <> <i>{marginText(role.id, m, info.inrPerUsd)}{plan.margins?.[role.id] ? " own" : ""}</i></> : null}</span>;
               })}
             </span>
             {plan.prices.bot !== null || plan.prices.bot_reseller !== null ? <span className="note" style={{ display: "block", marginTop: 6 }}>Bot: user {roleMoney("bot", plan.prices.bot)} · reseller {roleMoney("bot_reseller", plan.prices.bot_reseller)}</span> : null}
@@ -152,7 +160,9 @@ export function PricingPage() {
   const [search, setSearch] = useState("");
   const [own, setOwn] = useState(false);
   const [page, setPage] = useState(1);
-  const products = useAdminQuery<Paged<PricedProduct>>(`${PATH}/products`, { q: search.trim(), page: String(page), limit: "20", ...(own ? { own: "yes" } : {}) }, Boolean(info.data));
+  const term = useSettled(search.trim());
+  // Asked together with the margins above, not after them, so the page opens in one wait.
+  const products = useAdminQuery<Paged<PricedProduct>>(`${PATH}/products`, { q: term, page: String(page), limit: "20", ...(own ? { own: "yes" } : {}) }, true, true);
   const rows = products.data?.data ?? [];
   const d = info.data;
   if (info.error instanceof ApiError && info.error.status === 404) {

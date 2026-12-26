@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BOT_GAIN, BOT_GAIN_JOINS } from '../bot/profit.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { transaction } from '../db/pool.js';
@@ -14,6 +15,7 @@ import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.j
 import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '../bot/default-categories.js';
 import { ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
 import { pricePresetRoutes } from '../bot/price-presets.js';
+import { asMargin, livePrices, marginPrice, planMarginInput, syncPrices } from '../bot/plan-margins.js';
 import { resellerEvent, sendRoleBanner } from '../bot/role-banner.js';
 import { MAX_OWNERS, cleanOwners, extraOwners } from '../bot/owners.js';
 import { BUTTON_COLORS, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
@@ -67,9 +69,13 @@ const botDefaults = async (pool, bot, plans) => (directOn(bot)
 // Puts these plans on sale in a bot. A plan with no price yet gets the main admin's default bot prices (the two bot margins on the Pricing page),
 // never below what the bot owner pays. Owner's rule 2026-12-25: a user or reseller price the bot owner already has stays as it is, and is only
 // lifted to their cost when the cost rose above it. Used by Load and when a bot is created. Gives back how many plan prices it set or changed.
-export async function setDefaultPrices(db, bot, plans, inrPerUsd) {
+// `reset` (owner's rule 2026-12-26, the tick box in the Load pop-up): the bot owner asks for the default prices again, so the margins they set
+// on these plans are dropped first and every plan is priced like one with no price yet. Without it their margins are never touched.
+export async function setDefaultPrices(db, bot, plans, inrPerUsd, { reset = false } = {}) {
   const defaults = await botDefaults(db, bot, plans);
   let added = 0;
+  if (reset) await db.query(`UPDATE bot_plan_prices SET price_paise=0,reseller_price_paise=0,margin=NULL,reseller_margin=NULL WHERE bot_id=$1 AND plan_id::text = ANY($2::text[])`,
+    [bot.id, plans.filter(pl => !pl.own && toPaise(costRupees(pl.cost_cents, inrPerUsd)) > 0).map(pl => String(pl.id))]);
   for (const pl of plans) {
     const cost = toPaise(costRupees(pl.cost_cents, inrPerUsd));
     if (cost <= 0) continue;
@@ -86,6 +92,8 @@ export async function setDefaultPrices(db, bot, plans, inrPerUsd) {
     // The original this Load saw: the next Load is compared with it.
     await db.query('UPDATE bot_plan_prices SET loaded_cost_paise=$3 WHERE bot_id=$1 AND plan_id=$2 AND loaded_cost_paise IS DISTINCT FROM $3', [bot.id, pl.id, cost]);
   }
+  // Bot prices by margin: a default price just set is kept as its margin over the cost, and every price follows today's cost.
+  await syncPrices(db, bot.id, plans.map(pl => [pl.id, floorPaise(pl, inrPerUsd)]));
   return added;
 }
 const rupeeInput = z.number().min(0).max(9999999);
@@ -153,8 +161,10 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     // Your stock: the unsold keys the bot owner uploaded for a plan from the shop (an own plan already carries its count).
     const mine = new Map((await pool.query('SELECT plan_id,count(*) AS n FROM bot_own_keys WHERE bot_id=$1 AND purchase_id IS NULL GROUP BY plan_id', [bot.id])).rows.map(r => [r.plan_id, Number(r.n)]));
     const move = pl => (pl.own ? '' : priceMove(paiseOf(pl), prices.get(pl.id)?.loaded_cost_paise));
-    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: p.name, own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden),
-      plans: p.plans.map(pl => { const set = prices.get(pl.id); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price, change: move(pl),
+    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: p.name, own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden), fresh: Boolean(f?.is_new),
+      plans: p.plans.map(pl => { const set = livePrices(prices.get(pl.id), floorPaise(pl, settings.inr_per_usd)); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price, change: move(pl),
+        // The owner's margins; their own uploaded products have no cost and send none (a plain price is typed for them).
+        ...(pl.own ? {} : { margin: set?.margin ?? null, reseller_margin: set?.reseller_margin ?? null }),
         reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0 && !f?.hidden, cost: costRupees(pl.cost_cents, settings.inr_per_usd), default_reseller: toRupees(defaultReseller(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), defaults.get(pl.id))), sold: sold.get(pl.id) ?? 0, ...(pl.own ? { stock: pl.stock } : pl.guild ? {} : { stock: mine.get(pl.id) ?? 0 }) }; }) }; });
   };
   const planOf = async (bot, planId) => {
@@ -235,10 +245,15 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const id = req.bot.id;
     const day = "(date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')";
     const month = "(date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')";
-    const o = one(await pool.query(`SELECT count(*) AS orders,COALESCE(sum(price_paise),0) AS revenue,
-      count(*) FILTER (WHERE created_at>=${day}) AS orders_today,COALESCE(sum(price_paise) FILTER (WHERE created_at>=${day}),0) AS revenue_today,
-      count(*) FILTER (WHERE created_at>=${month}) AS orders_month,COALESCE(sum(price_paise) FILTER (WHERE created_at>=${month}),0) AS revenue_month
-      FROM bot_orders WHERE bot_id=$1`, [id]));
+    // Profit (owner's rule 2026-12-26): see bot/profit.js.
+    const gain = BOT_GAIN;
+    const o = one(await pool.query(`SELECT count(*) AS orders,COALESCE(sum(o.price_paise),0) AS revenue,
+      count(*) FILTER (WHERE o.created_at>=${day}) AS orders_today,COALESCE(sum(o.price_paise) FILTER (WHERE o.created_at>=${day}),0) AS revenue_today,
+      count(*) FILTER (WHERE o.created_at>=${month}) AS orders_month,COALESCE(sum(o.price_paise) FILTER (WHERE o.created_at>=${month}),0) AS revenue_month,
+      COALESCE(sum(${gain}),0) AS profit,COALESCE(sum(${gain}) FILTER (WHERE o.created_at>=${day}),0) AS profit_today,
+      COALESCE(sum(${gain}) FILTER (WHERE o.created_at>=${month}),0) AS profit_month
+      FROM bot_orders o ${BOT_GAIN_JOINS}
+      WHERE o.bot_id=$1`, [id]));
     const u = one(await pool.query(`SELECT count(*) AS users,count(*) FILTER (WHERE is_reseller) AS resellers,count(*) FILTER (WHERE is_banned) AS banned,
       COALESCE(sum(wallet_paise),0) AS wallet FROM bot_users WHERE bot_id=$1`, [id]));
     const top = await pool.query('SELECT item,count(*) AS orders,sum(price_paise) AS revenue FROM bot_orders WHERE bot_id=$1 GROUP BY item ORDER BY count(*) DESC,item LIMIT 5', [id]);
@@ -246,6 +261,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const plans = (await shop(req.bot)).flatMap(p => p.plans);
     res.json({ revenue_inr: toRupees(o.revenue), revenue_today_inr: toRupees(o.revenue_today), orders_today: Number(o.orders_today),
       revenue_month_inr: toRupees(o.revenue_month), orders_month: Number(o.orders_month), orders: Number(o.orders),
+      profit_inr: toRupees(o.profit), profit_today_inr: toRupees(o.profit_today), profit_month_inr: toRupees(o.profit_month),
       users: Number(u.users), resellers: Number(u.resellers), banned: Number(u.banned), wallet_inr: toRupees(u.wallet),
       plans_live: plans.filter(p => p.visible).length, plans_total: plans.length,
       top: top.rows.map(t => ({ item: t.item, orders: Number(t.orders), revenue_inr: toRupees(t.revenue) })),
@@ -282,15 +298,15 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   });
   // `pids` (from the pop-up) loads only the chosen products; without it every product is loaded.
   router.post('/ctl/products/load', async (req, res) => {
-    const { pids } = z.object({ pids: z.array(idSchema).max(5000).optional() }).strict().parse(req.body ?? {});
+    const { pids, reset } = z.object({ pids: z.array(idSchema).max(5000).optional(), reset: z.boolean().optional() }).strict().parse(req.body ?? {});
     if (pids && !pids.length) throw new ApiError(400, 'Choose at least one product to load');
     const settings = await publicSettings(pool);
     const { direct, catalog: all } = await readSource(req.bot);
     const catalog = pids ? all.filter(p => !p.own && pids.includes(p.id)) : all;
     if (pids && !catalog.length) throw new ApiError(404, 'These products are no longer in the shop. Open Load products again.');
     const plans = catalog.flatMap(p => p.plans);
-    const added = await setDefaultPrices(pool, req.bot, plans, settings.inr_per_usd);
-    if (added) await logEvent(pool, req.bot.id, `Products loaded from the shop: ${added} plan price(s) set`);
+    const added = await setDefaultPrices(pool, req.bot, plans, settings.inr_per_usd, { reset: reset === true });
+    if (added) await logEvent(pool, req.bot.id, `Products loaded from the shop: ${added} plan price(s) set${reset ? ' (own margins replaced by the default prices)' : ''}`);
     // The admin's default categories: made in this bot by themselves, with the loaded products inside.
     const sorted = await applyDefaultCategories(pool, req.bot, catalog, MAX_CATEGORIES);
     if (sorted.created || sorted.placed) await logEvent(pool, req.bot.id, `Default categories: ${sorted.created} made, ${sorted.placed} product(s) placed`);
@@ -308,7 +324,9 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       const reseller = defaultReseller(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), defaults.get(pl.id));
       if (reseller <= 0) continue;
       found++;
-      changed += (await pool.query('UPDATE bot_plan_prices SET reseller_price_paise=$3 WHERE bot_id=$1 AND plan_id=$2 AND reseller_price_paise IS DISTINCT FROM $3', [req.bot.id, pl.id, reseller])).rowCount;
+      const cost = floorPaise(pl, settings.inr_per_usd);
+      changed += (await pool.query('UPDATE bot_plan_prices SET reseller_price_paise=$3,reseller_margin=$4::jsonb WHERE bot_id=$1 AND plan_id=$2 AND reseller_price_paise IS DISTINCT FROM $3',
+        [req.bot.id, pl.id, reseller, cost > 0 ? JSON.stringify(asMargin(reseller, cost)) : null])).rowCount;
     }
     if (changed) await logEvent(pool, req.bot.id, `Default reseller price used: ${changed} plan price(s) set`);
     res.json({ ok: true, plans: found, changed });
@@ -317,12 +335,26 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   router.get('/ctl/glory', (req, res) => res.json({ plans: [] }));
   router.post('/ctl/plans/:planId', async (req, res) => {
     const planId = idSchema.parse(req.params.planId);
-    const input = z.object({ price: rupeeInput, reseller_price: rupeeInput }).strict().parse(req.body);
-    await notBelowCost(await planOf(req.bot, planId), [['The user price', input.price], ['The reseller price', input.reseller_price]]);
-    await pool.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,$3,$4)
-      ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise`,
-      [req.bot.id, planId, toPaise(input.price), toPaise(input.reseller_price)]);
-    res.json({ ok: true });
+    // Bot prices by margin (owner's rule 2026-12-25): a plan with a cost takes a user margin and a reseller margin (null = none: not on
+    // sale / no reseller price). A plain price is still taken for the owner's own products, and from an older screen, where it is kept
+    // as a fixed margin over the cost.
+    const input = z.union([z.object({ price: rupeeInput, reseller_price: rupeeInput }).strict(),
+      z.object({ margin: planMarginInput.nullable(), reseller_margin: planMarginInput.nullable() }).strict()]).parse(req.body);
+    const pl = await planOf(req.bot, planId), cost = floorPaise(pl, (await publicSettings(pool)).inr_per_usd);
+    let saved;
+    if ('margin' in input) {
+      if (!(cost > 0)) throw new ApiError(400, 'This plan has no cost, so it takes a price, not a margin');
+      saved = { margin: input.margin, reseller_margin: input.reseller_margin, price: marginPrice(cost, input.margin), reseller: marginPrice(cost, input.reseller_margin) };
+    } else {
+      await notBelowCost(pl, [['The user price', input.price], ['The reseller price', input.reseller_price]]);
+      const price = toPaise(input.price), reseller = toPaise(input.reseller_price);
+      saved = { price, reseller, margin: cost > 0 ? asMargin(price, cost) : null, reseller_margin: cost > 0 ? asMargin(reseller, cost) : null };
+    }
+    const json = m => (m ? JSON.stringify(m) : null);
+    await pool.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise,margin,reseller_margin) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb)
+      ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise,margin=EXCLUDED.margin,reseller_margin=EXCLUDED.reseller_margin`,
+      [req.bot.id, planId, saved.price, saved.reseller, json(saved.margin), json(saved.reseller_margin)]);
+    res.json({ ok: true, price: toRupees(saved.price), reseller_price: toRupees(saved.reseller) });
   });
   router.post('/ctl/products/:pid/emoji', async (req, res) => {
     const pid = idSchema.parse(req.params.pid);
@@ -338,7 +370,8 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const input = z.object({ maintenance: z.boolean().optional(), stock_out: z.boolean().optional(), hidden: z.boolean().optional() }).strict().parse(req.body);
     await productOf(req.bot, pid);
     await pool.query(`INSERT INTO bot_products(bot_id,product_id,maintenance,stock_out,hidden) VALUES ($1,$2,COALESCE($3,false),COALESCE($4,false),COALESCE($5,false))
-      ON CONFLICT(bot_id,product_id) DO UPDATE SET maintenance=COALESCE($3,bot_products.maintenance),stock_out=COALESCE($4,bot_products.stock_out),hidden=COALESCE($5,bot_products.hidden)`,
+      ON CONFLICT(bot_id,product_id) DO UPDATE SET maintenance=COALESCE($3,bot_products.maintenance),stock_out=COALESCE($4,bot_products.stock_out),hidden=COALESCE($5,bot_products.hidden),
+        is_new=bot_products.is_new AND COALESCE($5,true)`,   // shown by its owner: no longer new
       [req.bot.id, pid, input.maintenance ?? null, input.stock_out ?? null, input.hidden ?? null]);
     res.json({ ok: true });
   });

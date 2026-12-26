@@ -179,6 +179,7 @@ select option { background: var(--card); color: var(--txt); }
 .empty b { display: block; margin: 8px 0 3px; color: var(--txt); font-size: 16px; }
 .srcout { margin-top: 10px; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .skeleton { display: grid; gap: 10px; }
+.list-busy { display: none; } .list-busy ~ * { opacity: .55; }
 .skeleton i { display: block; height: 76px; border-radius: 14px; background: var(--card); animation: breathe 1.3s ease-in-out infinite; }
 .skeleton i:nth-child(2) { animation-delay: .12s; } .skeleton i:nth-child(3) { animation-delay: .24s; }
 @keyframes breathe { 50% { opacity: .5; } }
@@ -224,9 +225,10 @@ details > summary { cursor: pointer; }
 .mg-row small { color: var(--mut); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .mg-row small strong { color: var(--ok); font-weight: 700; }
 .mg-row .tx { height: 42px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; }
-.mg-kind { display: grid; grid-template-columns: 38px 38px; padding: 3px; border-radius: 10px; background: var(--bg); }
+.mg-kind { display: grid; grid-auto-flow: column; grid-auto-columns: 38px; padding: 3px; border-radius: 10px; background: var(--bg); }
 .mg-kind button { height: 36px; border: 0; border-radius: 8px; background: none; color: var(--mut); font-weight: 700; }
 .mg-kind button.on { background: var(--acc); color: var(--primary-foreground); }
+@media (max-width: 520px) { .mg-row { grid-template-columns: auto minmax(0, 1fr); } .mg-row > div:first-child { grid-column: 1 / -1; } }
 .mg-group { margin: 16px 0 2px; color: var(--mut); font-size: 13px; font-weight: 600; }
 .price-item { margin-bottom: 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
 .price-item > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 14px; list-style: none; }
@@ -242,6 +244,8 @@ details > summary { cursor: pointer; }
 .price-cells > span { padding: 8px 10px; border-radius: 10px; background: var(--card2); }
 .price-cells small { display: block; color: var(--mut); font-size: 12px; }
 .price-cells b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.price-cells em { display: block; color: var(--mut); font-size: 12.5px; font-style: normal; font-variant-numeric: tabular-nums; }
+.price-cells em:empty { display: none; }
 .price-cells i { color: var(--acc); font-size: 12px; font-style: normal; }
 @media (hover: hover) { .price-plan:hover .price-cells > span { background: color-mix(in oklab, var(--acc) 9%, var(--card2)); } }
 .callout { display: grid; gap: 4px; margin-bottom: 14px; padding: 14px 16px; border-radius: 14px; background: color-mix(in oklab, var(--acc) 13%, var(--card)); border: 1px solid color-mix(in oklab, var(--acc) 45%, var(--line)); }
@@ -436,7 +440,23 @@ details > summary { cursor: pointer; }
 .cbox { margin-bottom: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); } .cbox .r1 { display: flex; gap: 8px; } .cbox .em { flex: 0 0 88px; text-align: center; } .cbox .r2 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; } .cbox .cnt { display: flex; align-items: center; gap: 6px; margin-right: auto; color: var(--mut); }
 .chint { margin: 0 2px 10px; color: var(--mut); font-size: 13px; }
 .pcard > summary { list-style: none; } .pcard > summary::-webkit-details-marker { display: none; }
-.pcard[open] > summary { margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.pcard > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; cursor: pointer; }
+.pcard[open] > summary { border-bottom: 1px solid var(--line); }
+/* An open product: every part has room of its own. */
+.pbody { display: grid; gap: 14px; padding: 16px; }
+.pflags { display: flex; flex-wrap: wrap; gap: 10px; } .pflags > .ib { flex: 1 1 auto; min-height: 42px; }
+.pemoji { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); } .pemoji > .tx, .pemoji > .ib { height: 44px; }
+.loadreset { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; padding: 12px; border: 1px solid var(--line2); border-radius: 12px; cursor: pointer; } .loadreset > input { flex: none; width: 22px; height: 22px; margin-top: 2px; }
+.pnew { padding: 10px 12px; border-radius: 10px; background: color-mix(in oklab, var(--ok) 12%, var(--card)); }
+.plan { padding: 16px 0; border-top: 1px solid var(--line); } .plan:first-child { padding-top: 0; border-top: 0; }
+.plan-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 14px; }
+.mrow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+.mcell { display: grid; gap: 6px; min-width: 0; }
+.mcell-t { color: var(--mut); font-size: 12px; font-weight: 600; }
+.mcell-in { position: relative; display: block; }
+.mcell-in > span { position: absolute; top: 50%; left: 12px; transform: translateY(-50%); color: var(--mut); font-size: 13px; font-weight: 600; pointer-events: none; }
+.mcell-in > .tx { width: 100%; height: 46px; padding-left: 38px; font-variant-numeric: tabular-nums; }
+.mcell-p { color: var(--mut); font-size: 12.5px; } .mcell-p b { color: var(--ok); font-variant-numeric: tabular-nums; }
 .pcard > summary > .note:last-child { transition: transform .18s; } .pcard[open] > summary > .note:last-child { transform: rotate(180deg); }
 .res { padding: 12px; border-radius: 12px; background: var(--field); font: 12.5px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
 

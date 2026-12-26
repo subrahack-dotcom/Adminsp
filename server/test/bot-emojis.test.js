@@ -2,7 +2,7 @@ import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
 import { cleanDesign, screenKeyboard, screenLook, screenText } from '../src/bot/design.js';
-import { emojiHtml, emojisInMessage } from '../src/bot/emojis.js';
+import { emojiHtml, emojisInMessage, packName } from '../src/bot/emojis.js';
 import { createUser, closeAll, harness, REAL, write } from './helper.js';
 
 after(closeAll);
@@ -36,7 +36,8 @@ function telegram() {
     const method = String(url).split('/').pop(); const body = init?.body ? JSON.parse(init.body) : null;
     calls.push({ method, body });
     if (f.refuse?.(body, method)) return { ok: false, status: 400, json: async () => ({ ok: false, error_code: 400, description: 'Bad Request: custom emoji not allowed' }) };
-    const result = method === 'getMe' ? { is_bot: true, username: 'my_shop_bot' }
+    if (method === 'getStickerSet' && !f.packs?.[body.name]) return { ok: false, status: 400, json: async () => ({ ok: false, error_code: 400, description: 'Bad Request: STICKERSET_INVALID' }) };
+    const result = method === 'getStickerSet' ? f.packs[body.name] : method === 'getMe' ? { is_bot: true, username: 'my_shop_bot' }
       : method === 'getCustomEmojiStickers' ? body.custom_emoji_ids.map(id => ({ custom_emoji_id: id, emoji: '🔥', thumbnail: { file_id: `thumb-${id}` } }))
       : method === 'getFile' ? { file_path: `thumbnails/${body.file_id}.webp`, file_size: WEBP.length } : true;
     return { ok: true, status: 200, json: async () => ({ ok: true, result }) };
@@ -154,4 +155,55 @@ test('emojis add up over many messages up to 500, duplicates are counted and not
   await press('aem:13');
   assert.equal(shown().text.match(/<tg-emoji /g).length, 20);
   assert.deepEqual(shown().reply_markup.inline_keyboard[0].map(b => b.callback_data), ['aem:12']);
+});
+
+plain('an emoji pack link gives the pack name in every form Telegram shares it; anything else gives nothing', () => {
+  for (const link of ['https://t.me/addemoji/NewsEmoji', ' t.me/addemoji/NewsEmoji/ ', 'https://telegram.me/addemoji/NewsEmoji?x=1', 'tg://addemoji?set=NewsEmoji', 'NewsEmoji']) assert.equal(packName(link), 'NewsEmoji');
+  for (const link of ['', 'https://t.me/addstickers/NewsEmoji', 'https://evil.example/addemoji/NewsEmoji', 'https://t.me/addemoji/', 'https://t.me/addemoji/a-b', null]) assert.equal(packName(link), '');
+});
+
+test('the main admin loads a whole emoji pack by its link: new ones are saved with their pictures, saved ones are skipped, and the list still stops at 500', async () => {
+  const s = await shop();
+  const PATH = '/api/admin/hosted-bots/default-design/ctl/emojis';
+  const pack = (title, from, count) => ({ title, sticker_type: 'custom_emoji', stickers: Array.from({ length: count }, (_, i) => ({ custom_emoji_id: String(from + i), emoji: '🚀', is_animated: true, file_id: `f${from + i}`, thumbnail: { file_id: `thumb-${from + i}` } })) });
+  s.fetcher.packs = { Rockets: pack('Rockets', 7000, 120), Big1: pack('Big 1', 10000, 200), Big2: pack('Big 2', 20000, 200), Cats: { title: 'Cats', sticker_type: 'regular', stickers: [{ emoji: '🐱', file_id: 'cat' }] } };
+  const load = link => write(s.agent, 'post', `${PATH}/pack`, { link });
+
+  // One emoji of the pack was saved before, without its picture.
+  await s.pool.query("INSERT INTO shared_emojis(n,emoji_id,fallback) VALUES (nextval('shared_emoji_seq'),'7000','🔥')");
+  const first = (await load('https://t.me/addemoji/Rockets').expect(200)).body;
+  assert.deepEqual([first.title, first.found, first.added, first.already, first.full, first.total], ['Rockets', 120, 119, 1, 0, 120]);
+  const list = (await s.agent.get(PATH).expect(200)).body.emojis;
+  assert.equal(list.length, 120);
+  assert.ok(list.every(e => e.image.startsWith('data:image/webp;base64,')));
+  assert.deepEqual([list[0].fallback, list[1].fallback], ['🔥', '🚀']);
+  // Every bot owner can use them.
+  assert.equal((await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body.emojis.length, 120);
+  // The same pack again adds nothing.
+  const again = (await load('Rockets').expect(200)).body;
+  assert.deepEqual([again.added, again.already, again.total], [0, 120, 120]);
+
+  assert.match((await load('https://t.me/addemoji/Missing').expect(400)).body.error, /no emoji pack at this link/);
+  assert.match((await load('https://t.me/addemoji/Cats').expect(400)).body.error, /sticker pack/);
+  await load('https://t.me/addstickers/Cats').expect(400);
+  await s.as.post(`${PATH}/pack`, { link: 'Rockets' }).expect(r => assert.ok([401, 403].includes(r.status)));
+
+  assert.equal((await load('Big1').expect(200)).body.total, 320);
+  const last = (await load('Big2').expect(200)).body;
+  assert.deepEqual([last.added, last.full, last.total], [180, 20, 500]);
+});
+
+test('the main admin removes many emojis in one save: they leave every shop, the others stay, and one already gone is no error', async () => {
+  const s = await shop();
+  const PATH = '/api/admin/hosted-bots/default-design/ctl/emojis';
+  await s.pool.query("INSERT INTO shared_emojis(n,emoji_id,fallback) SELECT 100000+i,(8000+i)::text,'🔥' FROM generate_series(1,4) i");
+  // A bot's own older number for a removed emoji goes with it.
+  await s.pool.query("INSERT INTO bot_emojis(bot_id,n,emoji_id,fallback) VALUES ($1,1,'8001','🔥'),($1,2,'8002','🔥')", [s.bot.id]);
+  await s.as.post(`${PATH}/remove`, { numbers: [100001] }).expect(r => assert.ok([401, 403].includes(r.status)));
+  await write(s.agent, 'post', `${PATH}/remove`, { numbers: [] }).expect(400);
+  assert.equal((await write(s.agent, 'post', `${PATH}/remove`, { numbers: [100001, 100003] }).expect(200)).body.removed, 2);
+  assert.deepEqual((await s.agent.get(PATH).expect(200)).body.emojis.map(e => e.n), [100002, 100004]);
+  assert.deepEqual((await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body.emojis.map(e => e.id), ['8002', '8004']);
+  assert.deepEqual((await s.pool.query('SELECT emoji_id FROM bot_emojis')).rows.map(r => r.emoji_id), ['8002']);
+  assert.equal((await write(s.agent, 'post', `${PATH}/remove`, { numbers: [100001, 100002] }).expect(200)).body.removed, 1);
 });

@@ -53,6 +53,8 @@ describe("User home", () => {
     const stats = await screen.findByTestId("user-home-stats");
     await waitFor(() => expect(stats).toHaveTextContent("Keys today3"));
     expect(stats).toHaveTextContent("Total profit$45.50");
+    // An older server sends no split of the profit: the old wording stays.
+    expect(stats).toHaveTextContent("earned from your sub-sellers");
     expect(stats).toHaveTextContent("Profit today$1.50");
     expect(stats).toHaveTextContent("Total keys12");
     expect(stats).toHaveTextContent("Total spent$90.00");

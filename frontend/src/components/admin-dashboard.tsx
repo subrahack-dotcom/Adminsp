@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { PAGE_ICONS } from "@/components/admin/page-icons";
-import { lazy, Suspense, useCallback, type ComponentType } from "react";
+import { lazy, Suspense, useCallback, useEffect, type ComponentType } from "react";
 import { lockAdmin } from "@/lib/admin-auth.functions";
 import { ADMIN_PAGES, AdminProvider, useAdmin, type PageId } from "@/components/admin/core";
 import { useUnreadComplaints } from "@/components/admin/complaints";
@@ -14,12 +14,14 @@ import { Shell, type MenuGroup, type MenuItem } from "@/components/shell";
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
 const more = () => import("@/components/admin/more");
 const products = () => import("@/components/admin/products");
+const users = () => import("@/components/admin/users");
+const pricing = () => import("@/components/admin/pricing");
 const VIEWS: Record<Exclude<PageId, "a-home">, ComponentType> = {
-  "a-users": page(() => import("@/components/admin/users"), "UsersPage"),
+  "a-users": page(users, "UsersPage"),
   "a-prod": page(products, "ProductsPage"),
   "a-reset": page(products, "ResetPage"),
   "a-cp": page(products, "CustomPricesPage"),
-  "a-price": page(() => import("@/components/admin/pricing"), "PricingPage"),
+  "a-price": page(pricing, "PricingPage"),
   "a-src": page(() => import("@/components/admin/suppliers"), "SuppliersPage"),
   "a-keys": page(more, "SalesPage"),
   "a-dep": page(more, "DepositsPage"),
@@ -57,6 +59,11 @@ function Frame({ current }: { current: PageId }) {
   const main = role === "admin";
   const allowed = (item: MenuItem) => main || !MAIN_ONLY.includes(item.id);
   const groups = MENU.map((g) => ({ ...g, items: g.items.filter(allowed).map((item) => (item.id === "a-comp" && unread ? { ...item, badge: unread } : item)) }));
+  // The bottom bar's pages are fetched once the first screen has settled, so the first tap on them does not wait.
+  useEffect(() => {
+    const timer = setTimeout(() => { void Promise.allSettled([users(), main ? pricing() : products(), more()]); }, 1500);
+    return () => clearTimeout(timer);
+  }, [main]);
   const View = current === "a-home" ? HomePage : VIEWS[current];
   return (
     <Shell title={data.title} name={data.name} avatar={data.avatar} line={data.connected ? (main ? "Main admin" : "Manager") : "Server offline"} menuLabel="Admin menu" groups={groups} current={current} go={go}

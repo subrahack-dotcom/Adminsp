@@ -5,15 +5,18 @@ import { NOTICE, systemNotice } from './notices.js';
 import { publicSettings, readSettings } from './settings.js';
 import { costRupees, logEvent, shopCatalog, toPaise } from './routes/bot-shop.js';
 import { directOn, loadDirect } from './bot/direct.js';
+import { syncPrices } from './bot/plan-margins.js';
 
 // Automatic Load (owner's rules, 2026-12-21). Every AUTO_LOAD_MINUTES:
 //  1. from each connected supplier the shop takes the newest price of every product it has, and every selling price follows by its
 //     margin (margins.js). No margin is ever changed. A product the supplier did not offer before is added and put on sale at the
 //     default margin (owner's rule 2026-12-25); one the admin deleted or never chose is not brought back (loadGate in upstream.js).
-//     The main admin is told which supplier prices moved and which products were added;
-//  2. a hosted bot's own prices are NEVER changed by the round. For the plans a bot already sells, its owner is told when the
-//     price they pay (by their own role: user, reseller or pro reseller) went up or down, with a note where the bot's own
-//     price is now below it (the bot then sells at that cost, bot/catalog.js), and is told about a product that is new in the shop (only announced, never put on sale by itself).
+//     A product the Parent Shop no longer offers is hidden in the shop, margins kept, and shown again when it returns (hideGone in
+//     upstream.js; owner's rule 2026-12-25).
+//     The main admin is told which supplier prices moved and which products were added, hidden or shown again;
+//  2. a hosted bot's prices follow its owner's cost by the owner's own margins (bot/plan-margins.js, owner's rule 2026-12-25); the
+//     margins are never changed by the round. For the plans a bot already sells, its owner is told when the price they pay (by their
+//     own role: user, reseller or pro reseller) went up or down, and a product that is new in the shop is added to the bot hidden and marked new (never put on sale by itself).
 // A problem with one supplier or one bot is logged and never stops the others.
 export const AUTO_LOAD_MINUTES = 15;
 
@@ -47,7 +50,7 @@ export async function refreshSupplier(pool, fetcher, supplier) {
     const before = await costs(client, supplier.source);
     // Nothing was ever loaded from this supplier: the admin starts it with a Load by hand.
     if (!before.size) return { changes: [], fresh: [] };
-    const { fresh } = await supplier.sync(client, cfg, fetcher, { mode: 'auto' });
+    const { fresh, hidden = [], back = [], held = 0 } = await supplier.sync(client, cfg, fetcher, { mode: 'auto' });
     const changes = [];
     for (const [id, now] of await costs(client, supplier.source)) {
       const old = before.get(id);
@@ -59,11 +62,16 @@ export async function refreshSupplier(pool, fetcher, supplier) {
       body: fitBody(`${changes.length} plan price(s) changed at the supplier. Your selling prices moved with them; your margins stayed the same.`, changeLines(changes, usd)) });
     if (fresh.length) await systemNotice(client, { title: `New products: ${supplier.name}`,
       body: fitBody(`${fresh.length} new product(s) added and put on sale at your default margin.`, fresh.map(name => `• ${name}`)) });
-    return { changes, fresh };
+    if (hidden.length) await systemNotice(client, { title: `Products hidden: ${supplier.name}`,
+      body: fitBody(`${hidden.length} product(s) are no longer at the supplier and were hidden in your shop. Their margins are kept.`, hidden.map(name => `• ${name}`)) });
+    if (back.length) await systemNotice(client, { title: `Products back: ${supplier.name}`,
+      body: fitBody(`${back.length} product(s) are at the supplier again and are back on sale with the same margins.`, back.map(name => `• ${name}`)) });
+    if (held) console.warn(`auto-load: ${held} ${supplier.name} products are missing at the supplier; too many at once, nothing hidden`);
+    return { changes, fresh, ...(hidden.length ? { hidden } : {}), ...(back.length ? { back } : {}) };
   });
 }
 
-/** One bot: tells its owner which plans it sells now cost them more or less (its prices stay as they are), and finds products that are new in its shop. */
+/** One bot: its prices follow its owner's cost by their margins, the owner is told which plans now cost them more or less, and products new in its shop are found. */
 export async function refreshBot(pool, fetcher, bot, settings) {
   const direct = directOn(bot);
   // Same rule as Load by hand: products come only from an API whose key is set.
@@ -82,25 +90,30 @@ export async function refreshBot(pool, fetcher, bot, settings) {
       if (!(Number(set.loaded_cost_paise ?? 0) > 0)) { await client.query('UPDATE bot_plan_prices SET loaded_cost_paise=$3 WHERE bot_id=$1 AND plan_id=$2', [bot.id, pl.id, cost]); continue; }
       const was = Number(set.told_cost_paise ?? set.loaded_cost_paise);
       if (cost === was) continue;
-      // Only what was told is remembered: the bot's prices and its loaded original stay, so its price list still shows the move.
+      // Only what was told is remembered: the loaded original stays, so the bot's price list still shows the move.
       await client.query('UPDATE bot_plan_prices SET told_cost_paise=$3 WHERE bot_id=$1 AND plan_id=$2', [bot.id, pl.id, cost]);
       const change = { name: p.name, label: pl.label, from: was, to: cost };
       changes.push(change);
-      const low = [set.price_paise, set.reseller_price_paise].map(Number).filter(v => v > 0 && v < cost);
-      lines.push(`${changeLines([change], inr)[0]}${low.length ? ` ⚠ your price ${inr(Math.min(...low))} is below your cost, so the bot sells at ${inr(cost)}` : ''}`);
+      lines.push(changeLines([change], inr)[0]);
     }
-    // New in the shop: only announced. The first look at a bot just remembers what is there.
+    // Bot prices by margin (owner's rule 2026-12-25): every price of the bot follows its owner's cost, the margins stay.
+    await syncPrices(client, bot.id, catalog.flatMap(p => p.plans.map(pl => [pl.id, toPaise(costRupees(pl.cost_cents, settings.inr_per_usd))])));
+    // New in the shop (owner's rule 2026-12-26): the product goes into the bot hidden and marked new; its owner sets the margins and
+    // shows it. Nothing is put on sale by itself. The first look at a bot just remembers what is there; a product the bot already sells is left alone.
     const seen = new Set((await client.query('SELECT product_id FROM bot_seen_products WHERE bot_id=$1', [bot.id])).rows.map(r => r.product_id));
     const unseen = catalog.filter(p => !seen.has(p.id));
     for (const p of unseen) await client.query('INSERT INTO bot_seen_products(bot_id,product_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [bot.id, p.id]);
-    const fresh = seen.size ? unseen.filter(p => !p.disabled).map(p => p.name) : [];
+    const added = seen.size ? unseen.filter(p => !p.plans.some(pl => Number(prices.get(pl.id)?.price_paise) > 0)) : [];
+    for (const p of added) await client.query(`INSERT INTO bot_products(bot_id,product_id,hidden,is_new) VALUES ($1,$2,true,true)
+      ON CONFLICT(bot_id,product_id) DO UPDATE SET hidden=true,is_new=true`, [bot.id, p.id]);
+    const fresh = added.map(p => p.name);
     if (changes.length) {
       await systemNotice(client, { userId: bot.user_id, title: `Price update: ${bot.name}`.slice(0, NOTICE.titleMax),
-        body: fitBody(`The price you pay changed for ${changes.length} plan(s) your bot sells. Your bot's prices were NOT changed: open your bot and set them yourself.`, lines) });
-      await logEvent(client, bot.id, `Automatic load: ${changes.length} plan cost(s) changed, bot prices kept`);
+        body: fitBody(`The price you pay changed for ${changes.length} plan(s) your bot sells. Your bot's prices moved with it; your margins stayed the same.`, lines) });
+      await logEvent(client, bot.id, `Automatic load: ${changes.length} plan cost(s) changed, bot prices moved with them`);
     }
     if (fresh.length) await systemNotice(client, { userId: bot.user_id, title: `New products: ${bot.name}`.slice(0, NOTICE.titleMax),
-      body: fitBody(`${fresh.length} new product(s) in the shop. Open Load products in your bot to put them on sale.`, fresh.map(name => `• ${name}`)) });
+      body: fitBody(`${fresh.length} new product(s) from the shop were added to your bot, hidden and marked New. Open Products, set your margins and tap Hidden to show them.`, fresh.map(name => `• ${name}`)) });
     return { changes, fresh };
   });
 }

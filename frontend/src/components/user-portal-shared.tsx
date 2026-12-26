@@ -58,7 +58,7 @@ export function UserPageHead({ page }: { page: UserPageId }) {
 }
 
 /** keysToday, the two profits (bonus earned from sub-sellers) and the two spends (paid for own keys) come from a server of 2026-12-25.user-profit-1 or newer. */
-export type Stats = { totalKeys: number; keysToday?: number; profitCents?: string; profitTodayCents?: string; spentCents?: string; spentTodayCents?: string; apiKeys: number; dashboardKeys: number; products: { id: string; name: string; keys: number }[]; usage: { day: string; calls: number; limited: number }[]; lastCall?: { at: string; ip: string | null } | null };
+export type Stats = { totalKeys: number; keysToday?: number; profitCents?: string; profitTodayCents?: string; /** The two parts of profitCents; from a server of 2026-12-26.seller-profit-1 or newer. */ subProfitCents?: string; botProfitCents?: string; spentCents?: string; spentTodayCents?: string; apiKeys: number; dashboardKeys: number; products: { id: string; name: string; keys: number }[]; usage: { day: string; calls: number; limited: number }[]; lastCall?: { at: string; ip: string | null } | null };
 export const useStats = () => useAdminQuery<Stats>("/stats");
 export const copy = (text: string, toast: (m: string, t?: "ok" | "bad") => void) => void navigator.clipboard?.writeText(text).then(() => toast("Copied", "ok"), () => toast("Could not copy", "bad"));
 

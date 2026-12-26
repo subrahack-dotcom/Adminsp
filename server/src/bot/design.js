@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { DIVIDER, escapeHtml } from './format.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
-import { emojiHtml, emojiIcon, emojiView, removeEmoji } from './emojis.js';
+import { emojiHtml, emojiIcon, emojiView, loadEmojiPack, MAX_EMOJIS, removeEmojis } from './emojis.js';
 import { readSettings, writeSetting } from '../settings.js';
 import { BUTTON_FONT_IDS } from './fonts.js';
 
@@ -206,7 +206,7 @@ function defaultView(design) {
   return view;
 }
 /** Admin → Bot Hosting → Default design. The addresses end like a bot's own (/ctl/design), so the website uses one Design page for both. */
-export function defaultDesignRoutes(router, pool, audit) {
+export function defaultDesignRoutes(router, pool, audit, fetcher = fetch) {
   router.get('/default-design/ctl/design', async (req, res) => res.json(defaultView(await defaultDesign(pool))));
   router.post('/default-design/ctl/design', async (req, res) => {
     const next = cleanDefaultDesign(req.body);
@@ -214,12 +214,27 @@ export function defaultDesignRoutes(router, pool, audit) {
     await audit(pool, req, 'bot_default_design_save', 'setting', DEFAULT_KEY, { screens: Object.keys(next.screens) });
     res.json({ ok: true, ...defaultView(next) });
   });
-  // The shared emoji list: every admin account sees it here, and only the main admin removes one, for every shop at once.
+  // The shared emoji list: every admin account sees it here, and only the main admin adds a pack or removes emojis, for every shop at once.
   router.get('/default-design/ctl/emojis', async (req, res) => res.json(await emojiView(pool, null)));
+  router.post('/default-design/ctl/emojis/pack', async (req, res) => {
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can load an emoji pack');
+    const { link } = z.object({ link: z.string().trim().min(1, 'Paste the pack link').max(300) }).strict().parse(req.body);
+    const done = await loadEmojiPack(pool, fetcher, link);
+    await audit(pool, req, 'shared_emoji_pack', 'setting', 'shared_emojis', { pack: done.name, added: done.added });
+    res.json({ ok: true, ...done });
+  });
+  // Every emoji marked on the page goes in one save; one that is already gone is no error, as the result is what was asked for.
+  router.post('/default-design/ctl/emojis/remove', async (req, res) => {
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can remove an emoji');
+    const { numbers } = z.object({ numbers: z.array(z.number().int().min(1).max(999999)).min(1).max(MAX_EMOJIS) }).strict().parse(req.body);
+    const removed = await removeEmojis(pool, numbers);
+    await audit(pool, req, 'shared_emoji_remove', 'setting', 'shared_emojis', { numbers, removed });
+    res.json({ ok: true, removed });
+  });
   router.delete('/default-design/ctl/emojis/:n', async (req, res) => {
     if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can remove an emoji');
     const n = Number(req.params.n);
-    if (!Number.isInteger(n) || n < 1 || n > 999999 || !await removeEmoji(pool, n)) throw new ApiError(404, 'This emoji is not in the list any more');
+    if (!Number.isInteger(n) || n < 1 || n > 999999 || !await removeEmojis(pool, [n])) throw new ApiError(404, 'This emoji is not in the list any more');
     await audit(pool, req, 'shared_emoji_remove', 'setting', 'shared_emojis', { n });
     res.json({ ok: true, ...(await emojiView(pool, null)) });
   });

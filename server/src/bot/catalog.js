@@ -1,6 +1,7 @@
 // What a hosted bot sells, and what one customer pays for it.
 import { floorPaise, shopCatalog } from '../routes/bot-shop.js';
 import { publicSettings } from '../settings.js';
+import { livePrices } from './plan-margins.js';
 
 // What one customer pays for a plan: their own price, else the reseller price for resellers, else the normal price. 0 = not on sale.
 export function customerPricePaise(set, user, ownPaise) {
@@ -27,7 +28,8 @@ export async function botCatalog(pool, bot, user) {
   // Owner's rule 2026-12-25: a bot never sells below what its owner pays. A price that fell behind after the cost rose, or a customer's
   // personal price, is lifted to that cost. `floor` goes with the plan so a coupon stops there too (purchases.js).
   const rate = (await publicSettings(pool)).inr_per_usd;
-  const sale = (pl, floor) => { const paise = customerPricePaise(prices.get(pl.id), user, own.get(pl.id)); return paise > 0 ? Math.max(paise, floor) : 0; };
+  // The bot's price is its owner's cost now + their margin (plan-margins.js), so it follows the cost by itself.
+  const sale = (pl, floor) => { const paise = customerPricePaise(livePrices(prices.get(pl.id), floor), user, own.get(pl.id)); return paise > 0 ? Math.max(paise, floor) : 0; };
   const has = p => flags.has(p.id) || loaded.has(p.id) || p.plans.some(pl => Number(prices.get(pl.id)?.price_paise ?? 0) > 0);
   // A product its bot owner hid is not on the list at all, so it can be neither seen nor bought, whatever its price or maintenance state.
   return catalog.filter(p => !flags.get(p.id)?.hidden).map(p => {

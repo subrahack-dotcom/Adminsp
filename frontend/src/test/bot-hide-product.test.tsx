@@ -18,6 +18,7 @@ const product = (extra: object) => ({ pid: "p1", name: "Drip Client", emoji_id: 
 const show = (extra: object) => {
   mocks.data = { [`${base}/ctl/products`]: { products: [product(extra)] } };
   render(<QueryClientProvider client={new QueryClient()}><ProductsTab base={base} /></QueryClientProvider>);
+  fireEvent.click(screen.getByText("Drip Client"));   // a product is opened first
 };
 
 describe("Bot products: Hide", () => {
@@ -45,6 +46,7 @@ describe("Bot products: Hide", () => {
 const withStock = (plan: object, top: object) => {
   mocks.data = { [`${base}/ctl/products`]: { ...top, products: [{ ...product({}), plans: [{ id: "pl1", duration: "1 Day", price: 80, reseller_price: 60, visible: true, cost: 50, sold: 0, ...plan }] }] } };
   render(<QueryClientProvider client={new QueryClient()}><ProductsTab base={base} /></QueryClientProvider>);
+  fireEvent.click(screen.getByText("Drip Client"));   // a product is opened first
 };
 describe("Bot products: Your stock (owner's rule, 2026-12-21)", () => {
   it("every plan that delivers a key has a Your stock button with its count", () => {

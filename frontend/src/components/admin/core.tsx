@@ -6,6 +6,7 @@ import { Ban, Box, CircleCheck, ClipboardList, Clock3, Coins, CreditCard, FileTe
 import { PAGE_ICONS } from "./page-icons";
 import { PageIcon } from "@/components/icon";
 import { adminApi, portalApi } from "@/lib/admin-auth.functions";
+import { isRecord } from "@/lib/json";
 
 export type PageId =
   | "a-home" | "a-users" | "a-prod" | "a-keys" | "a-dep" | "a-host" | "a-mgr"
@@ -105,25 +106,45 @@ export function AdminProvider(props: {
   );
 }
 
-/** Reads from the API server; stays idle (and shows nothing) until the server is connected. */
-export function useAdminQuery<T>(path: string, query?: Query, enabled = true): UseQueryResult<T> {
+/** What was typed, once typing pauses: a search box asks the server once per word instead of once per letter. */
+export function useSettled(value: string, wait = 250): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), wait);
+    return () => clearTimeout(timer);
+  }, [value, wait]);
+  return settled;
+}
+
+/** Everything a list was asked for except the search words and the page. */
+const sameList = (query: unknown) => JSON.stringify(Object.entries(isRecord(query) ? query : {}).filter(([k]) => k !== "q" && k !== "page"));
+
+/**
+ * Reads from the API server; stays idle (and shows nothing) until the server is connected.
+ * `keep` leaves the rows on screen while another search or page of the same list loads. Not for a list with a "select all": its count would be the old one.
+ */
+export function useAdminQuery<T>(path: string, query?: Query, enabled = true, keep = false): UseQueryResult<T> {
   const { call, connected, portal } = useAdmin();
-  return useQuery({
+  return useQuery<T>({
     queryKey: [portal ? "portal" : "admin", path, query ?? {}],
     queryFn: () => call<T>("GET", path, query ? { query } : undefined),
     enabled: connected && enabled,
     retry: false,
     staleTime: 30000,   // revisiting a screen shows saved data at once; every write refreshes lists anyway
+    placeholderData: (before, from) => (keep && from?.queryKey[1] === path && sameList(from.queryKey[2]) === sameList(query) ? before : undefined),
   });
 }
 
-/** Runs a write, refreshes every list afterwards, and reports the real outcome in a toast. */
-export function useAction() {
+/** Runs a write, refreshes every list afterwards, and reports the real outcome in a toast. `wait: false` answers as soon as the write is saved and lets the lists catch up. */
+export function useAction({ wait = true }: { wait?: boolean } = {}) {
   const { toast, portal } = useAdmin();
   const queryClient = useQueryClient();
   const mutation = useMutation({
     mutationFn: (job: () => Promise<unknown>) => job(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: [portal ? "portal" : "admin"] }),
+    onSuccess: async () => {
+      const fresh = queryClient.invalidateQueries({ queryKey: [portal ? "portal" : "admin"] });
+      if (wait) await fresh;
+    },
   });
   const run = useCallback(
     async <T,>(job: () => Promise<T>, success?: string): Promise<T | undefined> => {
@@ -163,7 +184,7 @@ export const ADMIN_PAGES: Record<PageId, { title: string; text: string }> = {
   "a-cp": { title: "Special prices", text: "Accounts that pay a price of their own. A special price is never below your cost." },
   "a-comp": { title: "Complaints", text: "" },
   "a-notif": { title: "Send notification", text: "" },
-  "a-host": { title: "Telegram bots", text: "Hosting plans, bot defaults and every hosted bot." },
+  "a-host": { title: "Telegram bots", text: "Hosting plans, premium emojis, bot defaults and every hosted bot." },
   "a-set": { title: "Settings", text: "Shop name, money rates and maintenance." },
   "a-reset": { title: "Key reset", text: "Which products' keys a user may reset." },
   "a-api": { title: "API use", text: "How much each account calls your API." },
@@ -187,10 +208,12 @@ export function Empty({ icon = "empty", title, children }: { icon?: IconName; ti
 }
 
 /** Loading, failure, "server not connected" and empty states for a list. */
-export function ListState(props: { query: { isLoading: boolean; error: unknown; data: unknown }; empty: boolean; emptyTitle: string; emptyText?: ReactNode; icon?: IconName }) {
+export function ListState(props: { query: { isLoading: boolean; error: unknown; data: unknown; isPlaceholderData?: boolean }; empty: boolean; emptyTitle: string; emptyText?: ReactNode; icon?: IconName }) {
   const { connected } = useAdmin();
   if (!connected) return <Empty icon="warn" title="Server not connected">Nothing can be shown or saved until your server is deployed and its address is added.</Empty>;
-  if (props.query.isLoading) return <div className="skeleton" role="status" aria-label="Loading"><i /><i /><i /></div>;
+  // Rows of the search or page before this one: dimmed until the new ones arrive (.list-busy in app.css). An empty one says nothing about the new search.
+  if (props.query.isPlaceholderData && !props.empty) return <span className="list-busy" role="status" aria-label="Loading" />;
+  if (props.query.isLoading || props.query.isPlaceholderData) return <div className="skeleton" role="status" aria-label="Loading"><i /><i /><i /></div>;
   if (props.query.error) return <Empty icon="warn" title="Could not load">{props.query.error instanceof Error ? props.query.error.message : "Try again."}</Empty>;
   if (props.empty) return <Empty icon={props.icon ?? "empty"} title={props.emptyTitle}>{props.emptyText}</Empty>;
   return null;

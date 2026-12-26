@@ -5,11 +5,11 @@ import { Ei } from "./emoji";
 import { useState, type CSSProperties } from "react";
 import { Modal, useAdmin, useAdminQuery } from "@/components/admin/core";
 import { emojiToken, type BotEmoji, type EmojiData } from "@/lib/bot-design";
-import { Busy, useShopAction } from "./shared";
+import { LoadError, Loading } from "./shared";
 
 /** The saved premium emojis this bot can use; an empty list while loading or when the shop's server does not have this feature yet. */
-export function useBotEmojis(base: string): { emojis: BotEmoji[]; data: EmojiData | null; error: unknown } {
-  const q = useAdminQuery<EmojiData>(`${base}/ctl/emojis`);
+export function useBotEmojis(base: string, enabled = true): { emojis: BotEmoji[]; data: EmojiData | null; error: unknown } {
+  const q = useAdminQuery<EmojiData>(`${base}/ctl/emojis`, undefined, enabled);
   const data = q.data && Array.isArray(q.data.emojis) ? q.data : null;
   return { emojis: data?.emojis ?? [], data, error: q.error };
 }
@@ -48,32 +48,33 @@ export function EmojiGrid({ emojis, picked, onPick, label = "Premium emojis" }: 
 
 /** How to save emojis, in the owner's words. */
 export function EmojiHowTo({ data }: { data: EmojiData | null }) {
-  if (data?.admin) return <div className="note">Bot owners add to this list by sending premium emojis to their own bot in Telegram. Each emoji is saved once and every shop can use it. Only you can remove one; it then stops showing in every bot.</div>;
+  if (data?.admin) return <div className="note">Bot owners also add to this list by sending premium emojis to their own bot in Telegram. Each emoji is saved once and every shop can use it. Only the main admin can remove one.</div>;
   const bot = data?.bot_username ? `@${data.bot_username}` : "your bot";
   return <div className="note">Open {bot} in Telegram from your bot admin account{data?.admin_tg_id ? ` (ID ${data.admin_tg_id})` : ""} and send it the premium emojis you want, one by one or many in one message. Your bot answers “saved” and they appear here.{data?.shared ? " This is one list shared by every shop: each emoji is saved once, and everyone can use it. Only the main admin can remove one." : " They are yours only: no other shop can see or use them."}</div>;
 }
 
-/** Manage My Shop → Design: the list of saved premium emojis, with how to add more and a way to remove one. */
-export function EmojisCard({ base, adminOnly = false }: { base: string; adminOnly?: boolean }) {
-  const { call } = useAdmin();
-  const { act, busy } = useShopAction();
+/** Marks emojis for removal; nothing is sent until the page's Save changes. */
+export type EmojiRemoval = { marked: (n: number) => boolean; mark: (n: number, on: boolean) => void; count: number; busy: boolean };
+/** The list of saved premium emojis, with how to add more: Manage My Shop → Design, and (`adminOnly`, already open) Admin → Telegram bots. `removal` gives each emoji a remove button. */
+export function EmojisCard({ base, adminOnly = false, removal }: { base: string; adminOnly?: boolean; removal?: EmojiRemoval }) {
   const { emojis, data, error } = useBotEmojis(base);
   const { shown, pager } = usePages(emojis);
-  // On the main admin's page the list shows only once the server shares one list between all shops.
-  if (adminOnly && !data?.admin) return null;
+  if (adminOnly && !data) return error ? <LoadError error={error} /> : <Loading />;
   if (!data) return error ? <div className="card"><h3><Ic n="smile" /> My premium emojis</h3><div className="note">Premium emojis open once the shop's server has received its latest update.</div></div> : null;
-  return <details className="card" data-testid="emoji-library">
+  return <details className="card" data-testid="emoji-library" open={adminOnly || undefined}>
     <summary style={{ cursor: "pointer", listStyle: "none", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
       <h3 style={{ margin: 0 }}><Ic n="smile" /> {data.shared ? "Premium emojis" : "My premium emojis"}</h3><span className="note" style={{ flex: "none" }}>{emojis.length} / {data.max} ▾</span></summary>
     <div style={{ marginTop: 10 }}>
       <EmojiHowTo data={data} />
-      {emojis.length ? <><div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>{shown.map((e) =>
-        <div key={e.n} style={{ display: "inline-flex", alignItems: "center", gap: 4, border: "1px solid var(--line)", borderRadius: 10, padding: "4px 4px 4px 8px" }}>
-          <EmojiPic emoji={e} size={24} />
-          {e.mine === false ? <span style={{ width: 4 }} /> : <button type="button" className="ib r" aria-label={`Remove premium emoji ${e.n}`} style={{ height: 28, padding: "0 8px", flex: "none" }} disabled={busy !== null}
-            onClick={() => { if (window.confirm(data.shared ? "Remove this emoji for every shop? It stops showing wherever any bot uses it." : "Remove this emoji from your list? It stops showing wherever your bot uses it.")) void act(`del-${e.n}`, () => call("DELETE", `${base}/ctl/emojis/${e.n}`), "Emoji removed"); }}>
-            <Busy on={busy === `del-${e.n}`}><Ei of="✕" plain /></Busy></button>}</div>)}</div>{pager}</>
+      {removal && emojis.length ? <div className="note" style={{ marginTop: 8 }}>Tap ✕ on every emoji you want to remove, then press <b>Save changes</b>. Nothing is removed before that.</div> : null}
+      {emojis.length ? <><div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>{shown.map((e) => {
+        const gone = removal?.marked(e.n) ?? false;
+        return <div key={e.n} style={{ display: "inline-flex", alignItems: "center", gap: 4, border: `1px ${gone ? "dashed var(--bad)" : "solid var(--line)"}`, borderRadius: 10, padding: removal ? "4px 4px 4px 8px" : "4px 8px" }}>
+          <span style={{ opacity: gone ? 0.3 : 1 }}><EmojiPic emoji={e} size={24} /></span>
+          {removal ? <button type="button" className={gone ? "ib" : "ib r"} aria-label={`${gone ? "Keep" : "Remove"} premium emoji ${e.n}`} style={{ height: 28, padding: "0 8px", flex: "none" }} disabled={removal.busy}
+            onClick={() => removal.mark(e.n, !gone)}>{gone ? <Ic n="undo" /> : <Ei of="✕" plain />}</button> : null}</div>; })}</div>{pager}</>
         : <div className="note" style={{ marginTop: 8 }}><b>No emoji saved yet.</b></div>}
+      {removal?.count ? <div className="note" role="status" style={{ marginTop: 10, color: "var(--bad)" }}>{removal.count === 1 ? "1 emoji" : `${removal.count} emojis`} will be removed for every shop and stop showing in every bot when you press Save changes.</div> : null}
       <div className="note" style={{ marginTop: 10 }}>Telegram shows premium emojis only when the Telegram account that owns your bot has Telegram Premium. Without it your customers see the normal emoji instead, and nothing breaks.</div>
     </div>
   </details>;

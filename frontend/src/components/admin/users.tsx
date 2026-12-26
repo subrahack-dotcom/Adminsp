@@ -5,7 +5,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useRef, useState, type ReactNode } from "react";
 import { openSecureAccess } from "@/lib/admin-auth.functions";
 import { BAN_REASON_MAX, banDraft } from "@/lib/ban";
-import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, newKey, sendTogether, useAction, useAdmin, useAdminQuery, useSwitches, when, type Paged } from "./core";
+import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, newKey, sendTogether, useAction, useAdmin, useAdminQuery, useSettled, useSwitches, when, type Paged } from "./core";
 import { UserOrders } from "../order-history";
 
 export type User = {
@@ -370,7 +370,8 @@ export function UsersPage() {
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
   const [page, setPage] = useState(1);
-  const users = useAdminQuery<Paged<User>>("/users", { q: search.trim(), page: String(page), limit: "20" });
+  const term = useSettled(search.trim());
+  const users = useAdminQuery<Paged<User>>("/users", { q: term, page: String(page), limit: "20" }, true, true);
   async function create() {
     const username = form.username.trim();
     if (!/^[a-zA-Z0-9_-]{3,80}$/.test(username)) return toast("Username: 3 or more letters, numbers, _ or -", "bad");

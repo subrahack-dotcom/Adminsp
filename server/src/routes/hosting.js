@@ -155,10 +155,10 @@ export function hostingRouter(pool, { fetcher = fetch } = {}) {
 }
 
 // Admin view of every hosted bot; the token is never listed.
-export function adminHostedBotsRouter(pool, { readOld = readOldBot } = {}) {
+export function adminHostedBotsRouter(pool, { readOld = readOldBot, fetcher = fetch } = {}) {
   const router = Router();
   defaultCategoryRoutes(router, pool);
-  defaultDesignRoutes(router, pool, audit);
+  defaultDesignRoutes(router, pool, audit, fetcher);
   router.get('/', async (req, res) => {
     const p = pagination(req.query);
     const count = await pool.query('SELECT count(*) AS total FROM hosted_bots');

@@ -8,7 +8,7 @@ export type DesignColor = "none" | "red" | "green" | "blue" | "yellow";
 /** `url` is set only on a link button the owner added themselves (ids link1..link9): it opens that link and does nothing else. */
 export type DesignButton = { id: string; label: string; color: DesignColor; icon?: number | undefined; url?: string | undefined };
 /** One of the bot owner's saved premium emojis: its short number, Telegram's ID, the normal emoji that stands in for it, and its picture. */
-export type BotEmoji = { n: number; id: string; fallback: string; image: string; /** true when the person looking may remove it (the main admin, on the shared list); absent on an older server, where an owner removes their own. */ mine?: boolean };
+export type BotEmoji = { n: number; id: string; fallback: string; image: string; /** true when the person looking may remove it (the main admin, on the shared list) */ mine?: boolean };
 export type EmojiData = { max: number; /** true when the list is one list shared by every shop. */ shared?: boolean; /** true on the main admin's view of the shared list. */ admin?: boolean; bot_username: string; admin_tg_id: string; emojis: BotEmoji[] };
 /** What stands for a premium emoji inside a message: {e12} is the owner's emoji number 12 (`emojiHtml` on the server). */
 export const emojiToken = (n: number): string => `{e${n}}`;

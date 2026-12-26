@@ -234,6 +234,7 @@ test('buying a real-API key debits the wallet once and records the sale without 
   assert.equal(stats.profitTodayCents, '400');
   await pool.query('UPDATE product_plans SET cost_cents=450 WHERE id=$1', [planId]);
   assert.equal((await agent.get('/api/admin/dashboard').expect(200)).body.profitTodayCents, '400');
+  assert.equal((await agent.get('/api/admin/dashboard').expect(200)).body.profitCents, '400');
   // One user's own order history.
   const other = await createUser(agent, 'quiet');
   const mine = (await agent.get(`/api/admin/orders?status=all&user=${user.id}`).expect(200)).body;

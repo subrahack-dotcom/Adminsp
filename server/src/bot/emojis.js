@@ -3,7 +3,9 @@
 // Telegram shows a premium emoji only for bots it allows to use them (the bot owner's Telegram account has Premium); everywhere
 // else the customer sees the normal emoji saved beside it, so a text never breaks.
 import { transaction } from '../db/pool.js';
+import { ApiError } from '../errors.js';
 import { escapeHtml } from './format.js';
+import { TelegramError, tg } from './telegram.js';
 import { BACK_MENU, blue, red, send, show } from './ui.js';
 
 export const MAX_EMOJIS = 500;
@@ -43,9 +45,13 @@ function imageType(bytes) {
 }
 // Telegram's small still picture of each emoji, for the website. An emoji whose picture cannot be fetched is saved without one.
 async function pictures(ctx, ids) {
-  const out = new Map();
   let stickers;
-  try { stickers = await ctx.tg('getCustomEmojiStickers', { custom_emoji_ids: ids }); } catch { return out; }
+  try { stickers = await ctx.tg('getCustomEmojiStickers', { custom_emoji_ids: ids }); } catch { return new Map(); }
+  return stickerPictures(ctx, Array.isArray(stickers) ? stickers : []);
+}
+// `atOnce` pictures are fetched side by side, and none is started once `forMs` has passed.
+async function stickerPictures(ctx, list, atOnce = 6, forMs = Infinity) {
+  const out = new Map(); const started = Date.now();
   const one = async s => {
     const fileId = s?.thumbnail?.file_id ?? (!s?.is_animated && !s?.is_video ? s?.file_id : null);
     if (!fileId || !s.custom_emoji_id) return;
@@ -59,20 +65,19 @@ async function pictures(ctx, ids) {
       if (type && bytes.length <= MAX_IMAGE) out.set(String(s.custom_emoji_id), { bytes, type });
     } catch { /* saved without a picture */ }
   };
-  const list = Array.isArray(stickers) ? stickers : [];
-  for (let i = 0; i < list.length; i += 6) await Promise.all(list.slice(i, i + 6).map(one));
+  for (let i = 0; i < list.length && Date.now() - started < forMs; i += atOnce) await Promise.all(list.slice(i, i + atOnce).map(one));
   return out;
 }
 
-/** Saves the emojis the shared list does not have yet. Returns how many were added, were already there, found no room, and the new total. */
-export async function storeEmojis(ctx, found) {
+/** Saves the emojis the shared list does not have yet. Returns how many were added, were already there, found no room, and the new total. `ctx.bot` is the bot whose admin sent them, or null for the main admin. */
+export async function storeEmojis(ctx, found, fetchPictures = ids => pictures(ctx, ids)) {
   const have = new Set((await ctx.pool.query('SELECT emoji_id FROM shared_emojis WHERE emoji_id=ANY($1)', [found.map(f => f.id)])).rows.map(r => r.emoji_id));
   const fresh = found.filter(f => !have.has(f.id));
   const count = async db => Number((await db.query('SELECT count(*) AS n FROM shared_emojis')).rows[0].n);
   const take = fresh.slice(0, Math.max(0, MAX_EMOJIS - await count(ctx.pool)));
   let added = 0; let lost = 0;
   if (take.length) {
-    const pics = await pictures(ctx, take.map(f => f.id));
+    const pics = await fetchPictures(take.map(f => f.id));
     await transaction(ctx.pool, async client => {
       // One writer at a time, so two bots saving at once cannot go over the limit.
       await client.query("SELECT pg_advisory_xact_lock(hashtext('shared_emojis'))");
@@ -81,13 +86,49 @@ export async function storeEmojis(ctx, found) {
         if (added >= room) break;
         const pic = pics.get(f.id);
         const put = (await client.query(`INSERT INTO shared_emojis(n,emoji_id,fallback,image,image_type,added_by_bot) VALUES (nextval('shared_emoji_seq'),$1,$2,$3,$4,$5) ON CONFLICT (emoji_id) DO NOTHING`,
-          [f.id, f.fallback, pic?.bytes ?? null, pic?.type ?? '', ctx.bot.id])).rowCount;
+          [f.id, f.fallback, pic?.bytes ?? null, pic?.type ?? '', ctx.bot?.id ?? null])).rowCount;
         added += put; lost += put ? 0 : 1;   // lost: another bot saved the same emoji a moment ago
       }
     });
   }
   const already = found.length - fresh.length + lost;
   return { added, already, full: found.length - already - added, total: await count(ctx.pool) };
+}
+
+/** The pack's name in a Telegram emoji pack link (https://t.me/addemoji/Name, tg://addemoji?set=Name) or the name by itself; '' when it is neither. */
+export function packName(raw) {
+  const text = String(raw ?? '').trim();
+  const name = text.match(/^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/addemoji\/([^/?#\s]+)\/?(?:[?#]\S*)?$/i)?.[1] ?? text.match(/^tg:(?:\/\/)?addemoji\?set=([^&#\s]+)/i)?.[1] ?? text;
+  return /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name) ? name : '';
+}
+// Telegram answers only to a bot, and a pack is public, so any hosted bot can ask for it: a working one first, the next when its token is refused.
+async function readPack(pool, fetcher, name) {
+  const bots = (await pool.query('SELECT bot_token FROM hosted_bots ORDER BY token_problem,running DESC,created_at LIMIT 5')).rows;
+  if (!bots.length) throw new ApiError(409, 'Telegram gives a pack only to a bot, and no bot is hosted here yet. Add a bot first, then load the pack.');
+  for (const bot of bots) {
+    try { return { bot, set: await tg(fetcher, bot.bot_token, 'getStickerSet', { name }) }; } catch (error) {
+      if (!(error instanceof TelegramError)) throw error;
+      if (error.status === 401 || error.status === 404) continue;   // this bot's token no longer works
+      if (error.status === 400) throw new ApiError(400, 'Telegram has no emoji pack at this link. Copy the link again from Telegram.');
+      if (error.status === 429) throw new ApiError(429, 'Telegram asks to wait a little. Try again in a minute.');
+      throw new ApiError(502, 'Telegram could not be reached. Try again.');
+    }
+  }
+  throw new ApiError(409, 'Telegram refused the tokens of the bots hosted here, so the pack could not be read. Fix a bot\'s token first.');
+}
+/** The main admin loads every emoji of a Telegram emoji pack into the shared list. Loading a pack again adds only what is new and fetches pictures that were missed. */
+export async function loadEmojiPack(pool, fetcher, link) {
+  const name = packName(link);
+  if (!name) throw new ApiError(400, 'Paste an emoji pack link like https://t.me/addemoji/PackName');
+  const { bot, set } = await readPack(pool, fetcher, name);
+  const stickers = new Map((Array.isArray(set?.stickers) ? set.stickers : []).filter(s => /^\d{1,30}$/.test(String(s?.custom_emoji_id ?? ''))).map(s => [String(s.custom_emoji_id), s]));
+  if (!stickers.size) throw new ApiError(400, 'This is a sticker pack, not a premium emoji pack. An emoji pack link has /addemoji/ in it.');
+  const ctx = { pool, fetcher, bot: null, tg: (method, body) => tg(fetcher, bot.bot_token, method, body) };
+  const photos = ids => stickerPictures({ ...ctx, bot }, ids.map(id => stickers.get(id)), 20, 20000);
+  const bare = (await pool.query('SELECT emoji_id FROM shared_emojis WHERE emoji_id=ANY($1) AND image IS NULL', [[...stickers.keys()]])).rows.map(r => r.emoji_id);
+  const saved = await storeEmojis(ctx, [...stickers].map(([id, s]) => ({ id, fallback: cleanFallback(s.emoji) })), photos);
+  if (bare.length) for (const [id, pic] of await photos(bare)) await pool.query('UPDATE shared_emojis SET image=$2,image_type=$3 WHERE emoji_id=$1 AND image IS NULL', [id, pic.bytes, pic.type]);
+  return { name, title: String(set.title ?? '').slice(0, 100) || name, found: stickers.size, ...saved, max: MAX_EMOJIS };
 }
 
 /** The bot admin sent premium emojis to the bot: keep them and say what happened. */
@@ -140,11 +181,11 @@ export async function emojiView(pool, bot) {
   return { max: MAX_EMOJIS, shared: true, admin: !bot, bot_username: bot?.bot_username ?? '', admin_tg_id: String(bot?.admin_telegram_id ?? ''),
     emojis: rows.map(r => ({ n: Number(r.n), id: r.emoji_id, fallback: r.fallback || '⭐', mine: !bot, image: r.image && r.image_type ? `data:${r.image_type};base64,${Buffer.from(r.image).toString('base64')}` : '' })) };
 }
-/** The main admin removes one emoji (by its shared number) from the list for every shop. False when it is not there. */
-export async function removeEmoji(pool, n) {
+/** The main admin removes emojis (by their shared numbers) from the list for every shop, all or none. Returns how many were there. */
+export async function removeEmojis(pool, numbers) {
   return transaction(pool, async client => {
-    const row = (await client.query('DELETE FROM shared_emojis WHERE n=$1 RETURNING emoji_id', [n])).rows[0];
-    if (row) await client.query('DELETE FROM bot_emojis WHERE emoji_id=$1', [row.emoji_id]);
-    return Boolean(row);
+    const ids = (await client.query('DELETE FROM shared_emojis WHERE n=ANY($1::int[]) RETURNING emoji_id', [numbers])).rows.map(r => r.emoji_id);
+    if (ids.length) await client.query('DELETE FROM bot_emojis WHERE emoji_id=ANY($1)', [ids]);
+    return ids.length;
   });
 }

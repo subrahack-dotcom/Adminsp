@@ -52,6 +52,9 @@ test('a bot customer whose order waits is told the payment arrived and the money
 test('why an order waits is put in the admin\'s words', () => {
   const at = new Date().toISOString();
   assert.match(pendingReason({ status: 'pending', upstream_state: 'uncertain', created_at: at }), /timeout or unclear answer/);
+  // Owner's rule (2026-12-26): with the real answer kept, the main admin reads that instead of a general "timeout".
+  assert.equal(pendingReason({ status: 'pending', upstream_state: 'uncertain', supplier_message: 'Invalid product', supplier_reply: 'HTTP 400 after 0.4s: {"ok":false,"error":"Invalid product"}', created_at: at }),
+    'The supplier gave no key. What came back: HTTP 400 after 0.4s: {"ok":false,"error":"Invalid product"} · Check the supplier account before settling.');
   assert.match(pendingReason({ status: 'pending', upstream_state: 'running', guild_id: '1', upstream_launch_id: '12', created_at: at }), /Glory launch awaiting confirmation \(supplier state: running\)/);
   assert.match(pendingReason({ status: 'pending', upstream_state: 'delivered', created_at: at }), /saved key/);
   assert.match(pendingReason({ status: 'pending', upstream_state: '', created_at: '2026-01-01T00:00:00Z' }), /Awaiting manual key assignment/);
@@ -65,7 +68,7 @@ test('the admin sees who placed a waiting order, where it came from and why it w
   const [row] = (await h.agent.get('/api/admin/orders?status=pending').expect(200)).body.data;
   assert.equal(row.id, result.order_id); assert.equal(row.buyer_username, 'order_user'); assert.equal(row.parent_reseller_username, null);
   assert.equal(row.source, 'dashboard'); assert.equal(row.bot_username, null);
-  assert.match(row.pending_reason, /timeout or unclear answer/);
+  assert.match(row.pending_reason, /^The supplier gave no key\. What came back: No reply: /);
   // An order placed for a hosted bot's customer is recognised by its 'bot-<purchase id>' key and shows that bot.
   const botId = '11111111-1111-4111-8111-111111111111', purchaseId = '22222222-2222-4222-8222-222222222222';
   await h.pool.query("INSERT INTO hosted_bots(id,user_id,name,bot_username,bot_token,admin_telegram_id,expires_at) VALUES ($1,$2,'Demo bot','demo_shop_bot','123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','5400113187',now()+interval '30 days')", [botId, h.user.id]);

@@ -67,8 +67,10 @@ export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildI
     await client.query("UPDATE bot_users SET wallet_paise=$3,buy_nonce='',glory_plan_id=NULL,glory_guild_id='' WHERE bot_id=$1 AND tg_user_id=$2", [bot.id, tgUserId, wallet - price]);
     if (coupon) await client.query('UPDATE bot_coupons SET used_at=now() WHERE bot_id=$1 AND code=$2', [bot.id, coupon.code]);
     // nonce === null: the server buys right after a UPI payment made for this plan.
-    const purchase = (await client.query('INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,coupon_code,guild_id,direct_ref,paid_by,own_stock) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *',
-      [randomUUID(), bot.id, tgUserId, found.plan.id, `${found.product.name} — ${found.plan.label}`.slice(0, 300), price, coupon?.code ?? '', guild, found.plan.ref ?? '', nonce === null ? 'upi' : 'wallet', Boolean(ownKey)])).rows[0];
+    const purchase = (await client.query('INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,coupon_code,guild_id,direct_ref,paid_by,own_stock,cost_paise) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *',
+      [randomUUID(), bot.id, tgUserId, found.plan.id, `${found.product.name} — ${found.plan.label}`.slice(0, 300), price, coupon?.code ?? '', guild, found.plan.ref ?? '', nonce === null ? 'upi' : 'wallet', Boolean(ownKey),
+        // What this sale costs the bot owner, kept for the profit figure: nothing for a key of their own, else what this shop charges them.
+        ownKey ? 0 : Number(found.plan.floor ?? 0)])).rows[0];
     if (ownKey) await giveOwnKey(client, ownKey.id, purchase.id);
     return { purchase, wallet: wallet - price };
   });
@@ -84,7 +86,7 @@ export async function completePurchase(pool, bot, id, sellerOrderId, key) {
     const p = (await client.query('SELECT * FROM bot_purchases WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!p || p.status !== 'pending') return { state: p?.status ?? 'refunded', purchase: p, changed: false };
     const purchase = (await client.query("UPDATE bot_purchases SET status='completed',key_text=$2,seller_order_id=$3,settled_at=now(),served_by=$4 WHERE id=$1 RETURNING *", [id, key, sellerOrderId, SERVER_VERSION])).rows[0];
-    await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,plan_id,item,price_paise) VALUES ($1,$2,$3,$4,$5,$6)', [p.id, p.bot_id, p.tg_user_id, p.plan_id, p.item, p.price_paise]);
+    await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,plan_id,item,price_paise,cost_paise) VALUES ($1,$2,$3,$4,$5,$6,$7)', [p.id, p.bot_id, p.tg_user_id, p.plan_id, p.item, p.price_paise, p.cost_paise]);
     await payReferral(client, bot, p.tg_user_id, p.id, p.price_paise);
     await logEvent(client, p.bot_id, `Sold ${p.item} to user ${p.tg_user_id} for ₹${(Number(p.price_paise) / 100).toFixed(2)}`);
     // Purchase notifications: only a purchase that delivered a key is announced (a Glory launch has no key).

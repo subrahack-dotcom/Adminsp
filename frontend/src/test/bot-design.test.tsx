@@ -254,14 +254,6 @@ describe("Manage My Shop → Design", () => {
 });
 
 describe("Admin → Bot Hosting → Default design for new bots", () => {
-  it("shows the main admin the shared emoji list with a remove button, but offers no emoji for the default design itself", async () => {
-    mocks.call.mockResolvedValue({ ok: true });
-    mocks.data = data; mocks.emojis = { max: 500, shared: true, admin: true, bot_username: "", admin_tg_id: "", emojis: [{ n: 100001, id: "111", fallback: "🔥", image: "", mine: true }] };
-    render(<QueryClientProvider client={new QueryClient()}><DesignTab base="/hosted-bots/default-design" shared /></QueryClientProvider>);
-    expect(screen.getByTestId("emoji-library").textContent).toMatch(/1 \/ 500/);
-    expect(screen.getByRole("button", { name: "Remove premium emoji 100001" })).toBeTruthy();
-    expect(screen.queryByRole("group", { name: "Add a premium emoji to the message" })).toBeNull();
-  });
   it("gives a bot owner no remove button on the shared list", () => {
     mocks.emojis = { max: 500, shared: true, bot_username: "raj_keys_bot", admin_tg_id: "8200000001", emojis: [{ n: 100001, id: "111", fallback: "🔥", image: "", mine: false }] };
     show();

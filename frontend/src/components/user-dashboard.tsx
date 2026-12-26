@@ -46,7 +46,7 @@ function UserHome() {
       <UserPageHead page="home" />
       {overview.data?.settings.maintenanceOn ? <div className="card"><b>Shop maintenance</b><div className="note" style={{ marginTop: 6 }}>{overview.data.settings.maintenanceMessage || "Purchases are temporarily unavailable."}</div></div> : null}
       <div className="kpis" data-testid="user-home-stats">
-        {s?.profitCents === undefined ? null : <div className="kpi main"><span><Coins aria-hidden="true" />Total profit</span><b>{money(s.profitCents)}</b><small>earned from your sub-sellers</small></div>}
+        {s?.profitCents === undefined ? null : <div className="kpi main"><span><Coins aria-hidden="true" />Total profit</span><b>{money(s.profitCents)}</b><small>{s.botProfitCents === undefined || s.subProfitCents === undefined ? "earned from your sub-sellers" : `sub-sellers ${money(s.subProfitCents)} · your bots ${money(s.botProfitCents)}`}</small></div>}
         {s?.profitTodayCents === undefined ? null : <div className="kpi gain"><span><TrendingUp aria-hidden="true" />Profit today</span><b>{money(s.profitTodayCents)}</b></div>}
         {s?.spentCents === undefined ? null : <div className="kpi"><span><Wallet aria-hidden="true" />Total spent</span><b>{money(s.spentCents)}</b><small>on your keys</small></div>}
         {s?.spentTodayCents === undefined ? null : <div className="kpi"><span><Receipt aria-hidden="true" />Spent today</span><b>{money(s.spentTodayCents)}</b></div>}

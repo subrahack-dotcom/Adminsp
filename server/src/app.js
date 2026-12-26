@@ -104,7 +104,7 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.use('/api/admin/logs', allow('logs'), logsRouter(pool));
   app.use('/api/admin/settings', allow('settings'), settingsRouter(pool));
   app.use('/api/admin/hosting-plans', allow('settings'), hostingPlansRouter(pool));
-  app.use('/api/admin/hosted-bots', allow('settings'), adminHostedBotsRouter(pool, readOld ? { readOld } : {}));
+  app.use('/api/admin/hosted-bots', allow('settings'), adminHostedBotsRouter(pool, { fetcher, ...(readOld ? { readOld } : {}) }));
   app.use('/api/admin/bot-credit-codes', allow('balances'), botCreditCodesRouter(pool));
   // Complaints are written to the main admin only; managers cannot read them.
   app.use('/api/admin/complaints', allow(), adminComplaintsRouter(pool));
@@ -123,6 +123,8 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
       (SELECT count(*) FROM key_sales WHERE created_at>=date_trunc('day',now())) AS sales,
       (SELECT ${PROFIT} FROM key_sales s ${PLAN} WHERE s.created_at>=date_trunc('day',now())) AS key_profit,
       (SELECT ${PROFIT} FROM purchase_orders s ${PLAN} WHERE s.guild_id IS NOT NULL AND s.status='completed' AND s.updated_at>=date_trunc('day',now())) AS glory_profit,
+      (SELECT ${PROFIT} FROM key_sales s ${PLAN}) AS key_profit_all,
+      (SELECT ${PROFIT} FROM purchase_orders s ${PLAN} WHERE s.guild_id IS NOT NULL AND s.status='completed') AS glory_profit_all,
       (SELECT COALESCE(sum(amount_cents),0) FROM deposits WHERE status='approved' AND reviewed_at>=date_trunc('day',now())) AS deposit_cents,
       (SELECT count(*) FROM deposits WHERE status='pending') AS pending,
       (SELECT count(*) FROM api_usage WHERE day=current_date) AS active,
@@ -130,7 +132,7 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
     res.json({ totalUsers: Number(row.users), totalProducts: Number(row.products), salesTodayCents: String(row.sales_cents), salesToday: Number(row.sales),
       depositedTodayCents: String(row.deposit_cents), pendingDeposits: Number(row.pending), activeToday: Number(row.active), stockLeft: Number(row.stock),
       // The supplier's cost is the main admin's alone, so a manager never sees the profit. Glory orders deliver no key, so they are added from the orders.
-      ...(req.admin.role === 'admin' ? { profitTodayCents: String(Number(row.key_profit) + Number(row.glory_profit)) } : {}) });
+      ...(req.admin.role === 'admin' ? { profitTodayCents: String(Number(row.key_profit) + Number(row.glory_profit)), profitCents: String(Number(row.key_profit_all) + Number(row.glory_profit_all)) } : {}) });
   });
   app.use((req,res) => res.status(404).json({ error: 'Endpoint not found' }));
   app.use(errorHandler);

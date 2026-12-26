@@ -116,7 +116,7 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
   const [openId, setOpenId] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   // The default design stays without premium emojis, so its editor offers none.
-  const { emojis: saved } = useBotEmojis(base);
+  const { emojis: saved } = useBotEmojis(base, !shared);
   const emojis = shared ? [] : saved;
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const screen = data.screens.find((s) => s.id === screenId) ?? data.screens[0];
@@ -198,7 +198,7 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
       <div className="note" style={{ marginTop: 6 }}>Only English letters and numbers change. Emojis, ₹ and other languages stay as they are.</div>
     </div>}
 
-    <EmojisCard base={base} adminOnly={shared} />
+    {shared ? null : <EmojisCard base={base} />}
 
     <div className="card"><h3><Ic n="eye" /> How it looks: {screen.title}</h3>
       <Preview screen={screen} draft={draft} emojis={emojis} font={data.button_font} known={(id) => data.screens.some((s) => s.id === id)} onOpen={go} />

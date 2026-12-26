@@ -89,7 +89,7 @@ export async function buyReseller(pool, botId, tgUserId) {
     await client.query('UPDATE bot_users SET wallet_paise=wallet_paise-$3,is_reseller=true,was_reseller=true WHERE bot_id=$1 AND tg_user_id=$2', [botId, tgUserId, fee]);
     // Kept with the customer's other purchases, so it shows in their history and in the owner's sales.
     const orderId = randomUUID();
-    await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,item,price_paise) VALUES ($1,$2,$3,$4,$5)', [orderId, botId, tgUserId, 'Reseller upgrade', fee]);
+    await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,item,price_paise,cost_paise) VALUES ($1,$2,$3,$4,$5,0)', [orderId, botId, tgUserId, 'Reseller upgrade', fee]);
     await client.query('INSERT INTO bot_events(bot_id,line) VALUES ($1,$2)', [botId, `User ${tgUserId} unlocked reseller for ₹${(fee / 100).toFixed(2)}`]);
     return { ok: true, fee, wallet: wallet - fee, orderId, event: user.was_reseller ? 'reactivated' : 'upgraded' };
   });
