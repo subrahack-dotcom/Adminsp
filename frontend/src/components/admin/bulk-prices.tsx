@@ -1,7 +1,7 @@
 import { Ic } from "@/components/icon";
-import { BULK_EXAMPLE, parseBulk, resolveBulk, type BulkPicks, type BulkRow } from "@/lib/bulk-prices";
+import { BULK_EXAMPLE, parseBulk, resolveBulk, searchProducts, type BulkPicks, type BulkRow } from "@/lib/bulk-prices";
 import { MARGIN_ROLES, type MarginRole, type PricedProduct, type PricingInfo } from "@/lib/margins";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useAction, useAdmin, type Paged } from "./core";
 
@@ -13,7 +13,11 @@ function exampleFor(sample: PricedProduct | undefined): string {
   return BULK_EXAMPLE.replaceAll("alpha | 7 |", `${sample.name} | ${plan.label} |`).replaceAll("alpha | 30 |", `${sample.name} | ${(sample.plans[1] ?? plan).label} |`).replaceAll("alpha |", `${sample.name} |`);
 }
 
-function Row({ row, onPick }: { row: BulkRow; onPick: (of: "product" | "plan", id: string) => void }) {
+function Row({ row, catalog, onPick }: { row: BulkRow; catalog: readonly PricedProduct[]; onPick: (of: "product" | "plan", id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const pickProduct = row.state === "choose" && row.of === "product";
+  const results = open ? searchProducts(catalog, q) : [];
   return (
     <div className={`bulk-row ${row.state}`} data-testid={`bulk-line-${row.n}`}>
       <small>Line {row.n}: <code>{row.raw}</code></small>
@@ -25,8 +29,18 @@ function Row({ row, onPick }: { row: BulkRow; onPick: (of: "product" | "plan", i
           )) : <span className="bulk-price">No price changes: every plan has its own margin for these roles.</span>}
         </div>
       )) : <span className="bulk-msg">{row.message}</span>}
-      {row.state === "choose" ? (
-        <span className="bulk-choices">{row.choices.map((c) => <button type="button" className="ib o" key={c.id} onClick={() => onPick(row.of, c.id)}>{c.label}</button>)}</span>
+      {row.state === "choose" || row.pickable ? (
+        <span className="bulk-choices">
+          {row.state === "choose" ? row.choices.map((c) => <button type="button" className="ib o" key={c.id} onClick={() => { onPick(row.of, c.id); setOpen(false); }}>{c.label}</button>) : null}
+          {row.pickable ? <button type="button" className="ib" aria-expanded={open} onClick={() => setOpen(!open)}><Search size={15} aria-hidden="true" /> {pickProduct ? "Search products" : "Change product"}</button> : null}
+        </span>
+      ) : null}
+      {open ? (
+        <div className="bulk-find">
+          <div className="inp"><input autoFocus aria-label={`Search products for line ${row.n}`} placeholder="Type a product name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          {results.length ? <span className="bulk-choices">{results.map((c) => <button type="button" className="ib o" key={c.id} onClick={() => { onPick("product", c.id); setOpen(false); setQ(""); }}>{c.label}</button>)}</span>
+            : <span className="note">{q.trim() ? "No product of your shop has these letters." : "Type a few letters of the product, then pick it."}</span>}
+        </div>
       ) : null}
     </div>
   );
@@ -79,7 +93,7 @@ export function BulkPrices({ info, sample }: { info: PricingInfo; sample?: Price
     setReport({ saved, failed });
   }
   const toggle = (role: MarginRole) => setRoles((now) => { const next = new Set(now); if (next.has(role)) next.delete(role); else next.add(role); return next; });
-  const pick = (n: number) => (of: "product" | "plan", id: string) => setPicks((now) => ({ ...now, [n]: { ...now[n], [of]: id } }));
+  const pick = (n: number) => (of: "product" | "plan", id: string) => setPicks((now) => ({ ...now, [n]: of === "product" ? { product: id } : { ...now[n], plan: id } }));
 
   return (
     <details className="price-item" data-testid="bulk-update">
@@ -105,10 +119,13 @@ export function BulkPrices({ info, sample }: { info: PricingInfo; sample?: Price
         </div>
         <div className="note" style={{ margin: "6px 0 10px" }}>A role that is switched off here is not touched, even when a line names it.</div>
         <textarea className="tx bulk-text" aria-label="Bulk price lines" placeholder={"alpha | 7 | user=250₹ | reseller=230₹\nalpha | 30 | bot=+40₹"} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={text} onChange={(e) => { setText(e.target.value); setReport(null); }} />
-        <button className="btn" disabled={loading || busy} onClick={() => void check()}><Ic n="check" /> {loading ? "Checking…" : catalog ? "Check again" : "Check prices"}</button>
+        <div className="bulk-acts">
+          <button className="btn" disabled={loading || busy} onClick={() => void check()}><Ic n="check" /> {loading ? "Checking…" : catalog ? "Check again" : "Check prices"}</button>
+          <button type="button" className="ib r" disabled={loading || busy || !text} onClick={() => { setText(""); setCatalog(null); setPicks({}); setReport(null); }}><Ic n="trash" /> Clear box</button>
+        </div>
         {catalog ? (
           <div className="bulk-result" aria-live="polite">
-            {rows.length ? rows.map((row) => <Row key={row.n} row={row} onPick={pick(row.n)} />) : <div className="note">No lines to check.</div>}
+            {rows.length ? rows.map((row) => <Row key={row.n} row={row} catalog={catalog} onPick={pick(row.n)} />) : <div className="note">No lines to check.</div>}
             <div className="note" style={{ margin: "10px 0 0" }}>{jobs.length} change{jobs.length === 1 ? "" : "s"} ready{waiting ? `, ${waiting} line${waiting === 1 ? " needs" : "s need"} a fix and will not be saved` : ""}. Nothing is saved until you press Apply.</div>
             <button className="btn" disabled={busy || !jobs.length} onClick={() => void apply()}><Ic n="save" /> {progress || `Apply ${jobs.length} change${jobs.length === 1 ? "" : "s"}`}</button>
           </div>

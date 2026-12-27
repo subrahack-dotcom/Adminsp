@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseBulk, resolveBulk } from "@/lib/bulk-prices";
+import { parseBulk, resolveBulk, searchProducts } from "@/lib/bulk-prices";
 import type { MarginRole, PricedProduct } from "@/lib/margins";
 
 const pct = (value: number) => ({ kind: "pct" as const, value });
@@ -61,5 +61,16 @@ describe("Bulk price update lines (owner's format)", () => {
   });
   it("skips empty lines and # notes, and keeps the box's line numbers", () => {
     expect(parseBulk("# note\n\nalpha | 7 | user=+5%").map((l) => l.n)).toEqual([3]);
+  });
+  it("words that fit no product whole list the products that hold one of the words", () => {
+    expect(run("capcut gold | 7 | user=+5%")[0]).toMatchObject({ state: "choose", of: "product", pickable: true, choices: [{ id: "p2", label: "CapCut Pro" }, { id: "p3", label: "CapCut Team" }] });
+  });
+  it("words that fit nothing leave the line open for a search, and a product picked from the search is used", () => {
+    expect(run("zzz | 7 | user=+5%")[0]).toMatchObject({ state: "choose", of: "product", choices: [] });
+    expect(searchProducts(shop, "team")).toEqual([{ id: "p3", label: "CapCut Team" }]);
+    expect(run("zzz | 7 | user=+5%", every, { 1: { product: "p1" } })[0]).toMatchObject({ state: "ok", changes: [{ request: { path: "/margins/plans/a7" } }] });
+  });
+  it("a plan that fits nothing offers the product's plans", () => {
+    expect(run("alpha | 99 | user=+5%")[0]).toMatchObject({ state: "choose", of: "plan", choices: [{ id: "a7", label: "7 Days" }, { id: "a30", label: "1 Month" }] });
   });
 });

@@ -7,7 +7,8 @@ import { MARGIN_ROLES, type MarginRole, type Margins, type PricedPlan, type Pric
 
 export type BulkLine = { n: number; raw: string; product: string; plan: string; asks: PriceAsk[]; error: string };
 export type BulkChange = { title: string; lines: ProposalLine[]; request: Proposal["request"] };
-export type BulkRow = { n: number; raw: string } & (
+/** `pickable`: the line names a product, so the admin may search the shop and pick another one for it. */
+export type BulkRow = { n: number; raw: string; pickable: boolean } & (
   | { state: "ok"; changes: BulkChange[] }
   | { state: "error" | "skip"; message: string }
   | { state: "choose"; of: "product" | "plan"; message: string; choices: { id: string; label: string }[] });
@@ -119,7 +120,20 @@ function best<T>(keyword: string, items: readonly T[], name: (item: T) => string
   }
   return found;
 }
-const several = (keyword: string, count: number, word: string) => `"${keyword}" fits ${count} ${word}s. Pick one${count > 12 ? ", or add a word" : ""}.`;
+const several = (keyword: string, count: number, word: string) => `"${keyword}" fits ${count} ${word}s. Pick one${count > 12 ? ", or search for it" : ""}.`;
+/** Products whose name holds any one of the typed words (two letters or more, or a number of the name). */
+function partly(keyword: string, catalog: readonly PricedProduct[]): PricedProduct[] {
+  const words = norm(keyword).split(" ").filter((w) => w.length > 1);
+  if (!words.length) return [];
+  return catalog.filter((p) => { const joined = norm(p.name).replaceAll(" ", ""); return words.some((w) => joined.includes(w)); });
+}
+/** The search inside a line: products whose name holds every typed word, or with none of those, any of the words. */
+export function searchProducts(catalog: readonly PricedProduct[], text: string, limit = 12): { id: string; label: string }[] {
+  const words = norm(text).split(" ").filter(Boolean);
+  if (!words.length) return [];
+  const every = catalog.filter((p) => { const joined = norm(p.name).replaceAll(" ", ""); return words.every((w) => joined.includes(w)); });
+  return (every.length ? every : partly(text, catalog)).slice(0, limit).map((p) => ({ id: p.id, label: p.name }));
+}
 
 /**
  * Every line as what it will do: the requests with their before/after prices, or why not. Roles that are not ticked are left out of a line.
@@ -129,7 +143,7 @@ export function resolveBulk(lines: readonly BulkLine[], catalog: readonly Priced
   let general = defaults;
   const productOwn = new Map<string, Margins | null>(), seen = new Map<string, number>();
   return lines.map((l): BulkRow => {
-    const at = { n: l.n, raw: l.raw };
+    const at = { n: l.n, raw: l.raw, pickable: !l.error && norm(l.product) !== "default" && general !== null };
     const no = (message: string): BulkRow => ({ ...at, state: "error", message });
     if (l.error) return no(l.error);
     const asks = l.asks.filter((a) => roles.has(a.role));
@@ -154,10 +168,14 @@ export function resolveBulk(lines: readonly BulkLine[], catalog: readonly Priced
     if (!general) return no("Save the default margin first (a line that starts with default, or the box above).");
     const products = best(l.product, catalog, (p) => p.name);
     const picked = picks[l.n];
-    const found = products.length === 1 ? products[0] : products.find((p) => p.id === picked?.product);
+    // A product the admin picked wins, also one found with the search that the typed words do not fit.
+    const found = catalog.find((p) => p.id === picked?.product) ?? (products.length === 1 ? products[0] : undefined);
     if (!found) {
-      if (!products.length) return no(`No product fits "${l.product}".`);
-      return { ...at, state: "choose", of: "product", message: several(l.product, products.length, "product"), choices: products.slice(0, 12).map((p) => ({ id: p.id, label: p.name })) };
+      const part = products.length ? [] : partly(l.product, catalog);
+      const message = products.length ? several(l.product, products.length, "product")
+        : part.length ? `No product has all of "${l.product}". ${part.length === 1 ? "This one has" : "These have"} a part of it. Pick one, or search for it.`
+        : `No product fits "${l.product}". Search for it and pick one.`;
+      return { ...at, state: "choose", of: "product", message, choices: (products.length ? products : part).slice(0, 12).map((p) => ({ id: p.id, label: p.name })) };
     }
     const product: PricedProduct = productOwn.has(found.id) ? { ...found, margins: productOwn.get(found.id) ?? null } : found;
     if (!l.plan) {
@@ -169,10 +187,11 @@ export function resolveBulk(lines: readonly BulkLine[], catalog: readonly Priced
     if (["all", "*"].includes(norm(l.plan) || l.plan.trim())) plans = product.plans;
     else {
       const fits = best(l.plan, product.plans, (p) => p.label, true);
-      const one = fits.length === 1 ? fits[0] : fits.find((p) => p.id === picked?.plan);
+      const one = product.plans.find((p) => p.id === picked?.plan) ?? (fits.length === 1 ? fits[0] : undefined);
       if (!one) {
-        if (!fits.length) return no(`${product.name} has no plan that fits "${l.plan}". It has: ${product.plans.map((p) => p.label).join(", ")}.`);
-        return { ...at, state: "choose", of: "plan", message: several(l.plan, fits.length, `plan of ${product.name}`), choices: fits.slice(0, 12).map((p) => ({ id: p.id, label: p.label })) };
+        if (!product.plans.length) return no(`${product.name} has no plans.`);
+        const message = fits.length ? several(l.plan, fits.length, `plan of ${product.name}`) : `${product.name} has no plan that fits "${l.plan}". Pick one of its plans.`;
+        return { ...at, state: "choose", of: "plan", message, choices: (fits.length ? fits : product.plans).slice(0, 12).map((p) => ({ id: p.id, label: p.label })) };
       }
       plans = [one];
     }

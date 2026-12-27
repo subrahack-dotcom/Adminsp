@@ -56,7 +56,15 @@ it("Bulk update: example, a role switched off, check with good, wrong and unclea
   expect(screen.getByText(/1 change ready, 2 lines need a fix/)).toBeTruthy();
   expect(sent("PUT")).toEqual([]);
 
-  fireEvent.click(line(3).getByRole("button", { name: "CapCut Team" }));
+  // The search inside the line finds any product of the shop, also one the typed words do not fit.
+  fireEvent.click(line(3).getByRole("button", { name: "Search products" }));
+  fireEvent.change(line(3).getByLabelText("Search products for line 3"), { target: { value: "alpha" } });
+  expect(line(3).getByRole("button", { name: "Alpha VPN" })).toBeTruthy();
+  fireEvent.change(line(3).getByLabelText("Search products for line 3"), { target: { value: "team" } });
+  // Offered twice now: among the first matches and as the search result. The search result is the last one.
+  const found = line(3).getAllByRole("button", { name: "CapCut Team" });
+  expect(found).toHaveLength(2);
+  fireEvent.click(found[1]!);
   expect(line(3).getByText("CapCut Team · 7 Days")).toBeTruthy();
   expect(sent("PUT")).toEqual([]);
 
@@ -71,4 +79,9 @@ it("Bulk update: example, a role switched off, check with good, wrong and unclea
   // The Pricing screen under it reads the products again, so the new price is there without a reload.
   expect(listAsks()).toBeGreaterThan(before);
   expect(await within(screen.getByTestId("price-Alpha VPN")).findByText("$3.00")).toBeTruthy();
+  // Clear box empties the typed lines and the checked list.
+  fireEvent.change(box, { target: { value: "alpha | 7 | user=75₹" } });
+  fireEvent.click(screen.getByRole("button", { name: "Clear box" }));
+  expect(box.value).toBe("");
+  expect(screen.queryByTestId("bulk-line-1")).toBeNull();
 });
