@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseBulk, resolveBulk, searchProducts } from "@/lib/bulk-prices";
+import { bulkExample, parseBulk, resolveBulk, searchProducts } from "@/lib/bulk-prices";
 import type { MarginRole, PricedProduct } from "@/lib/margins";
 
 const pct = (value: number) => ({ kind: "pct" as const, value });
@@ -63,7 +63,7 @@ describe("Bulk price update lines (owner's format)", () => {
     expect(parseBulk("# note\n\nalpha | 7 | user=+5%").map((l) => l.n)).toEqual([3]);
   });
   it("words that fit no product whole list the products that hold one of the words", () => {
-    expect(run("capcut gold | 7 | user=+5%")[0]).toMatchObject({ state: "choose", of: "product", pickable: true, choices: [{ id: "p2", label: "CapCut Pro" }, { id: "p3", label: "CapCut Team" }] });
+    expect(run("capcut gold | 7 | user=+5%")[0]).toMatchObject({ state: "choose", of: "product", choices: [{ id: "p2", label: "CapCut Pro" }, { id: "p3", label: "CapCut Team" }] });
   });
   it("words that fit nothing leave the line open for a search, and a product picked from the search is used", () => {
     expect(run("zzz | 7 | user=+5%")[0]).toMatchObject({ state: "choose", of: "product", choices: [] });
@@ -72,5 +72,17 @@ describe("Bulk price update lines (owner's format)", () => {
   });
   it("a plan that fits nothing offers the product's plans", () => {
     expect(run("alpha | 99 | user=+5%")[0]).toMatchObject({ state: "choose", of: "plan", choices: [{ id: "a7", label: "7 Days" }, { id: "a30", label: "1 Month" }] });
+  });
+  it("one product for the whole box: a line starts with the plan, no word is the product's own margin, and its example is all good lines", () => {
+    const alpha = shop[0]!;
+    const one = (text: string) => resolveBulk(parseBulk(text, true), [alpha], defaults, 25, every, {}, alpha);
+    const paths = (text: string) => one(text).map((r) => (r.state === "ok" ? r.changes.map((c) => c.request.path) : r.state));
+    expect(paths("7 | user=75₹\n1m | user=+5%\nuser=+20%")).toEqual([["/margins/plans/a7"], ["/margins/plans/a30"], ["/margins/products/p1"]]);
+    expect(paths("all | user=+5%")).toEqual([["/margins/plans/a7", "/margins/plans/a30"]]);
+    // A line written the long way is refused, not guessed.
+    expect(one("alpha | 7 | user=+5%")[0]).toMatchObject({ state: "error", message: expect.stringContaining("plan | role=value") });
+    expect(one("99 | user=+5%")[0]).toMatchObject({ state: "choose", of: "plan" });
+    expect(parseBulk(bulkExample(true), true).filter((l) => l.error)).toEqual([]);
+    expect(parseBulk(bulkExample(false)).filter((l) => l.error)).toEqual([]);
   });
 });

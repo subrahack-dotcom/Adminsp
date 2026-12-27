@@ -7,28 +7,35 @@ import { MARGIN_ROLES, type MarginRole, type Margins, type PricedPlan, type Pric
 
 export type BulkLine = { n: number; raw: string; product: string; plan: string; asks: PriceAsk[]; error: string };
 export type BulkChange = { title: string; lines: ProposalLine[]; request: Proposal["request"] };
-/** `pickable`: the line names a product, so the admin may search the shop and pick another one for it. */
-export type BulkRow = { n: number; raw: string; pickable: boolean } & (
+export type BulkRow = { n: number; raw: string } & (
   | { state: "ok"; changes: BulkChange[] }
   | { state: "error" | "skip"; message: string }
   | { state: "choose"; of: "product" | "plan"; message: string; choices: { id: string; label: string }[] });
 /** The product or plan the admin picked for a line whose words fit several. */
 export type BulkPicks = Record<number, { product?: string; plan?: string }>;
 
-export const BULK_EXAMPLE = `# = is a selling price, =+ is a margin
-alpha | 7 | user=250₹ | reseller=230₹ | pro=210₹
-# only the bot prices
-alpha | 7 | bot=260₹ | bot_reseller=240₹
-# margins in %, $ or ₹
-alpha | 30 | user=+20% | reseller=+0.50$ | bot=+40₹
-# every plan of a product, one by one
-alpha | all | user=+15%
-# no plan: the product's own margin
-alpha | user=+20% | reseller=+15%
-# back to the margin above
-alpha | 7 | user=clear
-# the default margin for everything
-default | user=+20% | reseller=+12% | pro=+8%`;
+/**
+ * The example lines. `one` (owner's rule 2026-12-27): the product is picked once above the box, so a line starts with the plan;
+ * otherwise every line names its product. `first` and `second` are two plans to write into it.
+ */
+export function bulkExample(one: boolean, product = "alpha", first = "7", second = "30"): string {
+  const p = one ? "" : `${product} | `;
+  return [
+    "# = is a selling price, =+ is a margin",
+    `${p}${first} | user=250₹ | reseller=230₹ | pro=210₹`,
+    "# only the bot prices",
+    `${p}${first} | bot=260₹ | bot_reseller=240₹`,
+    "# margins in %, $ or ₹",
+    `${p}${second} | user=+20% | reseller=+0.50$ | bot=+40₹`,
+    "# every plan of the product, one by one",
+    `${p}all | user=+15%`,
+    "# no plan: the product's own margin",
+    `${p}user=+20% | reseller=+15%`,
+    "# back to the margin above",
+    `${p}${first} | user=clear`,
+    ...(one ? [] : ["# the default margin for everything", "default | user=+20% | reseller=+12% | pro=+8%"]),
+  ].join("\n");
+}
 
 const ROLE_OF: Record<string, MarginRole> = {
   u: "user", user: "user", users: "user", r: "reseller", res: "reseller", reseller: "reseller", p: "pro", pro: "pro", proreseller: "pro", resellerpro: "pro",
@@ -54,8 +61,11 @@ function readValue(role: MarginRole, typed: string): PriceAsk | string {
   return { role, mode: margin ? "margin_fixed" : "selling_price", value, unit: dollars ? "usd" : "inr" };
 }
 
-/** The typed text as lines. Empty lines and lines that start with # are left out; `n` is the line's number in the box. */
-export function parseBulk(text: string): BulkLine[] {
+/**
+ * The typed text as lines. Empty lines and lines that start with # are left out; `n` is the line's number in the box.
+ * `one`: the product is picked above the box, so the only word of a line is its plan, and a line without a word is the product's own margin.
+ */
+export function parseBulk(text: string, one = false): BulkLine[] {
   const out: BulkLine[] = [];
   text.split(/\r?\n/).forEach((raw, index) => {
     const line = raw.trim();
@@ -77,10 +87,10 @@ export function parseBulk(text: string): BulkLine[] {
         if (typeof ask === "string") error ||= ask; else asks.push(ask);
       }
     }
-    if (!error && !words.length) error = "Start the line with a product name, or with default.";
-    if (!error && words.length > 2) error = "Too many parts without =. A line is: product | plan | role=value.";
+    if (!error && !one && !words.length) error = "Start the line with a product name, or with default.";
+    if (!error && words.length > (one ? 1 : 2)) error = `Too many parts without =. A line is: ${one ? "" : "product | "}plan | role=value.`;
     if (!error && !asks.length) error = "Nothing to set. Add for example user=250₹ or user=+20%.";
-    out.push({ n: index + 1, raw: line, product: words[0] ?? "", plan: words[1] ?? "", asks, error });
+    out.push({ n: index + 1, raw: line, product: one ? "" : words[0] ?? "", plan: (one ? words[0] : words[1]) ?? "", asks, error });
   });
   return out;
 }
@@ -138,12 +148,13 @@ export function searchProducts(catalog: readonly PricedProduct[], text: string, 
 /**
  * Every line as what it will do: the requests with their before/after prices, or why not. Roles that are not ticked are left out of a line.
  * Lines are worked out in order, so a default or product margin set higher up is what the lines below it count with.
+ * `only`: every line is for this product (lines read with `parseBulk(text, true)`).
  */
-export function resolveBulk(lines: readonly BulkLine[], catalog: readonly PricedProduct[], defaults: Margins | null, rate: number, roles: ReadonlySet<MarginRole>, picks: BulkPicks = {}): BulkRow[] {
+export function resolveBulk(lines: readonly BulkLine[], catalog: readonly PricedProduct[], defaults: Margins | null, rate: number, roles: ReadonlySet<MarginRole>, picks: BulkPicks = {}, only?: PricedProduct): BulkRow[] {
   let general = defaults;
   const productOwn = new Map<string, Margins | null>(), seen = new Map<string, number>();
   return lines.map((l): BulkRow => {
-    const at = { n: l.n, raw: l.raw, pickable: !l.error && norm(l.product) !== "default" && general !== null };
+    const at = { n: l.n, raw: l.raw };
     const no = (message: string): BulkRow => ({ ...at, state: "error", message });
     if (l.error) return no(l.error);
     const asks = l.asks.filter((a) => roles.has(a.role));
@@ -159,17 +170,17 @@ export function resolveBulk(lines: readonly BulkLine[], catalog: readonly Priced
       for (const c of changes) seen.set(c.request.path, l.n);
       return { ...at, state: "ok", changes };
     };
-    if (norm(l.product) === "default") {
+    if (!only && norm(l.product) === "default") {
       if (l.plan) return no("The default margin has no plan. Write: default | user=+20%.");
       const row = finish([defaultProposal(general, asks, rate)]);
       if (row.state === "ok") general = row.changes[0]?.request.body.margins ?? general;
       return row;
     }
     if (!general) return no("Save the default margin first (a line that starts with default, or the box above).");
-    const products = best(l.product, catalog, (p) => p.name);
+    const products = only ? [] : best(l.product, catalog, (p) => p.name);
     const picked = picks[l.n];
     // A product the admin picked wins, also one found with the search that the typed words do not fit.
-    const found = catalog.find((p) => p.id === picked?.product) ?? (products.length === 1 ? products[0] : undefined);
+    const found = only ?? catalog.find((p) => p.id === picked?.product) ?? (products.length === 1 ? products[0] : undefined);
     if (!found) {
       const part = products.length ? [] : partly(l.product, catalog);
       const message = products.length ? several(l.product, products.length, "product")
@@ -179,6 +190,7 @@ export function resolveBulk(lines: readonly BulkLine[], catalog: readonly Priced
     }
     const product: PricedProduct = productOwn.has(found.id) ? { ...found, margins: productOwn.get(found.id) ?? null } : found;
     if (!l.plan) {
+      // One product for the whole box: its own margin goes on one line only.
       const row = finish([productProposal(product, asks, general, rate)]);
       if (row.state === "ok") productOwn.set(product.id, row.changes[0]?.request.body.margins ?? null);
       return row;

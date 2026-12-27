@@ -21,6 +21,7 @@ const shop = (saved: boolean) => [product("p1", "Alpha VPN", [plan("a7", "7 Days
 const info = { default: { user: pct(10), reseller: pct(10), pro: pct(10), bot: pct(10), bot_reseller: pct(10) }, suggested: null, inrPerUsd: 25, plans: 4, products: 3, productMargins: 0, planMargins: 0, awaiting: 0, autoLoad: { on: false, lastRun: null, note: "" } };
 
 const sent = (method: string, path?: string) => mocks.api.mock.calls.map(([s]) => s.data).filter((d) => d.method === method && (!path || d.path === path));
+const picker = () => within(screen.getByTestId("bulk-product"));
 const line = (n: number) => within(screen.getByTestId(`bulk-line-${n}`));
 
 it("Bulk update: example, a role switched off, check with good, wrong and unclear lines, a pick, and saving only on Apply", async () => {
@@ -28,14 +29,17 @@ it("Bulk update: example, a role switched off, check with good, wrong and unclea
   mocks.api.mockImplementation(async ({ data }) => {
     if (data.method === "PUT") { saved = true; return { ok: true, json: JSON.stringify({ plans: 1, changed: 1, up: 1, down: 0, dry: false }) }; }
     if (data.path === "/margins") return { ok: true, json: JSON.stringify(info) };
-    const rows = shop(saved);
+    const q = (data.query?.["q"] ?? "").toLowerCase();
+    const rows = shop(saved).filter((p) => p.name.toLowerCase().includes(q));
     return { ok: true, json: JSON.stringify({ data: rows, total: rows.length, page: 1, limit: Number(data.query?.["limit"] ?? 20) }) };
   });
   render(<QueryClientProvider client={new QueryClient()}><AdminProvider connected role={ROLE} go={vi.fn()}><PricingPage /></AdminProvider></QueryClientProvider>);
   await screen.findByTestId("price-Alpha VPN");
   const box = screen.getByLabelText<HTMLTextAreaElement>("Bulk price lines");
 
-  // The example is written with a product and a plan of this shop.
+  // Lines that name their product are the second way; the example is written with a product and a plan of this shop.
+  fireEvent.click(screen.getByRole("button", { name: "Many products" }));
+  fireEvent.click(screen.getByRole("button", { name: "Format help" }));
   fireEvent.click(screen.getByRole("button", { name: "Put the example in the box" }));
   expect(box.value).toContain("Alpha VPN | 7 Days | user=250₹ | reseller=230₹ | pro=210₹");
   expect(box.value).toContain("default | user=+20%");
@@ -53,6 +57,8 @@ it("Bulk update: example, a role switched off, check with good, wrong and unclea
   expect(screen.getByTestId("bulk-line-1").textContent).not.toContain("Bot user price");
   expect(screen.getByTestId("bulk-line-2").textContent).toContain("$ or ₹");
   expect(line(3).getByRole("button", { name: "CapCut Pro" })).toBeTruthy();
+  // A line that found its product has no search of its own.
+  expect(line(1).queryByRole("button", { name: /Search|Change/ })).toBeNull();
   expect(screen.getByText(/1 change ready, 2 lines need a fix/)).toBeTruthy();
   expect(sent("PUT")).toEqual([]);
 
@@ -84,4 +90,44 @@ it("Bulk update: example, a role switched off, check with good, wrong and unclea
   fireEvent.click(screen.getByRole("button", { name: "Clear box" }));
   expect(box.value).toBe("");
   expect(screen.queryByTestId("bulk-line-1")).toBeNull();
+});
+
+it("Bulk update for one product: the product is picked once, lines start with the plan, and only that product is read", async () => {
+  mocks.api.mockImplementation(async ({ data }) => {
+    if (data.method === "PUT") return { ok: true, json: JSON.stringify({ plans: 1, changed: 1, up: 1, down: 0, dry: false }) };
+    if (data.path === "/margins") return { ok: true, json: JSON.stringify(info) };
+    const q = (data.query?.["q"] ?? "").toLowerCase();
+    const rows = shop(false).filter((p) => p.name.toLowerCase().includes(q));
+    return { ok: true, json: JSON.stringify({ data: rows, total: rows.length, page: 1, limit: Number(data.query?.["limit"] ?? 20) }) };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><AdminProvider connected role={ROLE} go={vi.fn()}><PricingPage /></AdminProvider></QueryClientProvider>);
+  await screen.findByTestId("price-Alpha VPN");
+  const box = screen.getByLabelText<HTMLTextAreaElement>("Bulk price lines");
+  // One product is the way the section opens in.
+  expect(screen.getByRole("button", { name: "One product" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.change(picker().getByLabelText("Product for all lines"), { target: { value: "cap" } });
+  fireEvent.click(await picker().findByRole("button", { name: "CapCut Team" }));
+  expect(picker().getByText("Plans: 7 Days")).toBeTruthy();
+
+  // Typing after a check takes the checked list away instead of working it out again on every key.
+  fireEvent.change(box, { target: { value: "7 | user=+5%" } });
+  fireEvent.click(screen.getByRole("button", { name: /Check prices/ }));
+  await screen.findByTestId("bulk-line-1");
+  expect(line(1).getByText("CapCut Team · 7 Days")).toBeTruthy();
+  fireEvent.change(box, { target: { value: "7 | user=+5%\nreseller=+2%" } });
+  expect(screen.queryByTestId("bulk-line-1")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: /Check prices/ }));
+  await screen.findByTestId("bulk-line-2");
+  expect(line(2).getByText("CapCut Team · all plans")).toBeTruthy();
+  // No line has a product search, and the whole shop was never read: only this product, by its name.
+  expect(screen.queryByRole("button", { name: "Search products" })).toBeNull();
+  expect(sent("GET", "/margins/products").filter((d) => d.query?.["limit"] === "100").map((d) => d.query?.["q"])).toEqual(["CapCut Team", "CapCut Team"]);
+  expect(sent("PUT")).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: /Apply 2 changes/ }));
+  await screen.findByText("2 changes saved.");
+  expect(sent("PUT").map((d) => [d.path, d.body])).toEqual([
+    ["/margins/plans/t7", { margins: { user: { kind: "pct", value: 5 } } }],
+    ["/margins/products/p3", { margins: { reseller: { kind: "pct", value: 2 } } }],
+  ]);
 });

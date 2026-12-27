@@ -244,7 +244,7 @@ details > summary { cursor: pointer; }
 .bulk-rules code, .bulk-row code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; color: var(--txt); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
 .bulk-help { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card2); color: var(--txt); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bulk-roles { display: flex; flex-wrap: wrap; gap: 8px; }
-textarea.bulk-text { height: 180px; margin-bottom: 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13.5px; line-height: 1.5; white-space: pre; overflow-x: auto; }
+textarea.bulk-text { height: 160px; margin-bottom: 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13.5px; line-height: 1.5; white-space: pre; overflow-x: auto; }
 .bulk-result { margin-top: 12px; }
 .bulk-row { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--line); min-width: 0; }
 .bulk-row > small { color: var(--mut); font-size: 12px; }
@@ -257,6 +257,12 @@ textarea.bulk-text { height: 180px; margin-bottom: 10px; font-family: ui-monospa
 .bulk-row.skip .bulk-msg { color: var(--mut); }
 .bulk-choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .bulk-find { display: grid; gap: 8px; }
+.bulk-one, .bulk-format { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; margin-bottom: 10px; }
+.bulk-one { padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--card2); }
+.bulk-one b, .bulk-one small { display: block; overflow-wrap: anywhere; }
+.bulk-one small { color: var(--mut); font-size: 12.5px; }
+.price-body > .bulk-find { margin-bottom: 10px; }
+.bulk-format code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; color: var(--txt); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
 .bulk-acts { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .bulk-acts .ib { min-height: 44px; }
 .price-plan { display: block; width: 100%; padding: 12px 0; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; text-align: left; }
