@@ -239,6 +239,23 @@ details > summary { cursor: pointer; }
 .price-item > summary .chev { width: 18px; height: 18px; color: var(--mut); transition: transform .18s; }
 .price-item[open] > summary .chev { transform: rotate(180deg); }
 .price-body { padding: 0 14px 14px; }
+/* Bulk update (Pricing): the format help, the typed lines and what each line will do. */
+.bulk-rules { margin: 8px 0; padding: 0; list-style: none; color: var(--mut); font-size: 13px; line-height: 1.9; }
+.bulk-rules code, .bulk-row code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; color: var(--txt); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
+.bulk-help { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card2); color: var(--txt); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bulk-roles { display: flex; flex-wrap: wrap; gap: 8px; }
+textarea.bulk-text { height: 180px; margin-bottom: 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13.5px; line-height: 1.5; white-space: pre; overflow-x: auto; }
+.bulk-result { margin-top: 12px; }
+.bulk-row { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--line); min-width: 0; }
+.bulk-row > small { color: var(--mut); font-size: 12px; }
+.bulk-row b { display: block; }
+.bulk-price { display: block; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.bulk-price strong { color: var(--ok); }
+.bulk-price i { color: var(--mut); font-style: normal; }
+.bulk-msg { display: block; font-size: 13.5px; }
+.bulk-row.error .bulk-msg { color: var(--bad); }
+.bulk-row.skip .bulk-msg { color: var(--mut); }
+.bulk-choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .price-plan { display: block; width: 100%; padding: 12px 0; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; text-align: left; }
 .price-plan .line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
 .price-plan .cost { color: var(--mut); font-size: 13px; font-variant-numeric: tabular-nums; }

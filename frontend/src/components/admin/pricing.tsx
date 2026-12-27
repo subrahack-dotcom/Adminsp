@@ -3,6 +3,7 @@ import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { changeText, inrText, marginDraft, marginForPrice, marginText, MARGIN_ROLES, priceBoxText, readMargin, readMargins, roleMoney, rolePrice, type Margin, type MarginBox, type MarginChange, type MarginDraft, type MarginRole, type Margins, type PricedPlan, type PricedProduct, type PricingInfo } from "@/lib/margins";
 import { ApiError, ListState, Modal, PageHead, Pager, money, useAction, useAdmin, useAdminQuery, useSettled, when, type Paged } from "./core";
+import { BulkPrices } from "./bulk-prices";
 import { Confirm } from "./users";
 
 const PATH = "/margins";
@@ -190,6 +191,7 @@ export function PricingPage() {
         <>
           {d.default ? null : <div className="callout"><b>Set your default margin to start</b><span className="note">Until you save it, today's prices stay as they are{d.awaiting ? ` and ${d.awaiting} loaded product${d.awaiting === 1 ? " is" : "s are"} not on sale` : ""}. Nothing is sold below your cost.</span></div>}
           <DefaultMargins key={d.default ? "saved" : "first"} info={d} />
+          <BulkPrices info={d} sample={rows[0]} />
           <h2 className="sec">Products</h2>
           <div className="tabs" role="group" aria-label="Which products">
             <button className={own ? "" : "on"} aria-pressed={!own} onClick={() => { setOwn(false); setPage(1); }}>All ({d.products})</button>
