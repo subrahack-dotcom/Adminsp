@@ -6,7 +6,11 @@ import { readFetch } from './net.js';
 const FAMGATEWAY = 'https://famgateway.in';
 // A payment check that hangs must not hold up the checks of other payments (bot/runtime.js); it is simply asked again.
 export const CHECK_TIMEOUT_MS = 8000;
-const toPaise = value => (/^\d{1,9}(\.\d{1,2})?$/.test(String(value ?? '')) ? Math.round(Number(value) * 100) : null);
+// The gateway's documentation shows an amount as "499.00", "499" or the number 499.00; all of them are read.
+const toPaise = value => (/^\d{1,9}(\.\d{1,6})?$/.test(String(value ?? '').trim()) ? Math.round(Number(value) * 100) : null);
+const rupeeText = paise => `₹${(Number(paise) / 100).toFixed(2)}`;
+// What the gateway itself said in a failed answer, short and safe to show the bot owner (never the key).
+const saidBy = body => (body && typeof body === 'object' ? [body.code, body.message, body.error].filter(v => typeof v === 'string').join(' · ').replace(/[<>&]/g, '').replace(/\s+/g, ' ').slice(0, 160) : '');
 
 /** Whole minutes until the gateway's "DD-MM-YYYY HH:MM:SS" India time, or 10 when it cannot be read. */
 function minutesLeft(text, now = Date.now()) {
@@ -37,6 +41,7 @@ const DEAD = ['expired', 'cancelled', 'failed'];
  * Reads the gateway's answer about one order. Its documentation shows the order's fields either at the top of the
  * reply or under `data`, with the status in either place, so both are read. 'paid' needs every status in the reply
  * to say so, a bank reference, and the very order that was asked about; anything unreadable is "not paid".
+ * `why` is set only when the gateway says paid and this server still does not accept it, so the owner is told the reason.
  * `amounts` are the amounts the reply names, in paise: the caller compares them with what it asked the customer to pay.
  */
 export function readFamOrder(body, id) {
@@ -47,7 +52,9 @@ export function readFamOrder(body, id) {
   const reference = pick('utr') ?? pick('transaction_id');
   const amounts = [pick('payable_amount'), pick('amount')].map(toPaise).filter(v => v !== null);
   const paid = statuses.length > 0 && statuses.every(s => PAID.includes(s)) && Boolean(reference) && String(pick('order_id') ?? '') === String(id);
-  return { state: paid ? 'paid' : statuses.some(s => DEAD.includes(s)) ? 'expired' : 'pending', amounts, utr: reference ? String(reference).slice(0, 100) : '' };
+  const saysPaid = statuses.length > 0 && statuses.every(s => PAID.includes(s));
+  const why = !saysPaid || paid ? '' : !reference ? 'the gateway says paid but names no bank reference (UTR)' : 'the gateway says paid, but for another order id';
+  return { state: paid ? 'paid' : statuses.some(s => DEAD.includes(s)) ? 'expired' : 'pending', amounts, utr: reference ? String(reference).slice(0, 100) : '', ...(why ? { why } : {}) };
 }
 
 export function createFamGateway(key, fetcher) {
@@ -60,8 +67,10 @@ export function createFamGateway(key, fetcher) {
     // The gateway answers 408 for an order whose time to pay ran out: an ordinary unpaid ending, not a failure.
     if (response.status === 408 && init.method === 'GET') return { status: 'expired' };
     if (response.status === 401 || response.status === 403) throw new GatewayError('bad_key');
+    // The gateway's documentation: an order must not be asked about more often than every 3 seconds, else it answers 429.
+    if (response.status === 429 && init.method === 'GET') throw new GatewayError('limited', 'the gateway asked for slower checks (429)');
     const body = await response.json().catch(() => null);
-    if (!response.ok || !body || typeof body !== 'object') throw new GatewayError(response.status >= 500 ? 'unreachable' : 'bad_reply', `the gateway answered ${response.status}`);
+    if (!response.ok || !body || typeof body !== 'object') { const said = saidBy(body); throw new GatewayError(response.status >= 500 ? 'unreachable' : 'bad_reply', `the gateway answered ${response.status}${said ? `: ${said}` : ''}`); }
     return body;
   }
   return {
@@ -82,10 +91,13 @@ export function createFamGateway(key, fetcher) {
       return { orderId: id, amountPaise: paise, paymentUrl: '', pageUrl: famPayPage(body, id), upiLink: upi, note: '', minutes: minutesLeft(d.expires_at_ist) };
     },
     // 'paid' only when the gateway reports success with a bank reference, for this very order and exactly this amount.
-    async check(id, amountPaise) {
+    async check(id, amountPaise) { return (await this.inspect(id, amountPaise)).state; },
+    // The same check with the reason: `why` says what stopped a payment the gateway calls paid from being accepted.
+    async inspect(id, amountPaise) {
       const seen = readFamOrder(await call(`${FAMGATEWAY}/api/verify-order.php?api_key=${encodeURIComponent(key)}&order_id=${encodeURIComponent(id)}`, { method: 'GET' }, CHECK_TIMEOUT_MS), id);
-      if (seen.state === 'paid') return seen.amounts.includes(Number(amountPaise)) ? 'paid' : 'pending';
-      return seen.state;
+      if (seen.state !== 'paid') return { state: seen.state, why: seen.why ?? '' };
+      if (seen.amounts.includes(Number(amountPaise))) return { state: 'paid', why: '' };
+      return { state: 'pending', why: seen.amounts.length ? `the gateway says ${seen.amounts.map(rupeeText).join(' / ')} was paid, the QR asked for ${rupeeText(amountPaise)}` : 'the gateway says paid but names no amount' };
     },
   };
 }

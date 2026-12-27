@@ -12,7 +12,9 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { PointerLight } from "../components/fx";
+import { LiveWatch } from "../components/live-watch";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { THEME_BAR, THEME_SCRIPT } from "../lib/theme";
 
 function NotFoundComponent() {
   return (
@@ -82,7 +84,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
-      { name: "theme-color", content: "#f6f5fd" },
+      { name: "theme-color", content: THEME_BAR.light },
       { title: "Admin Shops" },
       { name: "description", content: "Sign in to manage shops, products, keys and balances." },
       { property: "og:title", content: "Admin Shops" },
@@ -100,6 +102,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       },
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
     ],
+    // Puts the remembered look on <html> before the first paint, so a dark page never flashes light.
+    scripts: [{ children: THEME_SCRIPT }],
   }),
   shellComponent: RootShell,
   component: RootComponent,
@@ -130,6 +134,7 @@ function RootComponent() {
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
       <Outlet />
       <PointerLight />
+      <LiveWatch />
     </QueryClientProvider>
   );
 }

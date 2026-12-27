@@ -6,6 +6,7 @@ import { Ban, Box, CircleCheck, ClipboardList, Clock3, Coins, CreditCard, FileTe
 import { PAGE_ICONS } from "./page-icons";
 import { PageIcon } from "@/components/icon";
 import { adminApi, portalApi } from "@/lib/admin-auth.functions";
+import { inFlight } from "@/lib/live";
 import { isRecord } from "@/lib/json";
 
 export type PageId =
@@ -65,12 +66,15 @@ export function AdminProvider(props: {
   const call = useCallback(
     async <T,>(method: Method, path: string, options?: { query?: Query; body?: unknown }): Promise<T> => {
       const send = portal ? sendPortal : sendAdmin;
-      const result = await send({ data: { method, path, ...(options?.query ? { query: options.query } : {}), ...(options?.body !== undefined ? { body: options.body } : {}) } });
+      const write = method !== "GET";
+      if (write) inFlight.count += 1;
+      const result = await send({ data: { method, path, ...(options?.query ? { query: options.query } : {}), ...(options?.body !== undefined ? { body: options.body } : {}) } })
+        .finally(() => { if (write) inFlight.count -= 1; });
       if (result.ok) {
         const parsed: T = JSON.parse(result.json);
         return parsed;
       }
-      // The server session ended (expired, password changed, signed out elsewhere): back to sign in.
+      // The server session ended (expired, password changed, signed out elsewhere, maintenance): back to sign in.
       if (result.status === 401) void navigate({ to: "/", replace: true });
       throw new ApiError(result.status, result.error);
     },

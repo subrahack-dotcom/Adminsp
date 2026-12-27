@@ -15,4 +15,6 @@ export default defineConfig({
     // nitro/vite builds from this
     server: { entry: "server" },
   },
+  // One id per build, read by the server (src/lib/admin-session.server.ts): an open page that sees it change reloads itself.
+  vite: { define: { __APP_BUILD__: JSON.stringify(Date.now().toString(36)) } },
 });

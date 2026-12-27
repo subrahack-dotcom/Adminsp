@@ -7,6 +7,7 @@ import { takeBackLimit } from "@/lib/sub-payment";
 import { PRESET_NAME_MAX, changedFromPreset, fillPrices, lowPlans, lowWarning, matchesPlan, presetName, presetPrices, shareCode, type Preset, type SavedPrice } from "@/lib/price-presets";
 import { UserPageHead } from "./user-portal-shared";
 import { SubPaymentCard } from "./user-sub-funds";
+import { SubMarginCard } from "./user-sub-margin";
 
 export type SubSeller = {
   id: string; username: string; status: string; ban_reason?: string | null; balance_cents: string; locked_start_cents?: string;
@@ -331,9 +332,9 @@ export function SubSellerCard({ sub, busy, on }: { sub: SubSeller; busy?: boolea
 type ViewProps = {
   allowed: boolean | undefined; list: SubSellerList | undefined; start: number; mine: string; busy?: boolean | undefined;
   form: { username: string; password: string }; onForm: (form: { username: string; password: string }) => void;
-  onCreate: () => void; onDefaults: () => void; on: SubActions; payment?: ReactNode;
+  onCreate: () => void; onDefaults: () => void; on: SubActions; payment?: ReactNode; margin?: ReactNode;
 };
-export function SubSellersView({ allowed, list, start, mine, busy, form, onForm, onCreate, onDefaults, on, payment }: ViewProps) {
+export function SubSellersView({ allowed, list, start, mine, busy, form, onForm, onCreate, onDefaults, on, payment, margin }: ViewProps) {
   const earned = Number(list?.bonus_cents ?? 0);
   return (
     <>
@@ -349,6 +350,7 @@ export function SubSellersView({ allowed, list, start, mine, busy, form, onForm,
             </div>
             {earned ? null : <p className="ss-text">No bonus yet. It shows up here when a sub-seller buys at a price above yours.</p>}
           </div>
+          {margin}
           <div className="card ss-card">
             <h3><I icon={CircleDollarSign} /> Default price for all sub-sellers</h3>
             <p className="ss-text">Set one price per plan and every sub-seller pays it, unless you give someone a special price. It can't be lower than your own price.</p>
@@ -387,7 +389,7 @@ export function SubSellersPage() {
   const patch = (sub: SubSeller, body: Record<string, unknown>, done: string) => void run(() => call("PATCH", `/sub-sellers/${sub.id}`, { body }), done);
   const on: SubActions = {
     balance: (sub) => openModal(<BalanceModal sub={sub} mine={mine} />),
-    prices: (sub) => openModal(<PricesModal title={`Special prices for ${sub.username}`} intro="Only this sub-seller pays these prices. Not lower than your own price. Empty = default price." path={`/sub-sellers/${sub.id}/prices`} others={(subs.data?.data ?? []).filter((other) => other.id !== sub.id && (other.special_prices ?? 0) > 0)} />),
+    prices: (sub) => openModal(<PricesModal title={`Special prices for ${sub.username}`} intro="Only this sub-seller pays these prices. Not lower than your own price. Empty = default price or default margin." path={`/sub-sellers/${sub.id}/prices`} others={(subs.data?.data ?? []).filter((other) => other.id !== sub.id && (other.special_prices ?? 0) > 0)} />),
     yourPrice: (sub) => patch(sub, { useParentPrice: !sub.use_parent_price }, sub.use_parent_price ? "Your price switched off" : "They now pay your price"),
     ban: (sub) => (sub.status === "banned" ? patch(sub, { status: "active" }, "Sub-seller unbanned") : openModal(<BanModal sub={sub} />)),
     access: (sub) => openModal(<AccessModal sub={sub} />),
@@ -398,8 +400,8 @@ export function SubSellersPage() {
     <>
       <SubSellersView
         allowed={overview.data ? overview.data.can_sub_sellers && !overview.data.parent_id : undefined} list={subs.data} mine={mine} busy={busy}
-        start={overview.data?.settings.subSellerStartBalance ?? 0} form={form} payment={<SubPaymentCard />} onForm={setForm} onCreate={() => void create()} on={on}
-        onDefaults={() => openModal(<PricesModal title="Default price for sub-sellers" intro="Every sub-seller pays this price, unless you give them a special price or switch “Your price” on for them. Not lower than your own price. Empty = normal price." path="/sub-sellers/default-prices" others={(subs.data?.data ?? []).filter((other) => (other.special_prices ?? 0) > 0)} />)}
+        start={overview.data?.settings.subSellerStartBalance ?? 0} form={form} payment={<SubPaymentCard />} margin={<SubMarginCard />} onForm={setForm} onCreate={() => void create()} on={on}
+        onDefaults={() => openModal(<PricesModal title="Default price for sub-sellers" intro="Every sub-seller pays this price, unless you give them a special price or switch “Your price” on for them. Not lower than your own price. Empty = your default margin, or the normal price when you set none." path="/sub-sellers/default-prices" others={(subs.data?.data ?? []).filter((other) => (other.special_prices ?? 0) > 0)} />)}
       />
       <ListState query={subs} empty={!subs.data?.data.length} icon="users" emptyTitle="No sub-sellers yet" />
       <Pager page={page} total={subs.data?.total ?? 0} limit={20} onPage={setPage} />

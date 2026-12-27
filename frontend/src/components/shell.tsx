@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import { LogOut, Menu, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { ThemeToggle } from "./theme-toggle";
 
 export type MenuItem = { id: string; label: string; icon: LucideIcon; badge?: number };
 export type MenuGroup = { title?: string; items: MenuItem[] };
@@ -71,6 +72,7 @@ export function Shell(props: {
               ))}
             </div>
           ))}
+          <ThemeToggle variant="menu" />
           <button className="mi logout" onClick={() => void leave()}><i aria-hidden="true"><LogOut /></i>Logout</button>
         </nav>
         {problem ? <p className="note bad" role="alert">{problem}</p> : null}

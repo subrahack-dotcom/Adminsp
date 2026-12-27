@@ -1,56 +1,16 @@
 import { createServerFn } from "@tanstack/react-start";
 import { redirect } from "@tanstack/react-router";
-import { setResponseHeader, useSession as openSession } from "@tanstack/react-start/server";
+import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { backendFetch, backendUrl } from "./admin-backend.server";
+import { adminSession, backToAdmin, closedForMaintenance, endSession, readLoginStatus } from "./admin-session.server";
 import { readBan } from "./ban";
 import { clientDevice } from "./client-device.server";
 import { jsonRecord } from "./json";
 import { watermark } from "./watermark.server";
 
-// token is the owner's API server session; it stays inside the encrypted cookie and never reaches browser code.
-// admin: set only while the main admin looks at one user's dashboard through Secure Access; it keeps the admin's own
-// session aside so "Return to admin" (or the end of the short access session) brings it back.
-type AdminSession = { unlocked?: boolean; token?: string; username?: string; role?: string; admin?: { token: string; username: string } | null };
-
-/** How long a sign-in lasts without pressing Logout. The API server keeps its own session for the same 7 days (SESSION_MS in server/src/auth.js). */
-export const SESSION_DAYS = 7;
-function getSessionConfig() {
-  return {
-    password: process.env["SESSION_SECRET"]!,
-    name: "admin-shops-session",
-    maxAge: 60 * 60 * 24 * SESSION_DAYS,
-    // On Vercel the site is opened directly, so the cookie is never sent from other sites. The Lovable preview runs inside a frame and needs "none".
-    cookie: { httpOnly: true, secure: true, sameSite: process.env["VERCEL"] ? ("lax" as const) : ("none" as const), path: "/" },
-  };
-}
-const adminSession = () => openSession<AdminSession>(getSessionConfig());
-// Written out instead of `typeof adminSession`: a type that names the function keeps its server-only import in the browser bundle.
-type OpenSession = { data: AdminSession; update: (data: AdminSession) => Promise<unknown> };
-/** Ends a Secure Access view: the cookie holds the admin's own session again. False when there was none to go back to. */
-async function backToAdmin(session: OpenSession): Promise<boolean> {
-  const own = session.data.admin;
-  if (!own) return false;
-  await session.update({ unlocked: true, token: own.token, username: own.username, role: "admin", admin: null });
-  return true;
-}
-
 // banned: the right password of a banned account; `reason` is what the admin (or the seller, for a sub-seller) wrote.
 type UnlockResult = { ok: true } | { ok: false; twoFactor?: true; maintenance?: true; banned?: true; reason?: string; error?: string };
-
-// The maintenance notice is public and changes rarely: reuse it for a few seconds and never let a slow Railway answer
-// hold the sign-in page or dashboard open for long (the server still enforces maintenance at sign-in).
-let statusCache: { at: number; value: { maintenance: boolean; message: string } } | null = null;
-async function readLoginStatus(): Promise<{ maintenance: boolean; message: string }> {
-  if (statusCache && Date.now() - statusCache.at < 15000) return statusCache.value;
-  const result = await backendFetch("/api/auth/status", { method: "GET", timeoutMs: 2500 });
-  if (!result.ok) return statusCache?.value ?? { maintenance: false, message: "" };
-  const body = jsonRecord(result.json);
-  const message = body["message"];
-  const value = { maintenance: Boolean(body["maintenance"]), message: typeof message === "string" ? message : "" };
-  statusCache = { at: Date.now(), value };
-  return value;
-}
 
 // Public maintenance state for the sign-in pages; contains only the admin's public notice.
 export const getLoginStatus = createServerFn({ method: "GET" }).handler(async () => readLoginStatus());
@@ -163,10 +123,7 @@ export const getAdminDashboardData = createServerFn({ method: "GET" }).handler(a
   const role = session.data.role ?? "admin";
   const user = role === "user";
   // Shop users and managers are signed out while maintenance is on; only the main admin stays.
-  if (role !== "admin" && session.data.token && (await readLoginStatus()).maintenance) {
-    if (!(await backToAdmin(session))) await session.clear();
-    throw redirect({ to: "/" });
-  }
+  if (await closedForMaintenance(session)) throw redirect({ to: "/" });
   return {
     title: "Admin Shops",
     name,
@@ -181,6 +138,9 @@ export const getAdminDashboardData = createServerFn({ method: "GET" }).handler(a
     apiBase: `${(process.env["BACKEND_URL"] ?? "").replace(/\/+$/, "")}/api/v1`,
   };
 });
+
+// Status 401 tells the open dashboard to go back to the sign-in page, which shows the maintenance notice.
+const MAINTENANCE = "The shop is under maintenance.";
 
 // Every dashboard read and write goes through here: the session is checked, then the call is passed to the API server.
 export const adminApi = createServerFn({ method: "POST" })
@@ -200,6 +160,7 @@ export const adminApi = createServerFn({ method: "POST" })
     if (!session.data.unlocked) return { ok: false, status: 401, error: "Sign in again." };
     if (session.data.role === "user") return { ok: false, status: 403, error: "Admin account required." };
     if (!session.data.token) return { ok: false, status: 503, error: "The server is not connected yet." };
+    if (await closedForMaintenance(session)) return { ok: false, status: 401, error: MAINTENANCE };
     const search = data.query && Object.keys(data.query).length ? `?${new URLSearchParams(data.query).toString()}` : "";
     const result = await backendFetch(`/api/admin${data.path}${search}`, {
       method: data.method,
@@ -208,6 +169,7 @@ export const adminApi = createServerFn({ method: "POST" })
     });
     if (result.ok) return { ok: true, json: result.json };
     if (result.status === 401) await session.clear();
+    if (result.status === 503 && (await closedForMaintenance(session, true))) return { ok: false, status: 401, error: result.error };
     return { ok: false, status: result.status, error: result.error };
   });
 
@@ -227,6 +189,7 @@ export const portalApi = createServerFn({ method: "POST" })
     if (!session.data.unlocked) return { ok: false, status: 401, error: "Sign in again." };
     if (session.data.role !== "user") return { ok: false, status: 403, error: "User account required." };
     if (!session.data.token) return { ok: false, status: 503, error: "The server is not connected yet." };
+    if (await closedForMaintenance(session)) return { ok: false, status: 401, error: MAINTENANCE };
     const search = data.query && Object.keys(data.query).length ? `?${new URLSearchParams(data.query).toString()}` : "";
     const result = await backendFetch(`/api/me${data.path}${search}`, {
       method: data.method,
@@ -235,6 +198,8 @@ export const portalApi = createServerFn({ method: "POST" })
     });
     if (result.ok) return { ok: true, json: result.json };
     // A Secure Access session lasts an hour; when it ends the admin's own session comes back instead of a sign-out.
-    if (result.status === 401 && !(await backToAdmin(session))) await session.clear();
+    if (result.status === 401) await endSession(session);
+    // The API server refuses shop users during maintenance: check now, not from the few-second-old copy.
+    if (result.status === 503 && (await closedForMaintenance(session, true))) return { ok: false, status: 401, error: result.error };
     return { ok: false, status: result.status, error: result.error };
   });

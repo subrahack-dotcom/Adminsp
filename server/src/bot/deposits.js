@@ -62,6 +62,19 @@ const PROBLEM_LINES = {
   bad_reply: 'The payment gateway sent a reply that could not be read',
   busy: 'The payment gateway has too many unpaid orders for this amount',
 };
+// Why a waiting payment could not be confirmed, as the bot admin's alert says it.
+const CHECK_LINES = {
+  bad_key: 'The payment gateway rejected your API key when this payment was checked',
+  bad_reply: 'The payment gateway refused the question about this payment',
+  unreachable: 'The payment gateway did not answer when this payment was checked',
+};
+// One line in the server log per payment and reason, not one per check.
+const logged = new Map();
+function logOnce(id, line) {
+  if (logged.get(id) === line) return;
+  if (logged.size > 2000) logged.clear();
+  logged.set(id, line); console.error(line);
+}
 // The same customer hitting the same problem again within five minutes is one alert, not one per tap.
 const problemAlert = (pool, bot, user, amountPaise, problem, detail, note) => (PROBLEM_LINES[problem]
   ? queueAlert(pool, bot.id, 'pay_error', `${user.tg_user_id}:${problem}:${Math.floor(Date.now() / 300000)}`, user.tg_user_id, { amount_paise: amountPaise, problem: PROBLEM_LINES[problem], detail, note }) : 0);
@@ -131,6 +144,10 @@ export async function creditDeposit(pool, id) {
  * Money is added only when the gateway reports this very order as paid with exactly this amount, and only once.
  * `closed` is true the one time a waiting payment runs out, so the customer is told exactly once.
  * An expired payment is still asked about for LATE_MINUTES: a customer who paid that QR late is not left without money.
+ * Owner's report (2026-12-27): a customer paid a QR and heard nothing. A payment the gateway could not confirm or deny by the
+ * time its QR ran out is never closed as "unpaid" and never left silent: `stuck` is true once, so the customer is told it is
+ * still being checked, the reason goes to the server log and the bot admin, and the payment keeps being asked about.
+ * `limited` is true when the gateway asked for slower checks.
  */
 export async function checkDeposit(pool, fetcher, bot, deposit) {
   if (deposit.status !== 'pending' && deposit.status !== 'expired') return { state: deposit.status, credited: false };
@@ -147,13 +164,37 @@ export async function checkDeposit(pool, fetcher, bot, deposit) {
   if (kind !== depositGateway(bot)) return waiting ? close() : { state: 'expired', credited: false };
   if (!waiting && !(late <= LATE_MINUTES * 60000)) return { state: 'expired', credited: false };
   const key = gatewayKey(bot.settings, kind);
-  let seen = 'pending';
-  if (key) { try { seen = await gatewayFor(kind, key, fetcher).check(deposit.gateway_order_id, deposit.amount_paise); } catch { seen = 'unknown'; } }
-  // The gateway did not answer about a payment that is still waiting: the bot admin is told once for that payment.
-  if (seen === 'unknown' && waiting) await queueAlert(pool, deposit.bot_id, 'pay_error', `check:${deposit.id}`, deposit.tg_user_id, { ...about, problem: 'The payment gateway did not answer when this payment was checked', note: deposit.plan_id ? 'Plan purchase' : '' });
+  let seen = 'pending'; let why = ''; let failed = null;
+  if (key) {
+    const gateway = gatewayFor(kind, key, fetcher);
+    try {
+      const got = gateway.inspect ? await gateway.inspect(deposit.gateway_order_id, deposit.amount_paise) : { state: await gateway.check(deposit.gateway_order_id, deposit.amount_paise) };
+      seen = got.state; why = got.why ?? '';
+    } catch (error) { seen = 'unknown'; failed = error instanceof PanelPayError ? error : new PanelPayError('unreachable', String(error?.message ?? '').slice(0, 160)); }
+  }
+  const note = deposit.plan_id ? 'Plan purchase' : '';
+  const limited = failed?.code === 'limited';
+  if (failed) logOnce(deposit.id, `bot_deposit_check_unanswered ${deposit.id} ${kind} ${deposit.gateway_order_id} ${failed.code} ${failed.detail}`);
+  // The gateway did not answer about a payment that is still waiting: the bot admin is told once for that payment, with the reason.
+  if (failed && waiting && !limited) await queueAlert(pool, deposit.bot_id, 'pay_error', `check:${deposit.id}`, deposit.tg_user_id, { ...about, problem: CHECK_LINES[failed.code] ?? CHECK_LINES.unreachable, detail: failed.detail, note });
+  // The gateway calls it paid and this server does not accept it: the reason is written down and the bot admin is told once.
+  if (why) {
+    logOnce(deposit.id, `bot_deposit_unmatched ${deposit.id} ${kind} ${deposit.gateway_order_id} ${why}`);
+    await queueAlert(pool, deposit.bot_id, 'pay_error', `match:${deposit.id}`, deposit.tg_user_id, { ...about, problem: 'The gateway reports this payment as paid, but it could not be matched, so nothing was added. Check it in your gateway account.', detail: why, note });
+  }
   if (seen === 'paid') { const done = await creditDeposit(pool, deposit.id); return { state: 'paid', credited: done.credited, wallet: done.wallet }; }
-  // An unanswered check does not close a payment for a full day: the customer may have paid.
-  if (waiting && (seen === 'expired' || (seen === 'pending' && late > CLOSE_AFTER_MS) || late > 24 * 3600000)) return close();
+  // A check that gave no clear "not paid" does not close a payment for a full day: the customer may have paid.
+  const unsure = seen === 'unknown' || Boolean(why);
+  if (waiting && (seen === 'expired' || (!unsure && late > CLOSE_AFTER_MS) || late > 24 * 3600000)) {
+    const done = await close();
+    // A customer who was told "still being checked" is not told "nothing was charged" a day later.
+    return deposit.told_at ? { ...done, closed: false } : done;
+  }
+  // The QR ran out and it is still not known whether it was paid: the customer is told once.
+  if (waiting && unsure && late > CLOSE_AFTER_MS) {
+    const told = await pool.query('UPDATE bot_deposits SET told_at=now(),checked_at=now() WHERE id=$1 AND told_at IS NULL RETURNING id', [deposit.id]);
+    return { state: deposit.status, credited: false, stuck: told.rowCount > 0, limited };
+  }
   await pool.query('UPDATE bot_deposits SET checked_at=now() WHERE id=$1', [deposit.id]);
-  return { state: deposit.status, credited: false };
+  return { state: deposit.status, credited: false, limited };
 }

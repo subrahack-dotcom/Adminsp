@@ -10,7 +10,8 @@ vi.mock("@tanstack/react-start", () => ({
 vi.mock("@tanstack/react-router", () => ({ redirect: (to: unknown) => to }));
 vi.mock("@tanstack/react-start/server", () => ({ setResponseHeader: vi.fn(), useSession: mocks.session }));
 vi.mock("@/lib/admin-backend.server", () => ({ backendUrl: () => "https://server.example", backendFetch: mocks.fetch }));
-import { getSignInPage, SESSION_DAYS } from "@/lib/admin-auth.functions";
+import { getSignInPage } from "@/lib/admin-auth.functions";
+import { SESSION_DAYS } from "@/lib/admin-session.server";
 
 afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
 const page = () => getSignInPage();

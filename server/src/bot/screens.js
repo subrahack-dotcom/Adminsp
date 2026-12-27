@@ -331,6 +331,13 @@ export function depositExpiredMessage(deposit) {
   return { text, keyboard: [[deposit.plan_id ? green('Shop Now', 'shop') : green('Add Balance', 'addbal')], BACK_MENU] };
 }
 
+// Told once, when a QR ran out and the gateway could not yet say whether it was paid (see checkDeposit).
+export function depositCheckingMessage(deposit) {
+  const text = [header('⏳', 'PAYMENT BEING CHECKED'), '', 'This QR has closed, and your payment could not be confirmed yet.',
+    `<b>If you already paid, do not pay again.</b> Your ${deposit.plan_id ? 'order' : 'balance'} arrives here by itself as soon as the payment is confirmed.`, 'If you did not pay, ignore this message and start again.'].join('\n');
+  return { text, keyboard: [BACK_MENU] };
+}
+
 // Shows one payment to the customer: the UPI QR to scan, or a Pay Now link when the gateway gave no UPI link.
 // Owner's rule (2026-12-22): the button below shows only while the bot owner's "Pay by link button" switch in Payment is on.
 // Owner's rule (2026-12-21): under the QR sits one "Pay by link" button: the gateway's own payment page when it has one, else this

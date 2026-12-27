@@ -200,3 +200,16 @@ test('Secure Access: a one-time ticket opens the user\'s dashboard for the main 
   const log = (await h.pool.query("SELECT action,actor FROM admin_logs WHERE action LIKE 'secure_access%' ORDER BY id")).rows;
   assert.deepEqual(log.slice(0, 2), [{ action: 'secure_access', actor: 'admin' }, { action: 'secure_access_open', actor: 'admin' }]);
 });
+
+test('maintenance locks managers out as well as shop users; the main admin keeps working', async () => {
+  const h = await harness();
+  await write(h.agent, 'post', '/api/admin/managers', { username: 'helper', password: 'manager-pass-1' }).expect(201);
+  await h.pool.query("UPDATE managers SET permissions='[\"users\"]' WHERE username='helper'");
+  const manager = await signIn(h.api, 'helper', 'manager-pass-1');
+  await manager.get('/api/admin/users').expect(200);
+  await write(h.agent, 'put', '/api/admin/settings', { maintenance_on: true, maintenance_message: 'Back soon' }).expect(200);
+  assert.equal((await manager.get('/api/admin/users').expect(503)).body.error, 'Back soon');
+  await h.agent.get('/api/admin/users').expect(200);
+  await write(h.agent, 'put', '/api/admin/settings', { maintenance_on: false }).expect(200);
+  await manager.get('/api/admin/users').expect(200);
+});

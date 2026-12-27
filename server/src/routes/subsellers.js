@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
+import { marginSchema } from '../margins.js';
 import { pricing } from '../pricing.js';
 import { freeName, matchShared, readShareCode, relinkPresetPrices, shareInput, sharedPrices, withCodes } from '../preset-share.js';
 import { ownPrices, tellPriceChange } from '../shop-news.js';
@@ -75,9 +76,21 @@ export function subSellersRouter(pool) {
     const bonus = await pool.query('SELECT COALESCE(sum(bonus_cents),0) AS earned FROM key_sales WHERE bonus_user_id=$1', [me]);
     const sold = await pool.query('SELECT count(*) AS total FROM key_sales s JOIN users u ON u.id=s.user_id WHERE u.parent_id=$1', [me]);
     res.json({ ...paged(result.rows.map(row => ({ ...row, keys: Number(row.keys), special_prices: Number(row.special_prices) })), count, p),
-      max: MAX_SUB_SELLERS, bonus_cents: String(bonus.rows[0].earned), sub_keys: Number(sold.rows[0].total) });
+      max: MAX_SUB_SELLERS, margin: req.me.sub_margin ?? null, bonus_cents: String(bonus.rows[0].earned), sub_keys: Number(sold.rows[0].total) });
   });
   subPaymentSettingsRoutes(router, pool);
+  // One default margin for all sub-sellers (owner's rule 2026-12-27): a percentage or a fixed amount in dollars, added to the
+  // seller's own price on every product. A special price or a default price for a plan still wins; null removes the margin.
+  router.get('/default-margin', async (req, res) => res.json({ margin: req.me.sub_margin ?? null }));
+  router.put('/default-margin', async (req, res) => {
+    const { margin } = z.object({ margin: marginSchema.nullable() }).strict().parse(req.body);
+    await transaction(pool, async client => {
+      const subs = (await client.query('SELECT * FROM users WHERE parent_id=$1 ORDER BY id FOR UPDATE', [req.me.id])).rows;
+      await tellSubs(client, subs, null, () => client.query('UPDATE users SET sub_margin=$2::jsonb,updated_at=now() WHERE id=$1', [req.me.id, margin === null ? null : JSON.stringify(margin)]));
+      await audit(client, req, 'sub_default_margin', 'user', req.me.id, { margin });
+    });
+    res.json({ margin });
+  });
   router.get('/default-prices', async (req, res) => res.json({ data: await listPrices(pool, req.me, 'sub_default_prices', req.me.id) }));
   router.put('/default-prices', async (req, res) => {
     const { prices } = pricesSchema.parse(req.body);

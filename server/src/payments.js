@@ -199,7 +199,8 @@ export function paymentsRouter(pool, { fetcher = fetch, env = process.env } = {}
     const id = idSchema.parse(req.params.id);
     let order = one(await pool.query('SELECT * FROM payment_orders WHERE id=$1 AND user_id=$2', [id, req.admin.id]));
     const recent = Date.now() - new Date(order.created_at).getTime() < 24 * 3600000;
-    const due = !order.checked_at || Date.now() - new Date(order.checked_at).getTime() > 1500;
+    // The gateway's own rule: an order is asked about at most every 3 seconds (faster asking is answered 429), however often the pay screen asks us.
+    const due = !order.checked_at || Date.now() - new Date(order.checked_at).getTime() > 3000;
     if (order.status !== 'paid' && gateway.ready && recent && due) order = await checkOrder(pool, gateway, order);
     const balance = one(await pool.query('SELECT balance_cents FROM users WHERE id=$1', [req.admin.id])).balance_cents;
     res.json(view(order, balance));

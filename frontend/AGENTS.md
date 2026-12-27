@@ -31,6 +31,8 @@ use the editor.
 ## Project architecture
 - The website (TanStack Start) sits at the project root; the API server (plain Node + Express + PostgreSQL, with the Telegram bot runtime) sits in `server/` and is deployed outside Lovable (Railway). Why: the server needs a long-running process; Lovable builds and publishes only the root.
 - The website reaches the API server only from server functions via `BACKEND_URL` (`src/lib/admin-backend.server.ts`); the browser session is an encrypted HTTP-only cookie keyed by `SESSION_SECRET`. Why: backend tokens must never reach browser code.
+- An open page asks `GET /api/live` (`src/routes/api/live.ts` -> `readLive` in `src/lib/admin-session.server.ts`) every minute: it leaves the dashboard when the sign-in ended (API server 401, or maintenance for anyone but the main admin) and reloads when the build id (`__APP_BUILD__`, set in `vite.config.ts`) changes. It is a plain address, not a server function. Why: a page opened before a release must still be able to ask the new one.
+- Every path that reads the cookie session for a dashboard (loader, `adminApi`, `portalApi`, `readLive`) calls `closedForMaintenance`; the API server enforces the same in `server/src/app.js`. Why: maintenance must sign out shop users and managers who are already inside, not only block new sign-ins.
 - Never write the backend's address in any file (code, tests, docs); it comes only from `BACKEND_URL`. Why: the owner's backend address changes often.
 - Never edit a committed file in `server/src/db/migrations/`; add a new numbered file. Why: the server checks each file's checksum at start.
 - Lint with Oxlint (`oxlint.config.ts`); `server/**` is excluded and has its own tests (`node --test` in `server/`, needs a real Postgres).

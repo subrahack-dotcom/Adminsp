@@ -23,7 +23,8 @@
  * The @theme inline block maps CSS custom properties to Tailwind utility
  * classes (e.g. --color-primary -> bg-primary, text-primary).
  *
- * The shop has one bright, colourful look (white cards on a tinted canvas; the effects are in src/styles/cyber.css), so :root holds the only set of values (oklch).
+ * The shop has two colourful looks: the bright one in :root (white cards on a tinted canvas) and a soft dark one in .dark (one indigo-violet family, never black).
+ * The effects are in src/styles/cyber.css; src/lib/theme.ts puts .dark on <html>. A new token gets a value in both blocks.
  * All colors MUST use oklch format.
  *
  * To add a new semantic color:
@@ -76,6 +77,7 @@
   --color-warning: var(--warning);
   --color-violet: var(--violet);
   --color-pink: var(--pink);
+  --color-aqua: var(--aqua);
   --font-display: "Chakra Petch", "Hanken Grotesk", "Noto Sans Devanagari", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
   --font-sans: "Hanken Grotesk", "Noto Sans Devanagari", system-ui, sans-serif;
@@ -145,6 +147,59 @@
   --glow: 0 0 0 1px color-mix(in oklab, var(--acc) 45%, transparent), 0 0 22px -4px color-mix(in oklab, var(--acc) 45%, transparent);
   --glow-soft: 0 0 26px -10px color-mix(in oklab, var(--acc) 55%, transparent);
   --cut: 4px 16px 4px 16px;
+  --aqua: oklch(0.56 0.12 215);
+  /* Card face and its lit top edge; the page backdrop (colour blooms) and grid lines drawn by src/styles/cyber.css. */
+  --face: linear-gradient(160deg, color-mix(in oklab, var(--card) 92%, var(--acc)), var(--card) 42%, color-mix(in oklab, var(--card) 86%, var(--bg)));
+  --edge: oklch(1 0 0 / 5%);
+  --blooms:
+    radial-gradient(60vmax 44vmax at 8% -8%, color-mix(in oklab, var(--acc) 17%, transparent), transparent 62%),
+    radial-gradient(56vmax 46vmax at 104% 104%, color-mix(in oklab, var(--acc2) 20%, transparent), transparent 60%),
+    radial-gradient(40vmax 30vmax at 96% 4%, color-mix(in oklab, var(--hot) 15%, transparent), transparent 60%);
+  --grid-line: color-mix(in oklab, var(--acc) 7%, transparent);
+  /* Filled buttons and badges, and the text on them. */
+  --fill: var(--grad);
+  --fill-bad: linear-gradient(120deg, var(--bad), var(--hot));
+  --on-fill: var(--primary-foreground);
+  --grid-lines: linear-gradient(var(--grid-line) 1px, transparent 1px) 0 0 / 44px 44px, linear-gradient(90deg, var(--grid-line) 1px, transparent 1px) 0 0 / 44px 44px;
+}
+
+/* Soft dark: one indigo-violet family, never black. Every surface shares hue 277-278 and steps up in lightness (page < field < card < pop-up); the accents (blue, violet, pink, aqua) and the status colours sit at one brightness so they read as a set. Bright accents are for text, lines and glows; filled buttons use the deeper --fill with light text. */
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.3 0.075 277);
+  --foreground: oklch(0.97 0.012 285);
+  --card: oklch(0.36 0.082 278);
+  --popover: oklch(0.39 0.085 278);
+  --primary: oklch(0.8 0.125 262);
+  --primary-foreground: oklch(0.2 0.06 275);
+  --secondary: oklch(0.415 0.082 278);
+  --muted: oklch(0.415 0.082 278);
+  --muted-foreground: oklch(0.83 0.04 282);
+  --accent: oklch(0.46 0.1 280);
+  --destructive: oklch(0.77 0.14 15);
+  --destructive-foreground: oklch(0.2 0.05 20);
+  --border: oklch(0.47 0.085 278);
+  --input: oklch(0.57 0.09 278);
+  --success: oklch(0.83 0.13 165);
+  --warning: oklch(0.86 0.11 82);
+  --violet: oklch(0.79 0.135 300);
+  --pink: oklch(0.81 0.125 345);
+  --aqua: oklch(0.84 0.095 205);
+  --field: oklch(0.32 0.075 277);
+  --veil: oklch(0.18 0.07 277 / 62%);
+  --shade: oklch(0.17 0.09 277 / 60%);
+  --dent: oklch(0.17 0.07 277 / 32%);
+  --shadow-pop: 0 18px 50px -14px oklch(0.15 0.09 277 / 70%);
+  --edge: oklch(1 0 0 / 10%);
+  --fill: linear-gradient(120deg, oklch(0.54 0.2 264), oklch(0.54 0.22 297) 55%, oklch(0.57 0.2 340));
+  --fill-bad: linear-gradient(120deg, oklch(0.56 0.2 22), oklch(0.57 0.2 350));
+  --on-fill: oklch(0.985 0.01 285);
+  --blooms:
+    radial-gradient(60vmax 44vmax at 6% -6%, color-mix(in oklab, var(--acc) 24%, transparent), transparent 62%),
+    radial-gradient(56vmax 46vmax at 104% 104%, color-mix(in oklab, var(--acc2) 24%, transparent), transparent 60%),
+    radial-gradient(40vmax 30vmax at 98% 2%, color-mix(in oklab, var(--hot) 13%, transparent), transparent 60%),
+    linear-gradient(170deg, oklch(0.31 0.085 266), oklch(0.3 0.075 277) 50%, oklch(0.31 0.09 298));
+  --grid-line: color-mix(in oklab, var(--acc) 5%, transparent);
 }
 
 @layer base {

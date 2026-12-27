@@ -62,7 +62,7 @@ test('paying $3 with balance at 25 rupees per dollar asks for 300 rupees and add
   assert.equal((await as.get(`/api/me/payments/${order.id}`).expect(200)).body.status, 'pending');
   assert.equal((await as.get('/api/me/overview').expect(200)).body.balance_cents, '0');
   Object.assign(gw.orders.get('fg_TEST1'), { status: 'success', utr: '428712345678' });
-  await new Promise(r => setTimeout(r, 2600));
+  await new Promise(r => setTimeout(r, 3200));
   const paid = (await as.get(`/api/me/payments/${order.id}`).expect(200)).body;
   assert.equal(paid.status, 'paid'); assert.equal(paid.balance_cents, '1200');
   await as.get(`/api/me/payments/${order.id}`).expect(200);
@@ -102,7 +102,7 @@ test('a cancelled order adds nothing unless the gateway later confirms the money
   assert.equal((await as.post(`/api/me/payments/${order.id}/cancel`).expect(200)).body.status, 'cancelled');
   assert.equal((await as.get(`/api/me/payments/${order.id}`).expect(200)).body.balance_cents, '0');
   Object.assign(gw.orders.get('fg_TEST1'), { status: 'success', utr: '999988887777' });
-  await new Promise(r => setTimeout(r, 2600));
+  await new Promise(r => setTimeout(r, 3200));
   assert.equal((await as.get(`/api/me/payments/${order.id}`).expect(200)).body.balance_cents, '2000');
 });
 

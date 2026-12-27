@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { THEME_EVENT } from "@/lib/theme";
 
 const LIT = ".card, .sub, .kpi, .bh, .price-item, .stc, .cmode, .cbox, .ptab";
 
@@ -39,7 +40,11 @@ export function CodeRain() {
     if (!canvas || !ctx) return;
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const style = getComputedStyle(document.documentElement);
-    const colors = [style.getPropertyValue("--acc").trim(), style.getPropertyValue("--acc2").trim(), style.getPropertyValue("--hot").trim()];
+    let colors: string[] = [];
+    // Read again when the look changes (light / dark), so the falling code keeps the page's colours.
+    const paint = () => { colors = [style.getPropertyValue("--acc").trim(), style.getPropertyValue("--acc2").trim(), style.getPropertyValue("--hot").trim()]; };
+    paint();
+    window.addEventListener(THEME_EVENT, paint);
     const size = 16;
     let drops: number[] = [];
     const fit = () => {
@@ -66,7 +71,7 @@ export function CodeRain() {
     };
     if (still) { for (let i = 0; i < 60; i++) draw(); } else timer = window.setInterval(() => { if (!document.hidden) draw(); }, 80);
     window.addEventListener("resize", fit);
-    return () => { window.clearInterval(timer); window.removeEventListener("resize", fit); };
+    return () => { window.clearInterval(timer); window.removeEventListener("resize", fit); window.removeEventListener(THEME_EVENT, paint); };
   }, []);
   return <canvas ref={ref} className="login-fx" aria-hidden="true" />;
 }

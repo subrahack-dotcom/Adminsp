@@ -1,3 +1,4 @@
+import { ThemeToggle } from "./theme-toggle";
 import { formText } from "@/lib/json";
 import { useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
@@ -98,6 +99,7 @@ export function LoginPage({ mode, message }: { mode: LoginMode; message: string 
   return (
     <main className="login">
       <CodeRain />
+      <ThemeToggle variant="icon" />
       <div className="login-card">
         <div className="login-hud" aria-hidden="true"><span>Secure access</span><span>Console</span></div>
         <BrandMark />

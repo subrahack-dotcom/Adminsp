@@ -179,3 +179,38 @@ test('every preset has a code: whoever pastes it gets a copy of their own, and t
   await as.delete(`/api/me/sub-sellers/presets/${preset.id}`).expect(204);
   await taker.post('/api/me/sub-sellers/presets/import', { code }).expect(404);
 });
+
+test('one default margin, a percentage or dollars, prices every product for all sub-sellers', async () => {
+  const { as, kid, child, plan, agent } = await family();
+  await createProduct(agent, { price: '2.00', keys: ['S-1'], name: 'Second Product' });
+  const prices = async () => Object.fromEntries((await kid.get('/api/me/catalog').expect(200)).body.data.map(p => [p.name, p.plans[0].price_cents]));
+  assert.deepEqual((await as.get('/api/me/sub-sellers/default-margin').expect(200)).body, { margin: null });
+  // A margin is never negative and a percentage stops at 1000%.
+  await as.put('/api/me/sub-sellers/default-margin', { margin: { kind: 'pct', value: -1 } }).expect(400);
+  await as.put('/api/me/sub-sellers/default-margin', { margin: { kind: 'pct', value: 1001 } }).expect(400);
+  // 10% on the seller's own price, on every product.
+  await as.put('/api/me/sub-sellers/default-margin', { margin: { kind: 'pct', value: 10 } }).expect(200);
+  assert.deepEqual(await prices(), { 'Test Product': 550, 'Second Product': 220 });
+  assert.deepEqual((await as.get('/api/me/sub-sellers').expect(200)).body.margin, { kind: 'pct', value: 10 });
+  // A fixed amount in dollars replaces it: there is only one default margin.
+  await as.put('/api/me/sub-sellers/default-margin', { margin: { kind: 'fixed', value: 0.75 } }).expect(200);
+  assert.deepEqual(await prices(), { 'Test Product': 575, 'Second Product': 275 });
+  // The sale charges that price and the margin is the seller's bonus.
+  await as.post(`/api/me/sub-sellers/${child.id}/balance`, { amount: '10', direction: 'give' }).expect(200);
+  const bought = (await kid.post('/api/me/purchase', { planId: plan.id }).expect(201)).body;
+  assert.equal(bought.price_cents, 575);
+  assert.equal((await as.get('/api/me/sub-sellers').expect(200)).body.bonus_cents, '75');
+  // A default price for one plan beats the margin, a special price beats both, and "Your price" has no margin.
+  await as.put('/api/me/sub-sellers/default-prices', { prices: [{ planId: plan.id, price: '6.50' }] }).expect(200);
+  assert.deepEqual(await prices(), { 'Test Product': 650, 'Second Product': 275 });
+  await as.put(`/api/me/sub-sellers/${child.id}/prices`, { prices: [{ planId: plan.id, price: '5.25' }] }).expect(200);
+  assert.equal((await prices())['Test Product'], 525);
+  await as.patch(`/api/me/sub-sellers/${child.id}`, { useParentPrice: true }).expect(200);
+  assert.deepEqual(await prices(), { 'Test Product': 500, 'Second Product': 200 });
+  await as.patch(`/api/me/sub-sellers/${child.id}`, { useParentPrice: false }).expect(200);
+  // Removing the margin puts the other products back on the normal price.
+  await as.put('/api/me/sub-sellers/default-margin', { margin: null }).expect(200);
+  assert.equal((await prices())['Second Product'], 200);
+  // A sub-seller cannot set one.
+  await kid.put('/api/me/sub-sellers/default-margin', { margin: { kind: 'pct', value: 5 } }).expect(403);
+});

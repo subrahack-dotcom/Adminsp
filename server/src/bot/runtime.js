@@ -8,7 +8,7 @@ import { checkDeposit, LATE_MINUTES } from './deposits.js';
 import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
 import { fontButtons } from './fonts.js';
-import { depositExpiredMessage, depositPaidText, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage, tellResult } from './screens.js';
+import { depositCheckingMessage, depositExpiredMessage, depositPaidText, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage, tellResult } from './screens.js';
 import { tg, TelegramError } from './telegram.js';
 
 // Where Telegram can reach this server. Railway provides RAILWAY_PUBLIC_DOMAIN by itself; PUBLIC_URL overrides it.
@@ -124,16 +124,21 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     } finally { sending.delete(job.id); }
   }
 
+  // famgateway.in's own rule (its documentation): an order is asked about at most every 3 seconds, and faster asking is answered 429.
+  // Its payments are asked about every 3 seconds (its own call, payHook, makes a paid one known at once), and after a 429 they rest.
+  let famHold = 0;
+  const FAM_REST_MS = 5000;
   // Asks each bot owner's gateway about payments still open, and tells the customer the moment money is added.
   // A waiting QR is asked about every second for its first two minutes (when nearly everybody pays), then every few seconds; one that ran out is asked about quietly for a while longer
   // (see checkDeposit), so money paid late on that very QR still reaches the customer.
   async function deposits() {
     const open = await pool.query(`SELECT d.* FROM bot_deposits d JOIN hosted_bots b ON b.id=d.bot_id
       WHERE b.running AND (
-        (d.status='pending' AND (d.checked_at IS NULL OR d.checked_at<now()-(CASE WHEN d.created_at>now()-interval '2 minutes' THEN interval '900 milliseconds' WHEN d.expires_at>now()-interval '1 minute' THEN interval '3 seconds' ELSE interval '30 seconds' END)))
+        (d.status='pending' AND (d.checked_at IS NULL OR d.checked_at<now()-(CASE WHEN d.created_at>now()-interval '2 minutes' THEN (CASE WHEN d.gateway='famgateway' THEN interval '3 seconds' ELSE interval '900 milliseconds' END) WHEN d.expires_at>now()-interval '1 minute' THEN interval '3 seconds' ELSE interval '30 seconds' END)))
         OR (d.status='expired' AND d.gateway_order_id<>'' AND d.created_at>now()-interval '2 hours' AND d.expires_at>now()-make_interval(mins => $1)
           AND (d.checked_at IS NULL OR d.checked_at<now()-interval '30 seconds')))
-      ORDER BY d.checked_at NULLS FIRST LIMIT 80`, [LATE_MINUTES]);
+        AND ($2 OR d.gateway<>'famgateway')
+      ORDER BY d.checked_at NULLS FIRST LIMIT 80`, [LATE_MINUTES, Date.now() >= famHold]);
     // Owner's report (2026-12-23): a payment took 10-12 seconds to be seen, and some were never told. The payments are asked about
     // several at a time, so one slow gateway or one slow key cannot hold up everybody else's payment.
     const bots = new Map();
@@ -149,6 +154,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   // One payment: the gateway is asked, and the customer is told what changed.
   async function checkOne(bot, d) {
     const seen = await checkDeposit(pool, fetcher, bot, d);
+    if (seen.limited) famHold = Date.now() + FAM_REST_MS;
     // The payment was for a plan: it is bought from the wallet and the key sent, without making other payments wait for it.
     if (seen.credited && d.plan_id) deliver(bot, d, seen.wallet);
     else if (seen.credited) await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: depositPaidText(d.amount_paise, seen.wallet), parse_mode: 'HTML',
@@ -158,6 +164,11 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       if (d.message_id) await call(bot, 'deleteMessage', { chat_id: Number(d.tg_user_id), message_id: Number(d.message_id) }).catch(() => {});
       const gone = depositExpiredMessage(d);
       await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: gone.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: gone.keyboard } }).catch(() => {});
+    } else if (seen.stuck) {
+      // The QR ran out and the gateway could not say whether it was paid: the customer is not left without a word.
+      if (d.message_id) await call(bot, 'deleteMessage', { chat_id: Number(d.tg_user_id), message_id: Number(d.message_id) }).catch(() => {});
+      const checking = depositCheckingMessage(d);
+      await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: checking.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: checking.keyboard } }).catch(() => {});
     }
   }
   // Keys being bought right now for payments that just arrived. Each runs by itself; `payments()` waits for them, the quick timer does not.

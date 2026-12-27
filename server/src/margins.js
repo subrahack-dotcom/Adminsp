@@ -15,8 +15,9 @@ import { audit, idSchema, one, paged, pagination } from './validation.js';
 
 export const MARGIN_ROLES = ['user', 'reseller', 'pro', 'bot', 'bot_reseller'];
 const DEFAULT_KEY = 'margin_default';
-const margin = z.object({ kind: z.enum(['pct', 'fixed']), value: z.number().min(0).max(1000000) }).strict()
+export const marginSchema = z.object({ kind: z.enum(['pct', 'fixed']), value: z.number().min(0).max(1000000) }).strict()
   .refine(m => m.kind === 'fixed' || m.value <= 1000, 'A percentage margin can be at most 1000%');
+const margin = marginSchema;
 export const defaultMarginSchema = z.object({ user: margin, reseller: margin, pro: margin, bot: margin.optional(), bot_reseller: margin.optional() }).strict();
 export const ownMarginSchema = z.object(Object.fromEntries(MARGIN_ROLES.map(role => [role, margin.optional()]))).strict()
   .refine(v => Object.keys(v).length > 0, 'Set at least one margin');

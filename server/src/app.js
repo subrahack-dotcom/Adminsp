@@ -86,8 +86,13 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
     if (st.maintenance_on) throw new ApiError(503, st.maintenance_message || 'The shop is under maintenance');
     next();
   }, databaseRateLimit(pool,'portal',600,60000), portalRouter(pool, { fetcher, env }));
-  app.use('/api/admin', auth.authenticate, (req, res, next) => {
+  app.use('/api/admin', auth.authenticate, async (req, res, next) => {
     if (!['admin','manager'].includes(req.admin.role)) throw new ApiError(403, 'Admin account required');
+    // Managers are locked out during maintenance too; only the main admin keeps working.
+    if (req.admin.role === 'manager') {
+      const st = await readSettings(pool, ['maintenance_on', 'maintenance_message']);
+      if (st.maintenance_on) throw new ApiError(503, st.maintenance_message || 'The shop is under maintenance');
+    }
     next();
   }, databaseRateLimit(pool,'admin',600,60000));
   app.use('/api/admin/account', auth.account);

@@ -24,7 +24,7 @@ function telegram() {
   // Stands in for the bot owner's PanelPay account: remembers orders and reports the status the test sets.
   const gateway = { key: '', orders: new Map(), created: [], busy: new Set(), checks: 0, pages: 0, pageUpi: false };
   // Stands in for the bot owner's famgateway.in account.
-  const fam = { key: '', orders: new Map(), created: [], hooks: [], extraPaise: 0 };
+  const fam = { key: '', orders: new Map(), created: [], hooks: [], extraPaise: 0, checks: 0, fail: null };   // `fail` = { status, body }: what a question about an order is answered with
   const f = async (url, init) => {
     if (String(url).startsWith('https://famgateway.in/')) {
       const reply = body => ({ ok: true, status: 200, json: async () => body });
@@ -36,6 +36,8 @@ function telegram() {
         fam.created.push(amount); fam.hooks.push(JSON.parse(init.body).webhook_url);
         return reply({ status: 'success', data: { order_id: id, upi_id: 'owner@fam', amount: amount.toFixed(2), payable_amount: payable, upi_intent: `upi://pay?pa=owner@fam&am=${payable}&tr=${id}`, expires_at_ist: '01-01-2099 10:00:00' } });
       }
+      fam.checks += 1;
+      if (fam.fail) return { ok: false, status: fam.fail.status, json: async () => fam.fail.body };
       return reply({ status: 'success', data: fam.orders.get(new URL(String(url)).searchParams.get('order_id')) ?? { status: 'not_found' } });
     }
     if (String(url).startsWith('https://panlpe-production.up.railway.app/api/checkout/')) {
@@ -1143,6 +1145,82 @@ test('a QR payment is checked by itself: only that very QR, paid with the exact 
   Object.assign(fam.orders.get(third.gateway_order_id), { status: 'success', utr: '428700000002' });
   await sweep();
   assert.equal(await keysGiven(), 2); assert.equal(await walletOf(t, t.from.id), 0);
+});
+
+// Owner's report (2026-12-27): a customer paid a QR and got neither the key nor a word about the payment.
+test('a paid QR the gateway cannot confirm yet is never closed as unpaid: the customer is told once it is being checked, and the key arrives when the gateway answers', async () => {
+  const t = await hostedBot();
+  const fam = t.fetcher.fam; fam.key = 'owner-famgateway-key';
+  const planId = t.product.plans[0].id; const base = `/api/me/hosting/bots/${t.bot.id}`;
+  await write(t.agent, 'put', '/api/admin/settings', { inr_per_usd: 15 }).expect(200);
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 40, reseller_price: 35 }).expect(200);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/famgateway`, { on: true }).expect(200);
+  await t.as.post(`${base}/ctl/settings`, { values: { famgateway_api_key: 'owner-famgateway-key' } }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  const mine = () => t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id);
+  const keysGiven = async () => Number((await t.pool.query('SELECT count(*) AS n FROM bot_purchases')).rows[0].n);
+  const sweep = async () => { await t.pool.query('UPDATE bot_deposits SET checked_at=NULL'); await t.app.locals.botRuntime.payments(); };
+  const statusOf = async id => (await t.pool.query('SELECT status FROM bot_deposits WHERE id=$1', [id])).rows[0].status;
+  const open = async () => { await t.update(t.press(`payu:${planId}`)).expect(200); return (await t.pool.query('SELECT * FROM bot_deposits ORDER BY created_at DESC,id LIMIT 1')).rows[0]; };
+
+  // The customer pays ₹40 on the QR, but the gateway cannot check the owner's account (its own error, as its documentation shows it).
+  const first = await open();
+  Object.assign(fam.orders.get(first.gateway_order_id), { status: 'success', utr: '428712345678', amount: '40.00', payable_amount: '40.00' });
+  fam.fail = { status: 500, body: { status: 'error', message: 'FamPay Gmail not connected. Connect it in your dashboard first.' } };
+  await sweep(); assert.equal(await keysGiven(), 0);
+  // The QR's five minutes end: it is NOT closed as unpaid; the QR is taken away and the customer is told, once, that it is being checked.
+  await t.pool.query("UPDATE bot_deposits SET message_id=777, expires_at=now()-interval '1 minute' WHERE id=$1", [first.id]);
+  const before = mine().length;
+  await sweep();
+  assert.equal(await statusOf(first.id), 'pending');
+  assert.equal(mine().length, before + 1); assert.match(mine().at(-1).body.text, /PAYMENT BEING CHECKED/); assert.match(mine().at(-1).body.text, /do not pay again/);
+  assert.equal(t.fetcher.of('deleteMessage').at(-1).body.message_id, 777);
+  await sweep(); await sweep();
+  assert.equal(mine().length, before + 1); assert.equal(await statusOf(first.id), 'pending');
+  assert.ok(!mine().some(c => /QR EXPIRED/.test(c.body.text)));
+  // The gateway answers again: the key arrives by itself, once.
+  fam.fail = null;
+  await sweep(); await sweep();
+  assert.equal(await keysGiven(), 1); assert.equal(await statusOf(first.id), 'paid'); assert.match(mine().at(-1).body.text, /Payment Successful!/);
+
+  // The gateway calls a QR paid with another amount: not credited, not called "expired, nothing was charged" either.
+  const second = await open();
+  Object.assign(fam.orders.get(second.gateway_order_id), { status: 'success', utr: '428700000009', amount: '4.00', payable_amount: '4.00' });
+  await t.pool.query("UPDATE bot_deposits SET expires_at=now()-interval '1 minute' WHERE id=$1", [second.id]);
+  await sweep(); await sweep();
+  assert.equal(await statusOf(second.id), 'pending'); assert.equal(await keysGiven(), 1);
+  assert.match(mine().at(-1).body.text, /PAYMENT BEING CHECKED/);
+
+  // The gateway's rule: one order is asked about at most every 3 seconds. A new QR asked about a second ago is left alone.
+  const third = await open();
+  await t.pool.query("UPDATE bot_deposits SET checked_at=now()-interval '1 second' WHERE id=$1", [third.id]);
+  await t.pool.query("UPDATE bot_deposits SET checked_at=now() WHERE id<>$1", [third.id]);
+  let asked = fam.checks;
+  await t.app.locals.botRuntime.payments(); assert.equal(fam.checks, asked);
+  await t.pool.query("UPDATE bot_deposits SET checked_at=now()-interval '4 seconds' WHERE id=$1", [third.id]);
+  await t.app.locals.botRuntime.payments(); assert.equal(fam.checks, asked + 1);
+  // "Too many requests" (429): its payments rest for a few seconds instead of being asked again at once, and nothing is closed.
+  fam.fail = { status: 429, body: { status: 'error', message: 'Rate limit exceeded. Please throttle requests.' } };
+  await t.pool.query('UPDATE bot_deposits SET checked_at=NULL WHERE id=$1', [third.id]);
+  await t.app.locals.botRuntime.payments();
+  asked = fam.checks;
+  await sweep(); assert.equal(fam.checks, asked); assert.equal(await statusOf(third.id), 'pending');
+});
+
+test('a famgateway check says why a payment was not accepted, and reads the amount however the gateway writes it', async () => {
+  const { createFamGateway } = await import('../src/famgateway.js');
+  const answers = (status, body) => createFamGateway('k', async () => ({ ok: status < 400, status, json: async () => body }));
+  const paid = { status: 'success', order_id: 'fg_A', amount: '19.00', utr: '420987654321' };
+  assert.deepEqual(await answers(200, paid).inspect('fg_A', 1900), { state: 'paid', why: '' });
+  assert.equal(await answers(200, { ...paid, amount: 19 }).check('fg_A', 1900), 'paid');
+  assert.equal(await answers(200, { ...paid, amount: '19' }).check('fg_A', 1900), 'paid');
+  assert.deepEqual(await answers(200, { ...paid, amount: '19.01' }).inspect('fg_A', 1900), { state: 'pending', why: 'the gateway says ₹19.01 was paid, the QR asked for ₹19.00' });
+  assert.match((await answers(200, { ...paid, utr: undefined }).inspect('fg_A', 1900)).why, /no bank reference/);
+  assert.match((await answers(200, { ...paid, order_id: 'fg_B' }).inspect('fg_A', 1900)).why, /another order/);
+  assert.deepEqual(await answers(200, { status: 'pending', order_id: 'fg_A' }).inspect('fg_A', 1900), { state: 'pending', why: '' });
+  await assert.rejects(answers(429, { status: 'error' }).check('fg_A', 1900), e => e.code === 'limited');
+  await assert.rejects(answers(500, { status: 'error', message: 'FamPay Gmail not connected.' }).check('fg_A', 1900), e => e.code === 'unreachable' && /500: FamPay Gmail not connected/.test(e.detail));
+  await assert.rejects(answers(401, {}).check('fg_A', 1900), e => e.code === 'bad_key');
 });
 
 test('famgateway answers are read in both shapes its documentation shows, and a 408 means the QR ran out', async () => {

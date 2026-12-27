@@ -6,17 +6,9 @@
 ::selection { background: color-mix(in oklab, var(--acc) 45%, transparent); color: var(--txt); }
 * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--acc) 45%, var(--line)) transparent; }
 body { caret-color: var(--acc); }
-/* Backdrop: two colour blooms that stay still, and a faint grid on its own layer that drifts by transform only (no repaint while it moves or while the page scrolls). */
-body::before { content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none; transform: translateZ(0);
-  background:
-    radial-gradient(60vmax 44vmax at 8% -8%, color-mix(in oklab, var(--acc) 17%, transparent), transparent 62%),
-    radial-gradient(56vmax 46vmax at 104% 104%, color-mix(in oklab, var(--acc2) 20%, transparent), transparent 60%),
-    radial-gradient(40vmax 30vmax at 96% 4%, color-mix(in oklab, var(--hot) 15%, transparent), transparent 60%); }
-body::after { content: ""; position: fixed; inset: -44px 0 0 -44px; z-index: -1; pointer-events: none; will-change: transform;
-  background:
-    linear-gradient(color-mix(in oklab, var(--acc) 7%, transparent) 1px, transparent 1px) 0 0 / 44px 44px,
-    linear-gradient(90deg, color-mix(in oklab, var(--acc) 7%, transparent) 1px, transparent 1px) 0 0 / 44px 44px;
-  animation: grid-drift 24s linear infinite; }
+/* Backdrop: colour blooms that stay still (--blooms, set per look in src/styles.css), and a faint grid on its own layer that drifts by transform only (no repaint while it moves or while the page scrolls). */
+body::before { content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none; transform: translateZ(0); background: var(--blooms); }
+body::after { content: ""; position: fixed; inset: -44px 0 0 -44px; z-index: -1; pointer-events: none; will-change: transform; background: var(--grid-lines); animation: grid-drift 24s linear infinite; }
 @keyframes grid-drift { to { transform: translate3d(44px, 44px, 0); } }
 /* Snowfall over the grid: two layers of flakes (soft coloured dots, so they show on the light page). Each layer is one tile taller than the screen and moves by transform only; no filter or shadow on them, which is what keeps the fall smooth on phones. */
 html::before, html::after { content: ""; position: fixed; left: 0; right: 0; bottom: 0; z-index: -1; pointer-events: none; will-change: transform; }
@@ -39,6 +31,11 @@ html::after { top: -640px;
   animation: snow-near 13s linear infinite; }
 @keyframes snow-far { to { transform: translate3d(0, 440px, 0); } }
 @keyframes snow-near { to { transform: translate3d(0, 640px, 0); } }
+/* Phones and tablets (owner's report 2026-12-26: scrolling felt heavy): every moving full-screen layer is blended again on each scrolled frame, so touch screens get one still backdrop (blooms + grid together) and one snow layer; the lighter card rule is under "Surfaces". */
+@media (pointer: coarse) {
+  body::before { background: var(--grid-lines), var(--blooms); }
+  body::after, html::after { display: none; }
+}
 
 h1, h2, h3, .ttl, .sec, .btn, .bnav button, .chip, .seg button, .tabs button, .lbl, .sep, .tag, .modal-head h3 { font-family: var(--font-display); }
 .kpi b, .stat b, .stc b, .pill, .user-money, .generator-total b, .price-cells b, .offer b, .ss-tile b, .mg-row .tx, .ss-price .tx, .qty input, .bd, .plan-list b, .cost { font-family: var(--font-mono); letter-spacing: -.02em; }
@@ -82,7 +79,7 @@ h1, h2, h3, .ttl, .sec, .btn, .bnav button, .chip, .seg button, .tabs button, .l
 .mi.on i svg { filter: drop-shadow(0 0 6px color-mix(in oklab, var(--acc) 80%, transparent)); }
 .mi:active { transform: translateX(3px); }
 .bd { background: var(--hot); box-shadow: 0 0 12px -1px var(--hot); animation: ping 1.8s ease-in-out infinite; }
-@keyframes ping { 50% { box-shadow: 0 0 0 4px color-mix(in oklab, var(--hot) 25%, transparent), 0 0 16px 0 var(--hot); } }
+@keyframes ping { 50% { opacity: .55; } }
 @media (hover: hover) {
   .mi:not(.on):hover { background: color-mix(in oklab, var(--acc) 8%, transparent); color: var(--acc); transform: translateX(3px); }
   .mi:not(.on):hover i { color: var(--acc); }
@@ -102,12 +99,16 @@ h1, h2, h3, .ttl, .sec, .btn, .bnav button, .chip, .seg button, .tabs button, .l
 
 /* Surfaces: a lit edge, HUD corners, a light that follows the pointer and a glow on touch. */
 .card, .sub, .kpi, .bh, .price-item, .stc, .cmode, .cbox, .ptab, .login-note { position: relative; border-radius: var(--cut);
-  background: radial-gradient(260px circle at var(--mx, -400px) var(--my, -400px), color-mix(in oklab, var(--acc) 13%, transparent), transparent 70%), linear-gradient(160deg, color-mix(in oklab, var(--card) 92%, var(--acc)), var(--card) 42%, color-mix(in oklab, var(--card) 86%, var(--bg)));
-  box-shadow: inset 0 1px 0 oklch(1 0 0 / 5%), 0 14px 34px -24px var(--shade); transition: border-color .2s, box-shadow .2s, transform .2s; }
+  background: radial-gradient(260px circle at var(--mx, -400px) var(--my, -400px), color-mix(in oklab, var(--acc) 13%, transparent), transparent 70%), var(--face);
+  box-shadow: inset 0 1px 0 var(--edge), 0 14px 34px -24px var(--shade); transition: border-color .2s, box-shadow .2s, transform .2s; }
 .card::before, .sub::before, .kpi::before, .bh::before { content: ""; position: absolute; top: -1px; left: -1px; width: 16px; height: 16px; border: solid var(--acc); border-width: 2px 0 0 2px; border-radius: 4px 0 0; pointer-events: none; opacity: .9; }
 .card::after, .sub::after, .kpi::after, .bh::after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 16px; height: 16px; border: solid var(--acc2); border-width: 0 2px 2px 0; border-radius: 0 0 4px; pointer-events: none; opacity: .9; }
 .card h3 { font-size: 14px; letter-spacing: .09em; text-transform: uppercase; }
 .card .stat > div { background: color-mix(in oklab, var(--bg) 60%, var(--card2)); border-color: color-mix(in oklab, var(--line) 60%, transparent); box-shadow: none; }
+/* Touch screens have no pointer light, and a wide soft shadow under every card is the costliest thing to draw as a list scrolls in. */
+@media (pointer: coarse) {
+  .card, .sub, .kpi, .bh, .price-item, .stc, .cmode, .cbox, .ptab, .login-note { background: var(--face); box-shadow: inset 0 1px 0 var(--edge), 0 6px 12px -9px var(--shade); }
+}
 button.sub:active, button.kpi:active, .price-plan:active { transform: scale(.985); border-color: var(--acc); box-shadow: var(--glow); }
 @media (hover: hover) {
   .card:hover, .sub:hover, .kpi:hover, .bh:hover, .price-item:hover, .stc:hover { border-color: color-mix(in oklab, var(--acc) 42%, var(--line)); box-shadow: inset 0 1px 0 oklch(1 0 0 / 6%), 0 0 30px -14px var(--acc), 0 14px 34px -24px var(--shade); }
@@ -152,7 +153,7 @@ button.sub:active, button.kpi:active, .price-plan:active { transform: scale(.985
 .btn:disabled { filter: saturate(.4); box-shadow: none; }
 .btn.sm { letter-spacing: .06em; border-radius: 4px 12px 4px 12px; }
 .btn.ghost { background: color-mix(in oklab, var(--acc) 6%, transparent); border-color: color-mix(in oklab, var(--acc) 50%, var(--line2)); color: var(--acc); box-shadow: none; }
-.btn.red { background: linear-gradient(120deg, var(--bad), var(--hot)); box-shadow: 0 8px 26px -10px var(--bad); }
+.btn.red { background: var(--fill-bad); box-shadow: 0 8px 26px -10px var(--bad); }
 .ib { border-radius: 3px 10px 3px 10px; font-family: var(--font-display); letter-spacing: .04em; }
 .ib:active:not(:disabled) { box-shadow: 0 0 18px -6px currentColor; }
 .ib.g { background: color-mix(in oklab, var(--ok) 7%, transparent); } .ib.o { background: color-mix(in oklab, var(--acc) 7%, transparent); } .ib.r { background: color-mix(in oklab, var(--bad) 7%, transparent); }
@@ -267,3 +268,25 @@ h3 .ei, h2 > .ei { color: var(--acc); }
 .login-link svg { display: inline-block; vertical-align: -.22em; margin-right: 4px; }
 .login-note h2 { display: flex; align-items: center; gap: 8px; }
 .login-card .inp:focus-within > svg { color: var(--acc); }
+
+/* ---- Light / dark switch ---- */
+.theme-fab { position: absolute; top: calc(14px + env(safe-area-inset-top, 0px)); right: 14px; z-index: 2; }
+/* Dark look (the owner wants it soft, colourful and all of one piece): --tint cycles blue, violet, pink and aqua down a screen and lightly colours the card face, its border, both corners and its figure. :where keeps these below the status rules (.kpi.gain, .kpi.wait). */
+.dark::before, .dark::after { opacity: .4; }
+:where(.dark) :is(.view-in, .kpis) > :nth-child(4n+1) { --tint: var(--acc); }
+:where(.dark) :is(.view-in, .kpis) > :nth-child(4n+2) { --tint: var(--acc2); }
+:where(.dark) :is(.view-in, .kpis) > :nth-child(4n+3) { --tint: var(--hot); }
+:where(.dark) :is(.view-in, .kpis) > :nth-child(4n) { --tint: var(--aqua); }
+:where(.dark) :is(.card, .sub, .kpi, .bh, .price-item, .stc, .cmode, .cbox, .ptab, .login-note) { --face: linear-gradient(155deg, color-mix(in oklab, var(--card) 88%, var(--tint, var(--acc))), var(--card) 52%, color-mix(in oklab, var(--card) 90%, var(--bg))); }
+:where(.dark) :is(.card, .sub, .kpi, .bh, .price-item, .stc, .cmode, .cbox, .ptab) { border-color: color-mix(in oklab, var(--tint, var(--acc)) 26%, var(--line)); }
+:where(.dark) :is(.card, .sub, .kpi, .bh)::before { border-color: var(--tint, var(--acc)); }
+:where(.dark) :is(.card, .sub, .kpi, .bh)::after { border-color: var(--tint, var(--acc2)); }
+:where(.dark) .kpi span svg, :where(.dark) :is(.card, .sub) > h3 .ei { color: var(--tint, var(--acc)); }
+:where(.dark) .kpi b { color: color-mix(in oklab, var(--tint, var(--acc)) 40%, var(--txt)); }
+.dark .top::after { height: 2px; opacity: 1; }
+/* Filled controls: the deeper gradient with light text, the same on every screen. */
+.dark :is(.btn:not(.ghost, .red), .keys-copy, .pay-recheck, .page-ic, .av, .brand-mark, .mg-kind button.on) { background: var(--fill); color: var(--on-fill); }
+.dark :is(.btn.red, .ss-danger, .pay-confirm-row .yes) { background: var(--fill-bad); color: var(--on-fill); }
+.dark .btn:disabled { filter: saturate(.6); }
+.dark .bnav button.on, .dark .tabs button.on { text-shadow: 0 0 14px color-mix(in oklab, var(--acc) 60%, transparent); }
+.dark .login-card { background: linear-gradient(165deg, color-mix(in oklab, var(--card) 86%, var(--acc)), var(--card) 46%, color-mix(in oklab, var(--card) 88%, var(--acc2))); }

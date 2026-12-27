@@ -236,7 +236,7 @@ export function subPaymentsRouter(pool, { fetcher = fetch } = {}) {
 export async function refreshSubDeposit(pool, fetcher, order) {
   if (order.status === 'held') return (await settleSubDeposit(pool, order.id)).deposit ?? order;
   const recent = Date.now() - new Date(order.created_at).getTime() < 24 * 3600000;
-  const due = !order.checked_at || Date.now() - new Date(order.checked_at).getTime() > 1500;
+  const due = !order.checked_at || Date.now() - new Date(order.checked_at).getTime() > 3000;
   if (order.status === 'paid' || !recent || !due) return order;
   await pool.query('UPDATE sub_deposits SET checked_at=now() WHERE id=$1', [order.id]);
   const parent = one(await pool.query('SELECT * FROM users WHERE id=$1', [order.parent_id]));
@@ -246,7 +246,15 @@ export async function refreshSubDeposit(pool, fetcher, order) {
   }
   const key = saved(parent)[KEY_OF[order.gateway]];
   let seen = 'unknown';
-  if (key) { try { seen = await gatewayFor(order.gateway, key, fetcher).check(order.gateway_order_id, order.amount_paise); } catch { seen = 'unknown'; } }
+  if (key) {
+    const gateway = gatewayFor(order.gateway, key, fetcher);
+    try {
+      const got = gateway.inspect ? await gateway.inspect(order.gateway_order_id, order.amount_paise) : { state: await gateway.check(order.gateway_order_id, order.amount_paise) };
+      seen = got.state;
+      // The gateway calls it paid and this server does not accept it: the reason is written down, and the payment is not closed as unpaid.
+      if (got.why) { seen = 'unknown'; console.error(`sub_deposit_unmatched ${order.id} ${order.gateway_order_id} ${got.why}`); }
+    } catch (error) { seen = 'unknown'; console.error(`sub_deposit_check_unanswered ${order.id} ${order.gateway_order_id} ${error?.code ?? ''} ${error?.detail ?? ''}`); }
+  }
   if (seen === 'paid') return (await settleSubDeposit(pool, order.id)).deposit ?? order;
   // An unanswered check never closes a payment: the sub-seller may have paid.
   const late = Date.now() - new Date(order.expires_at).getTime();
