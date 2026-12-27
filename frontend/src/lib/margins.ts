@@ -50,6 +50,21 @@ export function readMargin(box: MarginBox, inrPerUsd = 0): Margin | null | "bad"
   const value = rupees ? Math.max(0, Math.ceil((typed / inrPerUsd) * 100 - 1e-6) / 100) : typed;
   return Number.isFinite(value) && typed >= 0 && value <= (box.kind === "pct" ? 1000 : 1000000) ? { kind: box.kind === "pct" ? "pct" : "fixed", value } : "bad";
 }
+/** The other way round: the margin box that makes a typed selling price, as a fixed amount (price - cost). The price is in the
+ *  row's own money: dollars for a shop role (rupees while its box is in rupees), rupees for a bot. An emptied price empties the
+ *  margin. A price below cost gives a negative margin, which readMargin refuses: nothing sells below cost. */
+export function marginForPrice(priceText: string, costCents: number, role: MarginRole, kind: MarginBox["kind"], inrPerUsd: number): MarginBox {
+  const bot = role.startsWith("bot"), rupees = !bot && kind === "inr";
+  const next = bot || !rupees ? ("fixed" as const) : ("inr" as const);
+  const text = priceText.trim();
+  if (!text) return { kind: next, value: "" };
+  const cost = bot ? Math.round(costCents * inrPerUsd) / 100 : rupees ? (costCents * inrPerUsd) / 100 : costCents / 100;
+  const typed = Number(text);
+  return { kind: next, value: Number.isFinite(typed) ? String(Number((typed - cost).toFixed(2))) : text };
+}
+/** A role's price (cents or paise) as the number shown in its selling price box. */
+export const priceBoxText = (price: number, role: MarginRole, kind: MarginBox["kind"], inrPerUsd: number) =>
+  (!role.startsWith("bot") && kind === "inr" ? (price * inrPerUsd) / 100 : price / 100).toFixed(2);
 /** All boxes read together, or the message to show. `required` roles may not be left empty. */
 export function readMargins(draft: MarginDraft, required: readonly MarginRole[] = [], inrPerUsd = 0): { ok: true; margins: Margins } | { ok: false; error: string } {
   const margins: Margins = {};

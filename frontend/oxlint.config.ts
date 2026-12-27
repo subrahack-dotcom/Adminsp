@@ -161,6 +161,8 @@ export default {
     ".vinxi/**",
     ".oj-cache/**",
     "src/routeTree.gen.ts",
+    // Chat building blocks installed as they are from the AI Elements registry.
+    "src/components/ai-elements/**",
     // Agent tooling folders are not app source.
     ".agent/**",
     ".agents/**",

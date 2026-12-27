@@ -229,6 +229,7 @@ details > summary { cursor: pointer; }
 .mg-kind button { height: 36px; border: 0; border-radius: 8px; background: none; color: var(--mut); font-weight: 700; }
 .mg-kind button.on { background: var(--acc); color: var(--primary-foreground); }
 @media (max-width: 520px) { .mg-row { grid-template-columns: auto minmax(0, 1fr); } .mg-row > div:first-child { grid-column: 1 / -1; } }
+.mg-price { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 140px; align-items: center; gap: 10px; color: var(--mut); font-size: 13px; }
 .mg-group { margin: 16px 0 2px; color: var(--mut); font-size: 13px; font-weight: 600; }
 .price-item { margin-bottom: 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
 .price-item > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 14px; list-style: none; }

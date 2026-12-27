@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as MaintenanceRouteImport } from './routes/maintenance'
+import { Route as ApiAssistantRouteImport } from './routes/api/assistant'
 import { Route as ApiLiveRouteImport } from './routes/api/live'
 
 const IndexRoute = IndexRouteImport.update({
@@ -29,6 +30,11 @@ const MaintenanceRoute = MaintenanceRouteImport.update({
   path: '/maintenance',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAssistantRoute = ApiAssistantRouteImport.update({
+  id: '/api/assistant',
+  path: '/api/assistant',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiLiveRoute = ApiLiveRouteImport.update({
   id: '/api/live',
   path: '/api/live',
@@ -39,12 +45,14 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRoute
   '/maintenance': typeof MaintenanceRoute
+  '/api/assistant': typeof ApiAssistantRoute
   '/api/live': typeof ApiLiveRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRoute
   '/maintenance': typeof MaintenanceRoute
+  '/api/assistant': typeof ApiAssistantRoute
   '/api/live': typeof ApiLiveRoute
 }
 export interface FileRoutesById {
@@ -52,20 +60,29 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRoute
   '/maintenance': typeof MaintenanceRoute
+  '/api/assistant': typeof ApiAssistantRoute
   '/api/live': typeof ApiLiveRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/dashboard' | '/maintenance' | '/api/live'
+  fullPaths:
+    '/' | '/dashboard' | '/maintenance' | '/api/assistant' | '/api/live'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/dashboard' | '/maintenance' | '/api/live'
-  id: '__root__' | '/' | '/dashboard' | '/maintenance' | '/api/live'
+  to: '/' | '/dashboard' | '/maintenance' | '/api/assistant' | '/api/live'
+  id:
+    | '__root__'
+    | '/'
+    | '/dashboard'
+    | '/maintenance'
+    | '/api/assistant'
+    | '/api/live'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DashboardRoute: typeof DashboardRoute
   MaintenanceRoute: typeof MaintenanceRoute
+  ApiAssistantRoute: typeof ApiAssistantRoute
   ApiLiveRoute: typeof ApiLiveRoute
 }
 
@@ -92,6 +109,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MaintenanceRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/assistant': {
+      id: '/api/assistant'
+      path: '/api/assistant'
+      fullPath: '/api/assistant'
+      preLoaderRoute: typeof ApiAssistantRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/live': {
       id: '/api/live'
       path: '/api/live'
@@ -106,6 +130,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DashboardRoute: DashboardRoute,
   MaintenanceRoute: MaintenanceRoute,
+  ApiAssistantRoute: ApiAssistantRoute,
   ApiLiveRoute: ApiLiveRoute,
 }
 export const routeTree = rootRouteImport

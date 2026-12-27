@@ -33,14 +33,15 @@ const VIEWS: Record<Exclude<PageId, "a-home">, ComponentType> = {
   "a-acct": page(more, "AccountPage"),
   "a-comp": page(() => import("@/components/admin/complaints"), "AdminComplaintsPage"),
   "a-notif": page(() => import("@/components/admin/notifications"), "AdminNotificationsPage"),
+  "a-ai": page(() => import("@/components/admin/assistant"), "AssistantPage"),
 };
 const isPage = (id: string | undefined): id is PageId => id !== undefined && id in ADMIN_PAGES;
 
 const entry = (id: PageId, label = ADMIN_PAGES[id].title): MenuItem => ({ id, label, icon: PAGE_ICONS[id] });
 /** Only the main admin sees these; the server refuses them to managers anyway. */
-const MAIN_ONLY: string[] = ["a-price", "a-src", "a-comp", "a-notif", "a-mgr"];
+const MAIN_ONLY: string[] = ["a-ai", "a-price", "a-src", "a-comp", "a-notif", "a-mgr"];
 const MENU: MenuGroup[] = [
-  { items: [entry("a-home")] },
+  { items: [entry("a-home"), entry("a-ai")] },
   { title: "Selling", items: [entry("a-price"), entry("a-prod"), entry("a-src"), entry("a-keys")] },
   { title: "Customers", items: [entry("a-users"), entry("a-dep"), entry("a-cp"), entry("a-comp"), entry("a-notif")] },
   { title: "Telegram", items: [entry("a-host")] },

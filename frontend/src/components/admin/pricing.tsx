@@ -1,7 +1,7 @@
 import { Ic } from "@/components/icon";
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
-import { changeText, inrText, marginDraft, marginText, MARGIN_ROLES, readMargin, readMargins, roleMoney, rolePrice, type Margin, type MarginBox, type MarginChange, type MarginDraft, type MarginRole, type Margins, type PricedPlan, type PricedProduct, type PricingInfo } from "@/lib/margins";
+import { changeText, inrText, marginDraft, marginForPrice, marginText, MARGIN_ROLES, priceBoxText, readMargin, readMargins, roleMoney, rolePrice, type Margin, type MarginBox, type MarginChange, type MarginDraft, type MarginRole, type Margins, type PricedPlan, type PricedProduct, type PricingInfo } from "@/lib/margins";
 import { ApiError, ListState, Modal, PageHead, Pager, money, useAction, useAdmin, useAdminQuery, useSettled, when, type Paged } from "./core";
 import { Confirm } from "./users";
 
@@ -15,11 +15,16 @@ const both = (cents: number, rate: number) => (rate > 0 ? `${money(cents)} (${in
 const hint = (above: Margin | null, kind: MarginBox["kind"], rate: number) => (!above ? "0" : kind === "inr" && above.kind === "fixed" ? String(Number((above.value * rate).toFixed(2))) : String(above.value));
 
 /** One role: % or a fixed amount (a shop role's in dollars or rupees), the number, and what that makes of `cost`. An empty box shows the margin that counts instead. */
-function MarginRow({ role, draft, onChange, inherited, cost, rate }: { role: (typeof MARGIN_ROLES)[number]; draft: MarginDraft[MarginRole]; onChange: (next: MarginDraft[MarginRole]) => void; inherited?: Margins | null; cost: number | null; rate: number }) {
+function MarginRow({ role, draft, onChange, inherited, cost, rate, priceBox }: { role: (typeof MARGIN_ROLES)[number]; draft: MarginDraft[MarginRole]; onChange: (next: MarginDraft[MarginRole]) => void; inherited?: Margins | null; cost: number | null; rate: number; priceBox?: boolean }) {
+  // What is being typed in the selling price box; null while the box just shows what the margin makes.
+  const [priceText, setPriceText] = useState<string | null>(null);
   const typed = readMargin(draft, rate), above = inherited?.[role.id] ?? null;
   const used = typed === "bad" ? null : typed ?? above;
   const price = cost === null ? null : rolePrice(cost, role.id, used, rate);
   const shop = role.money === "$", inr = shop && price !== null ? inrText(price, rate) : "";
+  const change = (next: MarginDraft[MarginRole]) => { setPriceText(null); onChange(next); };
+  const canPrice = priceBox && cost !== null && (shop || rate > 0);
+  const unit = shop && draft.kind !== "inr" ? "$" : "₹";
   const adds = shop && typed !== null && typed !== "bad" && typed.kind === "fixed" ? `adds ${both(Math.round(typed.value * 100), rate)}` : "";
   return (
     <div className="mg-row">
@@ -28,18 +33,27 @@ function MarginRow({ role, draft, onChange, inherited, cost, rate }: { role: (ty
         <small>{cost !== null && price !== null ? <>{adds ? `${adds}, ` : ""}sells at <strong>{roleMoney(role.id, price)}{inr ? ` (${inr})` : ""}</strong></> : typed === null && above ? `uses ${marginText(role.id, above, rate)}` : typed === null ? "no margin yet" : adds}</small>
       </div>
       <div className="mg-kind" role="group" aria-label={`${role.name}: percent or fixed amount`}>
-        <button type="button" className={draft.kind === "pct" ? "on" : ""} aria-pressed={draft.kind === "pct"} aria-label={`${role.name} percent`} onClick={() => onChange({ ...draft, kind: "pct" })}>%</button>
-        <button type="button" className={draft.kind === "fixed" ? "on" : ""} aria-pressed={draft.kind === "fixed"} aria-label={`${role.name} fixed amount`} onClick={() => onChange({ ...draft, kind: "fixed" })}>{role.money}</button>
-        {shop && rate > 0 ? <button type="button" className={draft.kind === "inr" ? "on" : ""} aria-pressed={draft.kind === "inr"} aria-label={`${role.name} amount in rupees`} onClick={() => onChange({ ...draft, kind: "inr" })}>₹</button> : null}
+        <button type="button" className={draft.kind === "pct" ? "on" : ""} aria-pressed={draft.kind === "pct"} aria-label={`${role.name} percent`} onClick={() => change({ ...draft, kind: "pct" })}>%</button>
+        <button type="button" className={draft.kind === "fixed" ? "on" : ""} aria-pressed={draft.kind === "fixed"} aria-label={`${role.name} fixed amount`} onClick={() => change({ ...draft, kind: "fixed" })}>{role.money}</button>
+        {shop && rate > 0 ? <button type="button" className={draft.kind === "inr" ? "on" : ""} aria-pressed={draft.kind === "inr"} aria-label={`${role.name} amount in rupees`} onClick={() => change({ ...draft, kind: "inr" })}>₹</button> : null}
       </div>
-      <input className="tx" inputMode="decimal" aria-label={`${role.name} margin`} aria-invalid={typed === "bad"} placeholder={hint(above, draft.kind, rate)} value={draft.value} onChange={(e) => onChange({ ...draft, value: e.target.value })} />
+      <input className="tx" inputMode="decimal" aria-label={`${role.name} margin`} aria-invalid={typed === "bad"} placeholder={hint(above, draft.kind, rate)} value={draft.value} onChange={(e) => change({ ...draft, value: e.target.value })} />
+      {canPrice && cost !== null ? (
+        <label className="mg-price">
+          <span>Selling price ({unit})</span>
+          <input className="tx" inputMode="decimal" aria-label={`${role.name} selling price`} aria-invalid={typed === "bad"}
+            placeholder={price !== null ? priceBoxText(price, role.id, draft.kind, rate) : ""}
+            value={priceText ?? (typed !== null && typed !== "bad" && price !== null ? priceBoxText(price, role.id, draft.kind, rate) : "")}
+            onChange={(e) => { setPriceText(e.target.value); onChange(marginForPrice(e.target.value, cost, role.id, draft.kind, rate)); }} />
+        </label>
+      ) : null}
     </div>
   );
 }
 
-function MarginRows({ draft, onChange, inherited, cost, rate }: { draft: MarginDraft; onChange: (next: MarginDraft) => void; inherited?: Margins | null; cost: number | null; rate: number }) {
+function MarginRows({ draft, onChange, inherited, cost, rate, priceBox = false }: { draft: MarginDraft; onChange: (next: MarginDraft) => void; inherited?: Margins | null; cost: number | null; rate: number; priceBox?: boolean }) {
   const rows = (bots: boolean) => MARGIN_ROLES.filter((r) => r.id.startsWith("bot") === bots).map((role) => (
-    <MarginRow key={role.id} role={role} draft={draft[role.id]} onChange={(next) => onChange({ ...draft, [role.id]: next })} inherited={inherited ?? null} cost={cost} rate={rate} />
+    <MarginRow key={role.id} role={role} draft={draft[role.id]} onChange={(next) => onChange({ ...draft, [role.id]: next })} inherited={inherited ?? null} cost={cost} rate={rate} priceBox={priceBox} />
   ));
   return (
     <>
@@ -71,8 +85,8 @@ function OwnMargins({ title, path, margins, inherited, cost, rate }: { title: st
   }
   return (
     <Modal title={title}>
-      <div className="note">{cost === null ? "For every plan of this product." : <>Supplier price <b>{both(cost, rate)}</b>.</>} Leave a box empty to keep the margin it has now.</div>
-      <MarginRows draft={draft} onChange={setDraft} inherited={inherited} cost={cost} rate={rate} />
+      <div className="note">{cost === null ? "For every plan of this product." : <>Supplier price <b>{both(cost, rate)}</b>.</>} {cost === null ? "" : "Type a margin or a selling price: the other one fills in by itself. "}Leave a box empty to keep the margin it has now.</div>
+      <MarginRows draft={draft} onChange={setDraft} inherited={inherited} cost={cost} rate={rate} priceBox />
       <button className="btn" disabled={busy} onClick={submit}><Ic n="save" /> Save margin</button>
       {margins ? <button className="btn ghost" style={{ marginTop: 8 }} disabled={busy} onClick={() => void save(null)}><Ic n="undo" /> Remove own margin</button> : null}
     </Modal>

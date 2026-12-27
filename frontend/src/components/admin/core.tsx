@@ -11,7 +11,7 @@ import { isRecord } from "@/lib/json";
 
 export type PageId =
   | "a-home" | "a-users" | "a-prod" | "a-keys" | "a-dep" | "a-host" | "a-mgr"
-  | "a-api" | "a-src" | "a-reset" | "a-set" | "a-log" | "a-acct" | "a-cp" | "a-comp" | "a-notif" | "a-price";
+  | "a-api" | "a-src" | "a-reset" | "a-set" | "a-log" | "a-acct" | "a-cp" | "a-comp" | "a-notif" | "a-price" | "a-ai";
 export type IconName =
   | "key" | "save" | "api" | "gear" | "empty" | "price" | "deposit" | "user" | "clock" | "warn" | "users" | "box"
   | "reset" | "log" | "bank" | "coins" | "check" | "trash" | "plus" | "cross" | "edit" | "test" | "catalog" | "wallet";
@@ -195,6 +195,7 @@ export const ADMIN_PAGES: Record<PageId, { title: string; text: string }> = {
   "a-mgr": { title: "Managers", text: "Staff accounts that see only what you allow." },
   "a-log": { title: "Activity log", text: "Who changed what, and when." },
   "a-acct": { title: "Account and security", text: "Your password and two-step sign-in." },
+  "a-ai": { title: "Assistant", text: "Ask about your shop or tell it the prices you want. It asks you to confirm before it changes anything." },
 };
 export function PageHead({ page }: { page: PageId }) {
   const { title, text } = ADMIN_PAGES[page];
