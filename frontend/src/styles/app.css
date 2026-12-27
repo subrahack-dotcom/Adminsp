@@ -2,7 +2,8 @@
  * The look of the shop: admin screens, the seller portal, payment screen and pop-ups share these classes.
  * Colours are the tokens in src/styles.css; nothing here writes a colour of its own except the QR card, which must stay white to scan.
  */
-html { color-scheme: light; scroll-behavior: smooth; }
+/* No smooth scrolling on the page itself: it made every jump to the top of a list crawl and fight the finger. */
+html { color-scheme: light; }
 body { margin: 0; background: var(--bg); color: var(--txt); font-family: var(--font-sans); font-size: 14px; line-height: 1.45; -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
 b { font-weight: 650; }
 h1, h2, h3, h4 { line-height: 1.25; }

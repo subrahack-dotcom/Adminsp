@@ -1,9 +1,10 @@
 // What the admin assistant may propose about prices, worked out here and never by the model: the exact request the admin
 // confirms, and the before/after prices shown on the confirmation card. The sums are the shop's own (src/lib/margins.ts).
 import { z } from "zod";
-import { MARGIN_ROLES, marginText, roleMoney, rolePrice, type Margin, type MarginRole, type Margins, type PricedPlan, type PricedProduct } from "./margins";
+import { inrText, MARGIN_ROLES, marginForPrice, marginText, readMargin, roleMoney, rolePrice, type Margin, type MarginRole, type Margins, type PricedPlan, type PricedProduct } from "./margins";
 
-export type PriceAsk = { role: MarginRole; mode: "selling_price" | "margin_percent" | "margin_fixed" | "remove"; value?: number | undefined };
+/** `unit` is the money the admin said the value in. It matters for an amount (a selling price or a fixed margin), not for a percentage. */
+export type PriceAsk = { role: MarginRole; mode: "selling_price" | "margin_percent" | "margin_fixed" | "remove"; value?: number | undefined; unit?: "usd" | "inr" | undefined };
 const marginSchema = z.object({ kind: z.enum(["pct", "fixed"]), value: z.number() });
 const own = marginSchema.exactOptional();
 const marginsSchema = z.object({ user: own, reseller: own, pro: own, bot: own, bot_reseller: own });
@@ -42,11 +43,25 @@ function askMargin(ask: PriceAsk, cost: number | null, rate: number): Margin | n
   if (ask.mode === "remove") return null;
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return `${name}: the value must be 0 or more.`;
   if (ask.mode === "margin_percent") return value <= 1000 ? { kind: "pct", value } : `${name}: a percentage margin can be at most 1000%.`;
-  if (ask.mode === "margin_fixed") return value <= 1000000 ? { kind: "fixed", value: Number(value.toFixed(2)) } : `${name}: the amount is too large.`;
+  // Owner's rule: an amount is taken in the money the admin said, never guessed. The shop keeps dollars, a bot keeps rupees.
+  if (bot && ask.unit === "usd") return `${name}: bot prices are in rupees. Give the amount in rupees.`;
+  const rupees = !bot && ask.unit === "inr";
+  if (!bot && !ask.unit) return `${name}: say whether ${value} is in dollars or in rupees.`;
+  if ((bot || rupees) && !(rate > 0) && (rupees || ask.mode === "selling_price")) return `${name}: the ₹ for $1 rate is not set in Settings, so rupees cannot be used yet.`;
+  // Rupees for a shop role go the way the Pricing page takes them (marginForPrice, readMargin): into dollars at the shop's rate, rounded up to a cent.
+  const fromRupees = (box: ReturnType<typeof marginForPrice>): Margin | string => { const m = readMargin(box, rate); return m && m !== "bad" ? m : `${name}: the amount is too large.`; };
+  if (ask.mode === "margin_fixed") {
+    if (rupees) return fromRupees({ kind: "inr", value: String(value) });
+    return value <= 1000000 ? { kind: "fixed", value: Number(value.toFixed(2)) } : `${name}: the amount is too large.`;
+  }
   if (cost === null) return `${name}: a selling price needs one plan. Set it plan by plan, or give a margin instead.`;
-  if (bot && !(rate > 0)) return `${name}: bot prices are in rupees and the ₹ for $1 rate is not set in Settings.`;
-  const base = bot ? Math.round(cost * rate) : cost, price = Math.round(value * 100);
   // Owner's rule: nothing sells below cost.
+  if (rupees) {
+    const box = marginForPrice(String(value), cost, ask.role, "inr", rate);
+    if (Number(box.value) < 0) return `${name}: ₹${value.toFixed(2)} is below the cost of ${inrText(cost, rate)} (${roleMoney(ask.role, cost)}). Nothing sells below cost.`;
+    return fromRupees(box);
+  }
+  const base = bot ? Math.round(cost * rate) : cost, price = Math.round(value * 100);
   if (price < base) return `${name}: ${roleMoney(ask.role, price)} is below the cost of ${roleMoney(ask.role, base)}. Nothing sells below cost.`;
   return { kind: "fixed", value: (price - base) / 100 };
 }
@@ -62,9 +77,14 @@ function apply(own: Margins | null, asks: PriceAsk[], cost: number | null, rate:
   }
   return { margins, roles };
 }
+/** A price on the card: a shop price in dollars with its rupees beside it, a bot price in rupees. */
+const shown = (role: MarginRole, amount: number | null, rate: number) => {
+  const inr = role.startsWith("bot") ? "" : inrText(amount, rate);
+  return `${roleMoney(role, amount)}${inr ? ` (${inr})` : ""}`;
+};
 const line = (what: string, role: MarginRole, plan: PricedPlan, effective: Margins, rate: number): ProposalLine => {
   const m = effective[role];
-  return { what, role: roleName(role), before: roleMoney(role, plan.prices[role]), after: roleMoney(role, rolePrice(plan.cost_cents, role, m, rate)), margin: m ? marginText(role, m, rate) : "no margin" };
+  return { what, role: roleName(role), before: shown(role, plan.prices[role], rate), after: shown(role, rolePrice(plan.cost_cents, role, m, rate), rate), margin: m ? marginText(role, m, rate) : "no margin" };
 };
 
 /** One plan's own margin. A selling price becomes a fixed margin: price - the plan's cost. */

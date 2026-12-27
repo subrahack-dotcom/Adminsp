@@ -1,0 +1,98 @@
+{
+  "source": "code-archive",
+  "archive": "admin-shops-updated-2026-12-27-v2.zip",
+  "note": "The archive holds a TanStack Start website (frontend/) and a separate Express + PostgreSQL API server with a Telegram bot runtime (server/). The website reaches the server only through BACKEND_URL. The owner chose on 2026-12-27 to keep data, accounts and bots on their own server; nothing moves to Lovable Cloud.",
+  "capabilities": [
+    {
+      "capability": "code: website (TanStack Start)",
+      "source": "archive frontend/",
+      "outcome": "migrate",
+      "status": "verified",
+      "next_action": "Build OK, 260 website tests pass, sign-in page opened at phone and desktop size, signed-out /dashboard goes to the sign-in page (2026-12-27)"
+    },
+    {
+      "capability": "code: API server + Telegram bot runtime (Express, Node 22)",
+      "source": "archive server/",
+      "outcome": "preserve",
+      "status": "preserved",
+      "next_action": "In server/, source unchanged; bun.lock regenerated with the same package versions as the archive. Its tests need a real Postgres and were not run. Owner deploys server/ on their own host"
+    },
+    {
+      "capability": "schema (77 SQL migrations, PostgreSQL)",
+      "source": "server/src/db/migrations",
+      "outcome": "preserve",
+      "status": "preserved",
+      "next_action": "Kept on the owner's server (owner's choice, 2026-12-27)"
+    },
+    {
+      "capability": "records",
+      "source": "owner's PostgreSQL (no export in archive)",
+      "outcome": "preserve",
+      "status": "preserved",
+      "next_action": "Kept on the owner's server; no export needed"
+    },
+    {
+      "capability": "auth identities",
+      "source": "server/src/auth.js (username/password, 2FA, sessions)",
+      "outcome": "preserve",
+      "status": "pending",
+      "next_action": "Kept on the owner's server; needs a working BACKEND_URL, then a real sign-in by the owner"
+    },
+    {
+      "capability": "authorization",
+      "source": "server-enforced roles (admin, manager, seller, sub-seller)",
+      "outcome": "preserve",
+      "status": "pending",
+      "next_action": "Verify with a real sign-in"
+    },
+    {
+      "capability": "uploaded file bytes",
+      "source": "none detected in the website",
+      "outcome": "n/a",
+      "status": "n/a",
+      "next_action": "Bot images are handled by the API server"
+    },
+    {
+      "capability": "external providers",
+      "source": "payment gateways (FamGateway, PanelPay), Telegram, web push, supplier APIs; all called from server/",
+      "outcome": "preserve",
+      "status": "preserved",
+      "next_action": "No change; configured on the owner's server"
+    },
+    {
+      "capability": "public endpoints, callbacks, webhooks",
+      "source": "server/src/app.js (/api/webhooks/*, /api/telegram/:botId, /pay/:id, /api/v1)",
+      "outcome": "preserve",
+      "status": "preserved",
+      "next_action": "Stay on the server's address; no cutover"
+    },
+    {
+      "capability": "schedules",
+      "source": "bot sweep / auto-load timers inside the server process",
+      "outcome": "preserve",
+      "status": "preserved",
+      "next_action": "Stay in the server process"
+    },
+    {
+      "capability": "secrets",
+      "source": "website: BACKEND_URL, SESSION_SECRET",
+      "outcome": "migrate",
+      "status": "pending",
+      "next_action": "SESSION_SECRET generated 2026-12-27 (everyone signs in again). BACKEND_URL saved by the owner on 2026-12-27, but that address answers 404 'Application not found' at /health, /health/ready and /api/auth/status (the host has no running app there): owner replaces it with the server's current public address"
+    },
+    {
+      "capability": "cutover",
+      "source": "publish + domain",
+      "outcome": "migrate",
+      "status": "pending",
+      "next_action": "Owner publishes and points the domain here"
+    },
+    {
+      "capability": "verification",
+      "source": "build, tests, pages, sign-in",
+      "outcome": "verify",
+      "status": "partial",
+      "next_action": "Signed-in screens, a real payment and a real bot message need BACKEND_URL and the owner's account"
+    }
+  ]
+}

@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { backendFetch } from "./admin-backend.server";
 import { streamGroq, type GroqMessage, type GroqTool } from "./groq.server";
-import { defaultProposal, marginChangeSchema, planProposal, pricedProductsSchema, pricingInfoSchema, productProposal, type AssistantEvent, type Proposal, type Proposed } from "./assistant-pricing";
+import { defaultProposal, marginChangeSchema, planProposal, pricedProductsSchema, pricingInfoSchema, productProposal, type AssistantEvent, type PriceAsk, type Proposal, type Proposed } from "./assistant-pricing";
 import { changeText, MARGIN_ROLES, type Margins } from "./margins";
 
 export type ChatTurn = { role: "user" | "assistant"; text: string };
@@ -20,6 +20,8 @@ Pricing rules of this shop:
 - Roles: ${MARGIN_ROLES.map((r) => `${r.id} (${r.name}, in ${r.money})`).join(", ")}. Shop roles are in dollars; bot roles are in rupees.
 - Nothing may sell below cost.
 - A selling price the admin gives for a plan is stored as that plan's fixed margin (price - cost).
+- Money units. The admin gives a value in one of three units, as a margin or as a selling price: percent (margin only), dollars, or rupees. Pass the number exactly as the admin said it and set unit to the money they said: "inr" for rupees / Rs / ₹ / INR / रुपये, "usd" for dollars / $ / USD. NEVER convert between rupees and dollars yourself and never pass a rupee number as dollars: the tool converts at the shop's own rate, and the shop then shows the price in dollars. Bot roles are always rupees ("inr").
+- If the admin gives an amount for a shop role without saying dollars or rupees, and it is not clear from earlier in the conversation, ask which one before proposing. Once the admin says "these are rupees" (or dollars), keep that unit for the following amounts until they say otherwise.
 
 How you work:
 - Look things up with the tools before answering; never guess a price, cost, id or name.
@@ -36,11 +38,11 @@ const TOOLS: GroqTool[] = [
     description: "Read one part of the shop: summary (today's numbers), pricing (default margins and counts), users (accounts with balance and tier), deposits.",
     parameters: { type: "object", properties: { section: { type: "string", enum: ["summary", "pricing", "users", "deposits"] }, search: { type: "string" }, page: { type: "integer", minimum: 1 } }, required: ["section"], additionalProperties: false } } },
   { type: "function", function: { name: "propose_price_change",
-    description: "Show the admin a confirmation card for a price or margin change. Nothing changes until the admin presses Confirm. target 'plan' needs product_name, product_id and plan_id; 'product' needs product_name and product_id; 'default' needs neither. selling_price is in the role's own money (dollars for user/reseller/pro, rupees for bot roles) and works for a plan, or a product with a single plan.",
+    description: "Show the admin a confirmation card for a price or margin change. Nothing changes until the admin presses Confirm. target 'plan' needs product_name, product_id and plan_id; 'product' needs product_name and product_id; 'default' needs neither. selling_price works for a plan, or a product with a single plan. Each change carries the value exactly as the admin said it plus its unit; the tool does every currency conversion.",
     parameters: { type: "object", properties: {
       target: { type: "string", enum: ["plan", "product", "default"] },
       product_name: { type: "string" }, product_id: { type: "string" }, plan_id: { type: "string" },
-      changes: { type: "array", minItems: 1, items: { type: "object", properties: { role: { type: "string", enum: roles }, mode: { type: "string", enum: ["selling_price", "margin_percent", "margin_fixed", "remove"] }, value: { type: "number" } }, required: ["role", "mode"], additionalProperties: false } },
+      changes: { type: "array", minItems: 1, items: { type: "object", properties: { role: { type: "string", enum: roles }, mode: { type: "string", enum: ["selling_price", "margin_percent", "margin_fixed", "remove"] }, value: { type: "number", description: "The number as the admin said it, not converted" }, unit: { type: "string", enum: ["usd", "inr", "percent"], description: "The money of value: inr when the admin said rupees/Rs/₹/INR, usd when they said dollars/$; percent for margin_percent. Bot roles: inr." } }, required: ["role", "mode"], additionalProperties: false } },
     }, required: ["target", "changes"], additionalProperties: false } } },
 ];
 
@@ -48,7 +50,7 @@ const findArgs = z.object({ search: z.string().max(80).default(""), page: z.numb
 const infoArgs = z.object({ section: z.enum(["summary", "pricing", "users", "deposits"]), search: z.string().max(80).default(""), page: z.number().int().min(1).max(500).default(1) });
 const proposeArgs = z.object({
   target: z.enum(["plan", "product", "default"]), product_name: z.string().max(120).optional(), product_id: z.string().max(60).optional(), plan_id: z.string().max(60).optional(),
-  changes: z.array(z.object({ role: roleEnum, mode: z.enum(["selling_price", "margin_percent", "margin_fixed", "remove"]), value: z.number().optional() })).min(1).max(5),
+  changes: z.array(z.object({ role: roleEnum, mode: z.enum(["selling_price", "margin_percent", "margin_fixed", "remove"]), value: z.number().optional(), unit: z.enum(["usd", "inr", "percent"]).optional() })).min(1).max(5),
 });
 const SECTION_PATH = { summary: "/dashboard", pricing: "/margins", users: "/users", deposits: "/deposits" } as const;
 const LABEL: Record<string, string> = { find_products: "Looking up products", shop_info: "Reading the shop", propose_price_change: "Preparing a change for you to confirm" };
@@ -69,7 +71,7 @@ const fail = (error: string): ToolResult => ({ output: JSON.stringify({ error })
 async function propose(ctx: Ctx, raw: unknown): Promise<ToolResult> {
   const args = proposeArgs.safeParse(raw);
   if (!args.success) return fail("The change was not understood. Give target and changes (role, mode, value).");
-  const a = args.data;
+  const a = { ...args.data, changes: args.data.changes.map((c): PriceAsk => ({ role: c.role, mode: c.mode, value: c.value, unit: c.unit === "percent" ? undefined : c.unit })) };
   const info = await read(ctx, pricingInfoSchema, "/margins");
   if (!info.ok) return fail(info.error);
   const rate = info.data.inrPerUsd;
@@ -112,7 +114,7 @@ async function runTool(ctx: Ctx, name: string, raw: unknown): Promise<ToolResult
     ]);
     if (!found.ok) return fail(found.error);
     return { output: cut(JSON.stringify({ total: found.data.total, page: a.data.page, rupees_per_dollar: info.ok ? info.data.inrPerUsd : null, default_margins: info.ok ? info.data.default : null,
-      note: "cost_cents and shop prices are in cents; bot prices are in paise", products: found.data.data })) };
+      note: "cost_cents and shop prices are in US cents; bot prices are in paise. To show the admin a shop price in rupees, multiply dollars by rupees_per_dollar", products: found.data.data })) };
   }
   if (name === "shop_info") {
     const a = infoArgs.safeParse(raw);

@@ -31,7 +31,7 @@ html::after { top: -640px;
   animation: snow-near 13s linear infinite; }
 @keyframes snow-far { to { transform: translate3d(0, 440px, 0); } }
 @keyframes snow-near { to { transform: translate3d(0, 640px, 0); } }
-/* Phones and tablets (owner's report 2026-12-26: scrolling felt heavy): every moving full-screen layer is blended again on each scrolled frame, so touch screens get one still backdrop (blooms + grid together) and one snow layer; the lighter card rule is under "Surfaces". */
+/* Phones and tablets (owner's report 2026-12-26: scrolling felt heavy): every moving full-screen layer is blended again on each scrolled frame, so touch screens get one still backdrop (blooms + grid together) and no snow (see the block at the end of this file); the lighter card rule is under "Surfaces". */
 @media (pointer: coarse) {
   body::before { background: var(--grid-lines), var(--blooms); }
   body::after, html::after { display: none; }
@@ -290,3 +290,24 @@ h3 .ei, h2 > .ei { color: var(--acc); }
 .dark .btn:disabled { filter: saturate(.6); }
 .dark .bnav button.on, .dark .tabs button.on { text-shadow: 0 0 14px color-mix(in oklab, var(--acc) 60%, transparent); }
 .dark .login-card { background: linear-gradient(165deg, color-mix(in oklab, var(--card) 86%, var(--acc)), var(--card) 46%, color-mix(in oklab, var(--card) 88%, var(--acc2))); }
+
+/* ---- Touch screens: smooth scrolling in long lists (owner's report 2026-12-27: lists lag and feel stuck) ----
+ * Kept last so it wins over the rules above. What a phone pays for while a list scrolls: every see-through bar pinned over the
+ * list and every moving full-screen layer is blended again on each frame, and every blurred glow under a card or button has to
+ * be drawn again as its row scrolls in. So here: the pinned bars are solid, the backdrop stands still, and rows keep their
+ * edge and colours but lose the blurred glow. The look on a computer is untouched. */
+@media (pointer: coarse) {
+  html::before { display: none; }
+  .top, .bnav, .bt-tabs { background: var(--bg); }
+  .save-bar, #toast { background: var(--card2); }
+  .bnav { box-shadow: none; }
+  .card, .sub, .kpi, .bh, .price-item, .stc, .cmode, .cbox, .ptab, .login-note { box-shadow: inset 0 1px 0 var(--edge); transition: transform .12s; }
+  .btn, .btn.red { box-shadow: 0 0 0 1px oklch(1 0 0 / 14%) inset; transition: transform .12s; }
+  .btn.ghost, .btn:disabled { box-shadow: none; }
+  .inp, .tx, .sel, .dd-btn, .api-plan-trigger { box-shadow: none; }
+  .pill, .brand-mark, .av, .bh-av, .page-ic, .tog.on, .tog.on::after, .tabs button.on, .mg-kind button.on, .chip.on, .seg button.on { box-shadow: none; }
+  .tabs button.on { box-shadow: inset 0 -2px 0 var(--acc); }
+  .tog.on { box-shadow: inset 0 0 0 1px var(--ok); }
+  /* A finger that lands on a row to scroll must not start a glow on it. */
+  button.sub:active, button.kpi:active, .price-plan:active, .ib:active:not(:disabled) { box-shadow: none; }
+}
