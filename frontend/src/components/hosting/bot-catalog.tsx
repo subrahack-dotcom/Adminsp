@@ -67,7 +67,7 @@ function MarginCell({ title, label, cost, box, empty, onChange }: { title: strin
     <span className="mcell-p" data-testid="margin-price">{price === null ? (box.value.trim() ? "Check the margin" : empty) : <>Sells at <b>{rupee(price)}</b></>}</span></PlanCell>;
 }
 type CardProps = {
-  base: string; product: ShopProduct; forceOpen: boolean; open: boolean; onToggle: (pid: string, open: boolean) => void; stockOn: boolean;
+  base: string; product: ShopProduct; open: boolean; onToggle: (pid: string, open: boolean) => void; stockOn: boolean;
   draft: Drafts; setDraft: Dispatch<SetStateAction<Drafts>>;
 };
 /** The inside of an open product: built only while the product is open, so a long list stays light. */
@@ -124,21 +124,22 @@ function ProductBody({ base, product: p, draft, setDraft, stockOn }: Pick<CardPr
   </div>;
 }
 // A card is drawn again only when its own product, its open state or one of its own typed boxes changed: typing in one product leaves the rest alone.
-const ProductCard = memo(function ProductCard({ base, product: p, forceOpen, open, onToggle, draft, setDraft, stockOn }: CardProps) {
-  const live = p.plans.filter((x) => x.visible).length, hidden = p.plans.length - live, shown = forceOpen || open;
+const ProductCard = memo(function ProductCard({ base, product: p, open: shown, onToggle, draft, setDraft, stockOn }: CardProps) {
+  const live = p.plans.filter((x) => x.visible).length, hidden = p.plans.length - live;
   return <details className="card pcard" style={{ padding: 0 }} open={shown}>
-    <summary aria-expanded={shown} onClick={(e) => { e.preventDefault(); if (!forceOpen) onToggle(p.pid, !open); }}>
+    <summary aria-expanded={shown} onClick={(e) => { e.preventDefault(); onToggle(p.pid, !shown); }}>
       <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b>{p.fresh ? <> <span className="tag g">New</span></> : null}{p.own ? <> <span className="tag p">My own</span></> : null}{p.change ? <> <PriceMoveTag change={p.change} /></> : null}<span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.hidden ? em(" · 🙈 hidden from bot") : ""}{p.maintenance ? em(" · 🛠 maintenance") : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}</span></span>
       <span className="note">▾</span></summary>
     {shown ? <ProductBody base={base} product={p} draft={draft} setDraft={setDraft} stockOn={stockOn} /> : null}
   </details>;
-}, (a, b) => a.base === b.base && a.product === b.product && a.forceOpen === b.forceOpen && a.open === b.open && a.stockOn === b.stockOn && a.onToggle === b.onToggle
+}, (a, b) => a.base === b.base && a.product === b.product && a.open === b.open && a.stockOn === b.stockOn && a.onToggle === b.onToggle
   && a.product.plans.every((x) => a.draft[x.id] === b.draft[x.id]));
 export function ProductsTab({ base }: { base: string }) {
   const q = useAdminQuery<Products>(`${base}/ctl/products`);
   const [search, setSearch] = useState("");
   // The list follows the typed word a moment later, so typing never waits for it.
   const term = norm(useDeferredValue(search)).trim();
+  // Owner's rule (2026-12-27): a product is closed until it is tapped; a search only narrows the list and opens nothing.
   const [open, setOpen] = useState<Set<string>>(new Set());
   // Typed but not yet saved prices; kept while searching.
   const [draft, setDraft] = useState<Drafts>({});
@@ -178,7 +179,7 @@ export function ProductsTab({ base }: { base: string }) {
     <OwnStock base={base} />
     <div className="sec">All products in your bot</div>
     <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search product or plan…" aria-label="Search product or plan" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
-    <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} stockOn={q.data?.key_history === true} forceOpen={Boolean(term)} open={open.has(p.pid)} draft={draft} setDraft={setDraft} onToggle={onToggle} />)
+    <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} stockOn={q.data?.key_history === true} open={open.has(p.pid)} draft={draft} setDraft={setDraft} onToggle={onToggle} />)
       : all.length ? <EmptyBox title="No product found">Try a different word.</EmptyBox> : <EmptyBox title="No products yet">The shop has no products for you right now.</EmptyBox>}</div>
   </>;
 }

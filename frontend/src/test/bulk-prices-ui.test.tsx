@@ -131,3 +131,32 @@ it("Bulk update for one product: the product is picked once, lines start with th
     ["/margins/products/p3", { margins: { reseller: { kind: "pct", value: 2 } } }],
   ]);
 });
+
+it("Bulk update: a checked line can be removed; it leaves the box too and is not saved", async () => {
+  mocks.api.mockImplementation(async ({ data }) => {
+    if (data.method === "PUT") return { ok: true, json: JSON.stringify({ plans: 1, changed: 1, up: 1, down: 0, dry: false }) };
+    if (data.path === "/margins") return { ok: true, json: JSON.stringify(info) };
+    const q = (data.query?.["q"] ?? "").toLowerCase();
+    const rows = shop(false).filter((p) => p.name.toLowerCase().includes(q));
+    return { ok: true, json: JSON.stringify({ data: rows, total: rows.length, page: 1, limit: Number(data.query?.["limit"] ?? 20) }) };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><AdminProvider connected role={ROLE} go={vi.fn()}><PricingPage /></AdminProvider></QueryClientProvider>);
+  await screen.findByTestId("price-Alpha VPN");
+  const box = screen.getByLabelText<HTMLTextAreaElement>("Bulk price lines");
+  fireEvent.change(picker().getByLabelText("Product for all lines"), { target: { value: "alpha" } });
+  fireEvent.click(await picker().findByRole("button", { name: "Alpha VPN" }));
+  fireEvent.change(box, { target: { value: "7 | user=+5%\n# a note\n1m | user=+6%\nreseller=+2%" } });
+  fireEvent.click(screen.getByRole("button", { name: /Check prices/ }));
+  await screen.findByTestId("bulk-line-4");
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove line 3" }));
+  // The line is gone from the list and from the box; the line after it moved up to its number.
+  expect(box.value).toBe("7 | user=+5%\n# a note\nreseller=+2%");
+  expect(screen.queryByTestId("bulk-line-4")).toBeNull();
+  expect(line(3).getByText("Alpha VPN · all plans")).toBeTruthy();
+  expect(line(1).getByText("Alpha VPN · 7 Days")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /Apply 2 changes/ }));
+  await screen.findByText("2 changes saved.");
+  expect(sent("PUT").map((d) => d.path)).toEqual(["/margins/plans/a7", "/margins/products/p1"]);
+});

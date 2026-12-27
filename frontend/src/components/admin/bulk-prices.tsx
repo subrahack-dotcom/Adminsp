@@ -1,7 +1,7 @@
 import { Ic } from "@/components/icon";
 import { bulkExample, parseBulk, resolveBulk, searchProducts, type BulkLine, type BulkPicks, type BulkRow } from "@/lib/bulk-prices";
 import { MARGIN_ROLES, type MarginRole, type PricedProduct, type PricingInfo } from "@/lib/margins";
-import { ChevronDown, Search } from "lucide-react";
+import { ChevronDown, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useAction, useAdmin, useAdminQuery, useSettled, type Paged } from "./core";
 
@@ -38,7 +38,7 @@ function OneProduct({ product, onPick }: { product: PricedProduct | null; onPick
   );
 }
 
-function Row({ row, catalog, onPick }: { row: BulkRow; catalog: readonly PricedProduct[]; onPick: (of: "product" | "plan", id: string) => void }) {
+function Row({ row, catalog, onPick, onDrop }: { row: BulkRow; catalog: readonly PricedProduct[]; onPick: (of: "product" | "plan", id: string) => void; onDrop: () => void }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   // Only a line whose product was not found offers the search.
@@ -46,7 +46,7 @@ function Row({ row, catalog, onPick }: { row: BulkRow; catalog: readonly PricedP
   const results = open ? searchProducts(catalog, q) : [];
   return (
     <div className={`bulk-row ${row.state}`} data-testid={`bulk-line-${row.n}`}>
-      <small>Line {row.n}: <code>{row.raw}</code></small>
+      <div className="bulk-top"><small>Line {row.n}: <code>{row.raw}</code></small><button type="button" className="bulk-drop" aria-label={`Remove line ${row.n}`} onClick={onDrop}><X size={16} aria-hidden="true" /></button></div>
       {row.state === "ok" ? row.changes.map((c) => (
         <div key={c.request.path}>
           <b>{c.title}</b>
@@ -138,6 +138,14 @@ export function BulkPrices({ info, sample }: { info: PricingInfo; sample?: Price
     setChecked(null);
     setReport({ saved, failed });
   }
+  /** Takes one checked line out of the list and out of the box; the lines after it move up one number, with what was picked for them. */
+  function drop(n: number) {
+    if (!checked) return;
+    const left = checked.lines.filter((l) => l.n !== n).map((l) => (l.n > n ? { ...l, n: l.n - 1 } : l));
+    setText((now) => now.split(/\r?\n/).filter((_, i) => i !== n - 1).join("\n"));
+    setPicks((now) => { const next: BulkPicks = {}; for (const [key, value] of Object.entries(now)) { const at = Number(key); if (at !== n) next[at > n ? at - 1 : at] = value; } return next; });
+    setChecked(left.length ? { ...checked, lines: left } : null);
+  }
   const toggle = (role: MarginRole) => setRoles((now) => { const next = new Set(now); if (next.has(role)) next.delete(role); else next.add(role); return next; });
   const pick = (n: number) => (of: "product" | "plan", id: string) => setPicks((now) => ({ ...now, [n]: of === "product" ? { product: id } : { ...now[n], plan: id } }));
 
@@ -183,7 +191,7 @@ export function BulkPrices({ info, sample }: { info: PricingInfo; sample?: Price
         </div>
         {checked ? (
           <div className="bulk-result" aria-live="polite">
-            {rows.map((row) => <Row key={row.n} row={row} catalog={checked.catalog} onPick={pick(row.n)} />)}
+            {rows.map((row) => <Row key={`${row.n} ${row.raw}`} row={row} catalog={checked.catalog} onPick={pick(row.n)} onDrop={() => drop(row.n)} />)}
             <div className="note" style={{ margin: "10px 0 0" }}>{jobs.length} change{jobs.length === 1 ? "" : "s"} ready{waiting ? `, ${waiting} line${waiting === 1 ? " needs" : "s need"} a fix and will not be saved` : ""}. Nothing is saved until you press Apply.</div>
             <button className="btn" disabled={busy || !jobs.length} onClick={() => void apply()}><Ic n="save" /> {progress || `Apply ${jobs.length} change${jobs.length === 1 ? "" : "s"}`}</button>
           </div>

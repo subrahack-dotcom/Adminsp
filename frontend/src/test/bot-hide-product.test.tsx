@@ -62,3 +62,20 @@ describe("Bot products: Your stock (owner's rule, 2026-12-21)", () => {
   });
 });
 
+
+// Owner's rule (2026-12-27): products stay closed until tapped, and a search opens nothing.
+describe("Bot products: closed until tapped", () => {
+  it("a search narrows the list without opening a product; a tap opens and closes it", () => {
+    mocks.data = { [`${base}/ctl/products`]: { products: [product({ hidden: false }), product({ pid: "p2", name: "Alpha VPN", plans: [{ id: "pl2", duration: "7 Days", price: 80, reseller_price: 60, visible: true, cost: 50, sold: 0 }] })] } };
+    render(<QueryClientProvider client={new QueryClient()}><ProductsTab base={base} /></QueryClientProvider>);
+    expect(screen.queryByRole("button", { name: /In stock/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Search product or plan"), { target: { value: "drip" } });
+    expect(screen.queryByText("Alpha VPN")).toBeNull();
+    expect(screen.getByText("Drip Client")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /In stock/ })).toBeNull();
+    fireEvent.click(screen.getByText("Drip Client"));
+    expect(screen.getByRole("button", { name: /In stock/ })).toBeTruthy();
+    fireEvent.click(screen.getByText("Drip Client"));
+    expect(screen.queryByRole("button", { name: /In stock/ })).toBeNull();
+  });
+});

@@ -94,6 +94,11 @@ button.sub { transition: border-color .15s; }
 .sub .h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 700; }
 .sub .st { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 5px 0 8px; color: var(--mut); font-size: 13px; }
 .sub .st b { color: var(--txt); }
+.prod-toggle { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 40px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
+.prod-toggle .prod-name, .prod-toggle small { display: block; overflow-wrap: anywhere; }
+.prod-toggle small { color: var(--mut); font-size: 13px; font-weight: 400; }
+.prod-toggle .chev { width: 18px; height: 18px; color: var(--mut); transition: transform .18s; }
+.prod-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
 .row { display: flex; align-items: center; gap: 8px; }
 .row > * { flex: 1 1 0%; min-width: 0; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -247,7 +252,9 @@ details > summary { cursor: pointer; }
 textarea.bulk-text { height: 160px; margin-bottom: 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13.5px; line-height: 1.5; white-space: pre; overflow-x: auto; }
 .bulk-result { margin-top: 12px; }
 .bulk-row { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--line); min-width: 0; }
-.bulk-row > small { color: var(--mut); font-size: 12px; }
+.bulk-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+.bulk-top > small { color: var(--mut); font-size: 12px; }
+.bulk-drop { display: grid; place-items: center; width: 32px; height: 32px; margin: -4px 0; padding: 0; border: 1px solid var(--line2); border-radius: 9px; background: transparent; color: var(--bad); }
 .bulk-row b { display: block; }
 .bulk-price { display: block; font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .bulk-price strong { color: var(--ok); }

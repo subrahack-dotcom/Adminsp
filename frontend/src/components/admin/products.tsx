@@ -1,4 +1,5 @@
 import { Ic } from "@/components/icon";
+import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { SOURCE_FILTERS, bulkDeleteBody, isSourceFilter, productsQuery, type SourceFilter } from "@/lib/products";
 import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSettled, useSwitches, type Paged } from "./core";
@@ -134,6 +135,9 @@ export function ProductsPage() {
   const rows = source ? sent.filter((p) => p.source === source) : sent;
   const total = rows.length === sent.length ? products.data?.total ?? 0 : rows.length;
   const filtered = Boolean(search.trim() || source);
+  // Owner's rule (2026-12-27): a product is closed until it is tapped; a search or another page opens nothing.
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const flip = (id: string) => setOpen((old) => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   // Ticked products; "all" means every product the search shows, on every page.
   const [picked, setPicked] = useState<string[] | "all">([]);
   const isPicked = (id: string) => picked === "all" || picked.includes(id);
@@ -161,11 +165,17 @@ export function ProductsPage() {
         </div>
       ) : null}
       <ListState query={products} empty={!rows.length} icon="box" emptyTitle={filtered ? "No products found" : "No products yet"} emptyText={filtered ? "Try another name or source." : "Load products from a supplier, or add your own stock."} />
-      {rows.map((product) => (
+      {rows.map((product) => { const shown = open.has(product.id); return (
         <div className="sub" key={product.id} data-testid={`product-${product.name}`}>
-          <div className="h"><input type="checkbox" className="bulk-box" aria-label={`Select ${product.name}`} checked={isPicked(product.id)} onChange={(e) => tick(product.id, e.target.checked)} /> <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{product.name} {product.badge ? <span className="tag g">{product.badge}</span> : null}</span>{product.active ? null : <span className="tag r">Off</span>}</div>
-          <div className="st"><span>{sourceName(product.source)}</span><span>{product.plans.length} plan{product.plans.length === 1 ? "" : "s"}</span></div>
-          <div className="plans">
+          <div className="h"><input type="checkbox" className="bulk-box" aria-label={`Select ${product.name}`} checked={isPicked(product.id)} onChange={(e) => tick(product.id, e.target.checked)} />
+            <button type="button" className="prod-toggle" aria-expanded={shown} onClick={() => flip(product.id)}>
+              <span><span className="prod-name">{product.name} {product.badge ? <span className="tag g">{product.badge}</span> : null}</span><small>{sourceName(product.source)} · {product.plans.length} plan{product.plans.length === 1 ? "" : "s"}</small></span>
+              {product.active ? null : <span className="tag r">Off</span>}
+              <ChevronDown className="chev" aria-hidden="true" />
+            </button>
+          </div>
+          {shown ? <>
+          <div className="plans" style={{ marginTop: 10 }}>
             {product.plans.map((plan) => (
               <span key={plan.id}><b>{plan.label}</b> · {rolePrices(plan)}
                 {product.source === "stock" ? <> · <button aria-label={`Stock for ${plan.label}`} onClick={() => openModal(<StockModal product={product} plan={plan} />)}>{plan.stock} keys</button></> : null}</span>
@@ -178,8 +188,9 @@ export function ProductsPage() {
             <button className="ib r" onClick={() => openModal(<Confirm title="Delete product" yes="Delete" danger text={<>Delete <b>{product.name}</b> with its plans and unsold stock keys? Past sales stay in Key Sales.</>}
               onYes={() => run(() => call("DELETE", `/products/${product.id}`), "Product deleted")} />)}><Ic n="trash" /> Delete</button>
           </div>
+          </> : null}
         </div>
-      ))}
+      ); })}
       <Pager page={page} total={total} limit={20} onPage={setPage} />
     </>
   );
