@@ -225,7 +225,7 @@ test('a picture Telegram is too busy to give is asked for again, and saved emoji
   // Three emojis were saved earlier without a picture: two have one in Telegram, one is animated with no still picture, one Telegram no longer knows.
   await s.pool.query("INSERT INTO shared_emojis(n,emoji_id,fallback) SELECT nextval('shared_emoji_seq'),id,'🛒' FROM unnest(ARRAY['501','502','503','504']) AS id");
   s.fetcher.sticker = id => id === '503' ? { custom_emoji_id: id, emoji: '🛒', is_animated: true, file_id: 'tgs' } : id === '504' ? {} : null;
-  assert.deepEqual((await s.agent.get(`${PATH}/pictures`).expect(200)).body, { missing: 4, total: 34 });
+  assert.deepEqual((await s.agent.get(`${PATH}/pictures`).expect(200)).body, { missing: 4, total: 34, max: 500, max_low: 10, max_high: 2000 });
   await s.as.post(`${PATH}/pictures`, { after: 0 }).expect(r => assert.ok([401, 403].includes(r.status)));
   const done = (await write(s.agent, 'post', `${PATH}/pictures`, { after: 0 }).expect(200)).body;
   assert.deepEqual([done.fixed, done.none, done.failed, done.next, done.missing, done.total], [2, 2, 0, null, 2, 34]);
@@ -239,4 +239,90 @@ test('a picture Telegram is too busy to give is asked for again, and saved emoji
   assert.equal(after.length, 34);
   assert.match(after.find(e => e.id === '503').image, /^data:image\/webp;base64,/);
   assert.equal((await s.agent.get(`${PATH}/pictures`).expect(200)).body.missing, 1);
+});
+
+test('an emoji is saved once however it arrives: sent to a bot, sent again, in a pack, the pack again, or from another bot', async () => {
+  const s = await shop();
+  const PATH = '/api/admin/hosted-bots/default-design/ctl/emojis';
+  const pack = { title: 'Mix', sticker_type: 'custom_emoji', stickers: ['3001', '3002', '3003', '3002'].map(id => ({ custom_emoji_id: id, emoji: '🛒', file_id: `f${id}`, thumbnail: { file_id: `thumb-${id}` } })) };
+  s.fetcher.packs = { Mix: pack };
+  const load = () => write(s.agent, 'post', `${PATH}/pack`, { link: 'Mix' }).expect(200);
+  await s.say(ADMIN, emojiMessage('3001', '3001'));
+  await s.say(ADMIN, { sticker: { custom_emoji_id: '3001', emoji: '🛒' } });   // the same emoji sent on its own
+  const first = (await load()).body;
+  assert.deepEqual([first.found, first.added, first.already, first.total], [3, 2, 1, 3]);   // the pack names 3002 twice: it counts once
+  const again = (await load()).body;
+  assert.deepEqual([again.added, again.already, again.total], [0, 3, 3]);
+  // A second bot's admin sends the same ones and a new one.
+  const other = await s.signIn('other_seller');
+  const bot2 = await s.make(other, 'Second Shop', 'emj-buy-02', '987654321:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw');
+  const secret2 = s.fetcher.of('setWebhook').at(-1).body.secret_token;
+  await s.api.post(`/api/telegram/${bot2.id}`).set('X-Telegram-Bot-Api-Secret-Token', secret2)
+    .send({ update_id: 1, message: { message_id: 1, chat: { id: ADMIN, type: 'private' }, from: { id: ADMIN, first_name: 'Asha' }, ...emojiMessage('3002', '3003', '3004') } }).expect(200);
+  assert.match(s.fetcher.of('sendMessage').at(-1).body.text, /1 premium emoji saved \(new\)[\s\S]*2 duplicates skipped[\s\S]*Total saved: <b>4<\/b> of 500/);
+  const rows = (await s.pool.query('SELECT emoji_id FROM shared_emojis ORDER BY n')).rows.map(r => r.emoji_id);
+  assert.deepEqual(rows, ['3001', '3002', '3003', '3004']);
+  // The database itself refuses a second copy.
+  await assert.rejects(s.pool.query("INSERT INTO shared_emojis(n,emoji_id,fallback) VALUES (nextval('shared_emoji_seq'),'3001','🛒')"), /duplicate key/);
+});
+
+test('the main admin makes the emoji list larger or smaller: a larger limit lets more in, a smaller one removes nothing and stops new ones', async () => {
+  const s = await shop();
+  const PATH = '/api/admin/hosted-bots/default-design/ctl/emojis';
+  const pack = (from, count) => ({ title: 'P', sticker_type: 'custom_emoji', stickers: Array.from({ length: count }, (_, i) => ({ custom_emoji_id: String(from + i), emoji: '🚀', file_id: `f${from + i}`, thumbnail: { file_id: `thumb-${from + i}` } })) });
+  s.fetcher.packs = { A: pack(1000, 300), B: pack(2000, 300), C: pack(3000, 5) };
+  const load = async link => (await write(s.agent, 'post', `${PATH}/pack`, { link }).expect(200)).body;
+  const limit = max => write(s.agent, 'post', `${PATH}/limit`, { max });
+  assert.equal((await s.agent.get(`${PATH}/pictures`).expect(200)).body.max, 500);
+  await load('A');
+  const cut = await load('B');
+  assert.deepEqual([cut.added, cut.full, cut.total, cut.max], [200, 100, 500, 500]);
+  // Only the main admin, and only inside the range.
+  await s.as.post(`${PATH}/limit`, { max: 600 }).expect(r => assert.ok([401, 403].includes(r.status)));
+  await limit(9).expect(400); await limit(2001).expect(400); await limit(600.5).expect(400); await limit('600').expect(400);
+  // Larger: the rest of the pack now fits, and nothing is saved twice.
+  assert.deepEqual((({ max, total }) => [max, total])((await limit(600).expect(200)).body), [600, 500]);
+  const rest = await load('B');
+  assert.deepEqual([rest.added, rest.already, rest.full, rest.total, rest.max], [100, 200, 0, 600, 600]);
+  assert.equal((await s.agent.get(PATH).expect(200)).body.max, 600);
+  assert.equal((await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body.max, 600);
+  // Smaller than what is saved: every emoji stays, and a new one finds no room, from a pack or sent to a bot.
+  assert.equal((await limit(100).expect(200)).body.total, 600);
+  assert.equal((await s.agent.get(PATH).expect(200)).body.emojis.length, 600);
+  const none = await load('C');
+  assert.deepEqual([none.added, none.full, none.total, none.max], [0, 5, 600, 100]);
+  await s.say(ADMIN, emojiMessage('9991'));
+  assert.match(s.fetcher.of('sendMessage').at(-1).body.text, /Nothing new was saved[\s\S]*1 premium emoji not saved: the shared list is full \(100\)[\s\S]*Total saved: <b>600<\/b> of 100/);
+  // After removing enough, new ones are saved again.
+  await s.pool.query('DELETE FROM shared_emojis WHERE n IN (SELECT n FROM shared_emojis ORDER BY n LIMIT 503)');
+  const back = await load('C');
+  assert.deepEqual([back.added, back.full, back.total], [3, 2, 100]);
+});
+
+test('fetching missing pictures says why each one is still missing, and takes the emoji itself when Telegram refuses its small preview', async () => {
+  const s = await shop();
+  const PATH = '/api/admin/hosted-bots/default-design/ctl/emojis';
+  await s.pool.query("INSERT INTO shared_emojis(n,emoji_id,fallback) SELECT nextval('shared_emoji_seq'),id,'🛒' FROM unnest(ARRAY['601','602','603','604','605']) AS id");
+  s.fetcher.sticker = id => id === '601' ? { custom_emoji_id: id, emoji: '🛒', file_id: 'still-601', thumbnail: { file_id: 'thumb-601' } }   // still emoji, preview refused
+    : id === '602' ? { custom_emoji_id: id, emoji: '🛒', is_animated: true, file_id: 'tgs-602', thumbnail: { file_id: 'thumb-602' } }       // moving emoji, preview refused
+    : id === '603' ? { custom_emoji_id: id, emoji: '🛒', is_video: true, file_id: 'webm-603' }                                              // moving emoji without a preview
+    : id === '604' ? {} : null;                                                                                                             // Telegram no longer knows 604; 605 is fine
+  s.fetcher.refuse = (body, method) => method === 'getFile' && ['thumb-601', 'thumb-602'].includes(body.file_id);
+  const done = (await write(s.agent, 'post', `${PATH}/pictures`, { after: 0 }).expect(200)).body;
+  assert.deepEqual([done.fixed, done.none, done.failed, done.missing], [2, 3, 0, 3]);
+  assert.deepEqual(done.problems.map(p => [p.n - done.problems[0].n, p.fallback, p.again, p.why]), [
+    [0, '🛒', false, 'Telegram said: Bad Request: custom emoji not allowed'],
+    [1, '🛒', false, 'Telegram has only a moving picture of it, and no still one'],
+    [2, '🛒', false, 'Telegram does not know this emoji any more (its pack was removed)'],
+  ]);
+  const list = (await s.agent.get(PATH).expect(200)).body.emojis;
+  assert.deepEqual(list.filter(e => e.image).map(e => e.id), ['601', '605']);
+  assert.ok(s.fetcher.of('getFile').some(c => c.body.file_id === 'still-601'));
+
+  // Telegram is busy every time: the emoji is counted as "try again", with that reason.
+  s.fetcher.refuse = null; s.fetcher.sticker = id => id === '602' ? null : {};
+  s.fetcher.busy = (body, method) => method === 'getFile';
+  const busy = (await write(s.agent, 'post', `${PATH}/pictures`, { after: 0 }).expect(200)).body;
+  assert.deepEqual([busy.fixed, busy.failed, busy.none], [0, 1, 2]);
+  assert.deepEqual(busy.problems.filter(p => p.again).map(p => p.why), ['Telegram asked to wait (too many requests)']);
 });

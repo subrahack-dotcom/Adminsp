@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { DIVIDER, escapeHtml } from './format.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
-import { emojiHtml, emojiIcon, emojiView, fetchMissingPictures, loadEmojiPack, MAX_EMOJIS, pictureCount, removeEmojis } from './emojis.js';
+import { emojiHtml, emojiIcon, emojiView, EMOJI_LIMIT_HIGH, EMOJI_LIMIT_LOW, fetchMissingPictures, loadEmojiPack, pictureCount, removeEmojis, setEmojiMax } from './emojis.js';
 import { readSettings, writeSetting } from '../settings.js';
 import { BUTTON_FONT_IDS } from './fonts.js';
 
@@ -231,10 +231,18 @@ export function defaultDesignRoutes(router, pool, audit, fetcher = fetch) {
     const { after } = z.object({ after: z.number().int().min(0).max(999999).default(0) }).strict().parse(req.body ?? {});
     res.json({ ok: true, ...(await fetchMissingPictures(pool, fetcher, after)) });
   });
+  // Owner's rule (2026-12-28): the main admin makes the shared list larger or smaller. A smaller limit removes no emoji.
+  router.post('/default-design/ctl/emojis/limit', async (req, res) => {
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can change the emoji limit');
+    const { max } = z.object({ max: z.number().int().min(EMOJI_LIMIT_LOW, `The limit cannot be below ${EMOJI_LIMIT_LOW}`).max(EMOJI_LIMIT_HIGH, `The limit cannot be above ${EMOJI_LIMIT_HIGH}`) }).strict().parse(req.body);
+    await setEmojiMax(pool, max);
+    await audit(pool, req, 'shared_emoji_limit', 'setting', 'shared_emojis', { max });
+    res.json({ ok: true, ...(await pictureCount(pool)) });
+  });
   // Every emoji marked on the page goes in one save; one that is already gone is no error, as the result is what was asked for.
   router.post('/default-design/ctl/emojis/remove', async (req, res) => {
     if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can remove an emoji');
-    const { numbers } = z.object({ numbers: z.array(z.number().int().min(1).max(999999)).min(1).max(MAX_EMOJIS) }).strict().parse(req.body);
+    const { numbers } = z.object({ numbers: z.array(z.number().int().min(1).max(999999)).min(1).max(EMOJI_LIMIT_HIGH) }).strict().parse(req.body);
     const removed = await removeEmojis(pool, numbers);
     await audit(pool, req, 'shared_emoji_remove', 'setting', 'shared_emojis', { numbers, removed });
     res.json({ ok: true, removed });

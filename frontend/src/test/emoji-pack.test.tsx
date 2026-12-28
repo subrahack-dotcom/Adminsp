@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), toast: vi.fn(), role: "admin", pictures: null as { missing: number; total: number } | null }));
+const mocks = vi.hoisted(() => ({ call: vi.fn(), toast: vi.fn(), role: "admin", pictures: null as { missing: number; total: number; max?: number; max_low?: number; max_high?: number } | null }));
 vi.mock("@/components/admin/core", () => ({
   Ei: () => null,
   SaveSwitches: () => null,
@@ -56,4 +56,57 @@ it("shows no picture section on a server that does not count pictures yet, or to
   mocks.role = "manager"; mocks.pictures = { missing: 5, total: 10 };
   show();
   expect(screen.queryByTestId("emoji-pictures")).toBeNull();
+});
+
+// Owner's rule: the main admin sets the list's limit, from 10 to 2000, and the counts are read again after it.
+it("saves a new emoji limit only inside the range, and reads the counts again", async () => {
+  mocks.pictures = { missing: 0, total: 300, max: 500, max_low: 10, max_high: 2000 };
+  mocks.call.mockImplementation(async () => { mocks.pictures = { missing: 0, total: 300, max: 600, max_low: 10, max_high: 2000 }; return { ok: true }; });
+  const client = new QueryClient();
+  const refresh = vi.spyOn(client, "invalidateQueries");
+  render(<QueryClientProvider client={client}><PremiumEmojis /></QueryClientProvider>);
+  const card = screen.getByTestId("emoji-limit");
+  expect(card.textContent).toMatch(/300 of 500 saved\. Choose a limit from 10 to 2000\..*deletes no emoji/);
+  const input = screen.getByRole("spinbutton", { name: "Emoji limit" });
+  const save = screen.getByRole("button", { name: "Save limit" });
+  for (const wrong of ["9", "2001", "600.5", ""]) {
+    fireEvent.change(input, { target: { value: wrong } });
+    fireEvent.click(save);
+  }
+  expect(mocks.call).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledWith("Enter a whole number from 10 to 2000", "bad");
+  fireEvent.change(input, { target: { value: "600" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(card.textContent).toMatch(/300 of 600 saved/));
+  expect(mocks.call.mock.calls).toEqual([["POST", "/hosted-bots/default-design/ctl/emojis/limit", { body: { max: 600 } }]]);
+  expect(refresh).toHaveBeenCalledWith({ queryKey: ["admin"] });
+});
+
+it("lists why each emoji has no picture, the ones to try again first", async () => {
+  mocks.pictures = { missing: 2, total: 40 };
+  mocks.call.mockResolvedValue({
+    fixed: 0, none: 1, failed: 1, next: null, missing: 2, total: 40,
+    problems: [
+      { n: 100007, fallback: "🛒", again: false, why: "Telegram said: Bad Request: custom emoji not allowed" },
+      { n: 100009, fallback: "🔥", again: true, why: "Telegram asked to wait (too many requests)" },
+    ],
+  });
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "Fetch missing pictures" }));
+  const rows = await screen.findAllByRole("listitem");
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "🔥 #100009 · Try againTelegram asked to wait (too many requests)",
+    "🛒 #100007Telegram said: Bad Request: custom emoji not allowed",
+  ]);
+  expect(screen.getByRole("status").textContent).not.toMatch(/Telegram was busy/);
+});
+
+it("goes through a list of 2000 emojis to its end", async () => {
+  mocks.pictures = { missing: 2000, total: 2000 };
+  let step = 0;
+  mocks.call.mockImplementation(async () => { step += 1; return { fixed: 1, none: 0, failed: 0, next: step < 34 ? step : null, missing: 2000 - step, total: 2000 }; });
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "Fetch missing pictures" }));
+  await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/34 pictures fetched/));
+  expect(mocks.call).toHaveBeenCalledTimes(34);
 });
