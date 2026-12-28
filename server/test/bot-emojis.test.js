@@ -35,10 +35,11 @@ function telegram() {
     if (String(url).includes('/file/bot')) return { ok: true, status: 200, arrayBuffer: async () => WEBP };
     const method = String(url).split('/').pop(); const body = init?.body ? JSON.parse(init.body) : null;
     calls.push({ method, body });
+    if (f.busy?.(body, method)) return { ok: false, status: 429, json: async () => ({ ok: false, error_code: 429, description: 'Too Many Requests: retry after 0' }) };
     if (f.refuse?.(body, method)) return { ok: false, status: 400, json: async () => ({ ok: false, error_code: 400, description: 'Bad Request: custom emoji not allowed' }) };
     if (method === 'getStickerSet' && !f.packs?.[body.name]) return { ok: false, status: 400, json: async () => ({ ok: false, error_code: 400, description: 'Bad Request: STICKERSET_INVALID' }) };
     const result = method === 'getStickerSet' ? f.packs[body.name] : method === 'getMe' ? { is_bot: true, username: 'my_shop_bot' }
-      : method === 'getCustomEmojiStickers' ? body.custom_emoji_ids.map(id => ({ custom_emoji_id: id, emoji: '🔥', thumbnail: { file_id: `thumb-${id}` } }))
+      : method === 'getCustomEmojiStickers' ? body.custom_emoji_ids.map(id => f.sticker?.(id) ?? { custom_emoji_id: id, emoji: '🔥', thumbnail: { file_id: `thumb-${id}` } }).filter(x => x.custom_emoji_id)
       : method === 'getFile' ? { file_path: `thumbnails/${body.file_id}.webp`, file_size: WEBP.length } : true;
     return { ok: true, status: 200, json: async () => ({ ok: true, result }) };
   };
@@ -206,4 +207,36 @@ test('the main admin removes many emojis in one save: they leave every shop, the
   assert.deepEqual((await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body.emojis.map(e => e.id), ['8002', '8004']);
   assert.deepEqual((await s.pool.query('SELECT emoji_id FROM bot_emojis')).rows.map(r => r.emoji_id), ['8002']);
   assert.equal((await write(s.agent, 'post', `${PATH}/remove`, { numbers: [100001, 100002] }).expect(200)).body.removed, 1);
+});
+
+test('a picture Telegram is too busy to give is asked for again, and saved emojis without a picture get theirs when the main admin fetches missing pictures', async () => {
+  const s = await shop();
+  const PATH = '/api/admin/hosted-bots/default-design/ctl/emojis';
+  const pack = { title: 'Carts', sticker_type: 'custom_emoji', stickers: Array.from({ length: 30 }, (_, i) => ({ custom_emoji_id: String(9000 + i), emoji: '🛒', is_animated: true, file_id: `f${9000 + i}`, thumbnail: { file_id: `thumb-${9000 + i}` } })) };
+  s.fetcher.packs = { Carts: pack };
+  // Telegram answers "too many requests" the first time each picture is asked for.
+  const asked = new Set();
+  s.fetcher.busy = (body, method) => { if (method !== 'getFile' || asked.has(body.file_id)) return false; asked.add(body.file_id); return true; };
+  const loaded = (await write(s.agent, 'post', `${PATH}/pack`, { link: 'Carts' }).expect(200)).body;
+  assert.deepEqual([loaded.added, loaded.missing], [30, 0]);
+  assert.ok((await s.agent.get(PATH).expect(200)).body.emojis.every(e => e.image.startsWith('data:image/webp;base64,')));
+  s.fetcher.busy = null;
+
+  // Three emojis were saved earlier without a picture: two have one in Telegram, one is animated with no still picture, one Telegram no longer knows.
+  await s.pool.query("INSERT INTO shared_emojis(n,emoji_id,fallback) SELECT nextval('shared_emoji_seq'),id,'🛒' FROM unnest(ARRAY['501','502','503','504']) AS id");
+  s.fetcher.sticker = id => id === '503' ? { custom_emoji_id: id, emoji: '🛒', is_animated: true, file_id: 'tgs' } : id === '504' ? {} : null;
+  assert.deepEqual((await s.agent.get(`${PATH}/pictures`).expect(200)).body, { missing: 4, total: 34 });
+  await s.as.post(`${PATH}/pictures`, { after: 0 }).expect(r => assert.ok([401, 403].includes(r.status)));
+  const done = (await write(s.agent, 'post', `${PATH}/pictures`, { after: 0 }).expect(200)).body;
+  assert.deepEqual([done.fixed, done.none, done.failed, done.next, done.missing, done.total], [2, 2, 0, null, 2, 34]);
+  const list = (await s.agent.get(PATH).expect(200)).body.emojis;
+  assert.deepEqual(list.filter(e => !e.image).map(e => e.id), ['503', '504']);
+
+  // The bot admin sends an emoji that was saved without its picture: it is not added twice, and its picture is fetched now.
+  s.fetcher.sticker = null;
+  await s.say(ADMIN, emojiMessage('503'));
+  const after = (await s.agent.get(PATH).expect(200)).body.emojis;
+  assert.equal(after.length, 34);
+  assert.match(after.find(e => e.id === '503').image, /^data:image\/webp;base64,/);
+  assert.equal((await s.agent.get(`${PATH}/pictures`).expect(200)).body.missing, 1);
 });

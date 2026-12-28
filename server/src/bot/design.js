@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { DIVIDER, escapeHtml } from './format.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
-import { emojiHtml, emojiIcon, emojiView, loadEmojiPack, MAX_EMOJIS, removeEmojis } from './emojis.js';
+import { emojiHtml, emojiIcon, emojiView, fetchMissingPictures, loadEmojiPack, MAX_EMOJIS, pictureCount, removeEmojis } from './emojis.js';
 import { readSettings, writeSetting } from '../settings.js';
 import { BUTTON_FONT_IDS } from './fonts.js';
 
@@ -222,6 +222,14 @@ export function defaultDesignRoutes(router, pool, audit, fetcher = fetch) {
     const done = await loadEmojiPack(pool, fetcher, link);
     await audit(pool, req, 'shared_emoji_pack', 'setting', 'shared_emojis', { pack: done.name, added: done.added });
     res.json({ ok: true, ...done });
+  });
+  // An emoji saved while Telegram was busy has no picture, and the website then shows the normal emoji instead. The main admin fetches
+  // those pictures again here, a part of the list in each call (`after`/`next`), so no call runs long.
+  router.get('/default-design/ctl/emojis/pictures', async (req, res) => res.json(await pictureCount(pool)));
+  router.post('/default-design/ctl/emojis/pictures', async (req, res) => {
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can fetch emoji pictures');
+    const { after } = z.object({ after: z.number().int().min(0).max(999999).default(0) }).strict().parse(req.body ?? {});
+    res.json({ ok: true, ...(await fetchMissingPictures(pool, fetcher, after)) });
   });
   // Every emoji marked on the page goes in one save; one that is already gone is no error, as the result is what was asked for.
   router.post('/default-design/ctl/emojis/remove', async (req, res) => {

@@ -1,4 +1,4 @@
-// The welcome sound is a file of the website: public/media/welcome.mp3.
+// The welcome sound is served from public/media.
 const WELCOME_AUDIO_URL = "/media/welcome.mp3";
 
 type GreetingAudio = Pick<HTMLAudioElement, "pause" | "play" | "currentTime">;
