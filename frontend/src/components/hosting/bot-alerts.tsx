@@ -5,7 +5,7 @@ import { alertsProblem, lastSaleLine, sendState, tidyIds, type AlertsData, type 
 import { em, Ei } from "./emoji";
 import { Busy, LoadError, Loading, useShopAction } from "./shared";
 
-type TestResult = { sent: number; failed: { id: string; reason: string }[]; warning?: string };
+type TestResult = { sent: number; failed: { id: string; reason: string }[]; warning?: string; premium?: { used: string[]; missing: string[] } };
 
 /** The last real events and how each ended, so the owner can tell "nothing happened yet" from "it was sent" and "it failed". */
 export function RecentSends({ title, empty, rows, label, problem }: { title: string; empty: string; rows: RecentSend[]; label: (kind: string) => string; problem?: string | null }) {
@@ -31,6 +31,7 @@ function AlertsFormView({ base, data }: { base: string; data: AlertsData }) {
   const [saved, setSaved] = useState(true);
   const [missed, setMissed] = useState<TestResult["failed"]>([]);
   const [warning, setWarning] = useState("");
+  const [premium, setPremium] = useState<TestResult["premium"]>();
   const set = (patch: Partial<AlertsForm>) => { setF({ ...f, ...patch }); setSaved(false); };
   const hasToken = Boolean(data.token_hint);
   function addId() {
@@ -53,6 +54,7 @@ function AlertsFormView({ base, data }: { base: string; data: AlertsData }) {
     if (!ok || !got) return;
     setMissed(got.failed);
     setWarning(got.warning ?? "");
+    setPremium(got.premium);
     if (got.warning) return toast(got.warning, "bad");
     toast(got.failed.length ? `Test sent to ${got.sent}, but ${got.failed.length} did not get it` : "Test alert sent", got.failed.length ? "bad" : "ok");
   }
@@ -82,6 +84,11 @@ function AlertsFormView({ base, data }: { base: string; data: AlertsData }) {
       <button className="ib" style={{ height: 38, padding: "0 12px" }} disabled={busy !== null || !saved || !hasToken} onClick={() => void test()}><Busy on={busy === "test"} text="Sending">Send a test alert</Busy></button>
       <div className="note" style={{ marginTop: 6 }}>{!saved ? "Save first, then you can send a test." : !hasToken ? "Save the alert bot token first." : "Sends a sample alert to every receiver now."}</div>
       {warning ? <div className="note" role="alert" style={{ color: "var(--bad)", marginTop: 6 }}>{warning}</div> : null}
+      {premium ? <div className="note" style={{ marginTop: 8, overflowWrap: "anywhere" }}><b>Premium emojis in alerts</b>
+        <div>{premium.used.length ? `Sent as premium (${premium.used.length}): ${premium.used.join(" ")}` : "No alert emoji has a premium one saved yet, so every alert emoji stays normal."}</div>
+        {premium.missing.length ? <div>No premium one saved, so these stay normal ({premium.missing.length}): {premium.missing.join(" ")}. Save a premium emoji that stands for each of them in your premium emojis and it changes by itself.</div> : null}
+        {premium.used.length ? <div>If the ones sent as premium still look normal in Telegram, the account that made the alert bot in @BotFather has no Telegram Premium. Telegram decides this by the bot's maker, not by who reads the alert.</div> : null}
+      </div> : null}
       {missed.map((m) => <div className="note" key={m.id} style={{ color: "var(--bad)", marginTop: 4, overflowWrap: "anywhere" }}>{m.id}: {m.reason}. This account must open the alert bot and press Start.</div>)}
     </div>
     <RecentSends title="Last real alerts" rows={data.recent ?? []} problem={lastSaleLine(data.last_sale, "alert")} label={(kind) => data.kinds.find((k) => k.id === kind)?.label ?? kind}

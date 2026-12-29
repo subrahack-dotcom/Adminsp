@@ -56,6 +56,13 @@ export function premiumHtml(html, book) {
   }).join('');
 }
 
+/** Which normal emojis of a text have a premium one saved and which have none, each once: what an owner needs to see why an emoji stayed normal. */
+export function premiumCheck(text, book) {
+  const used = new Set(); const missing = new Set();
+  for (const found of String(text).match(EVERY) ?? []) (book?.get(key(found)) ? used : missing).add(found);
+  return { used: [...used], missing: [...missing] };
+}
+
 // A button name cannot hold a premium emoji; Telegram draws one before the name instead. So the emoji a name starts with moves there.
 function premiumButton(button, book) {
   if (typeof button?.text !== 'string' || button.icon_custom_emoji_id) return button;

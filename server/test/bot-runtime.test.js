@@ -1857,7 +1857,10 @@ test('admin alerts stay closed until the admin opens them; then deposits, top-up
   // Saving again with an empty token keeps the saved one.
   await t.as.post(`${base}/ctl/alerts`, { ...config, token: '' }).expect(200);
   // The test button reaches both receivers through the alert bot.
-  assert.equal((await t.as.post(`${base}/ctl/alerts/test`).expect(200)).body.sent, 2);
+  const tested = (await t.as.post(`${base}/ctl/alerts/test`).expect(200)).body;
+  assert.equal(tested.sent, 2);
+  // It also says which alert emojis have a premium one saved: none here, so every one is listed as missing.
+  assert.deepEqual(tested.premium.used, []); assert.ok(tested.premium.missing.includes('🚨') && tested.premium.missing.includes('🧪'));
   assert.deepEqual(alerts().map(c => c.body.chat_id).sort(), [EXTRA, ADMIN].sort());
   const before = alerts().length;
   // A new customer.

@@ -46,4 +46,11 @@ describe("Manage My Shop → Alerts: a test that arrives while real alerts are o
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(warning, "bad"));
     expect(screen.getByRole("alert").textContent).toBe(warning);
   });
+  it("says after a test which alert emojis went as premium and which have none saved", async () => {
+    mocks.call.mockResolvedValue({ ok: true, sent: 1, failed: [], premium: { used: ["🚨"], missing: ["👤", "💰"] } });
+    show({ ...open, token_hint: "••••Dsaw", bot_username: "my_alert_bot" });
+    fireEvent.click(screen.getByRole("button", { name: "Send a test alert" }));
+    await waitFor(() => expect(screen.getByText("Sent as premium (1): 🚨")).toBeTruthy());
+    expect(screen.getByText(/these stay normal \(2\): 👤 💰/)).toBeTruthy();
+  });
 });

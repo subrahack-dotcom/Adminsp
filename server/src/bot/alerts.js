@@ -118,6 +118,10 @@ export function alertsOffReason(bot, cfg = savedAlerts(bot)) {
 export const sampleAlert = () => alertText('purchase', { tg_user_id: 5400113187, username: 'sample_user', name: 'Sample Buyer' },
   { item: 'Sample Product — 1 Day', price_paise: 2300, paid_by: 'wallet', id: '4d5c5a39-1c90-d9d5-0000-000000000000', key: 'SAMPLE-KEY-1234' });
 
+/** Every kind of alert written out once, so the emojis alerts use can be read from the real texts. */
+export const alertEmojis = () => KIND_IDS.flatMap(kind => [{}, { guild_id: '1' }].map(more => alertText(kind, { tg_user_id: 1, username: 'u', name: 'n' },
+  { item: 'A — B', reference: 'r', note: 'n', detail: 'd', reason: 'r', order_no: 1, key: 'k', id: '0', stopped: true, ...more }))).join('\n');
+
 /** A message as Telegram wants it: plain text, so nothing a customer typed in their name is read as formatting. */
 export const alertMessage = (chatId, body) => ({ chat_id: Number(chatId), text: body, link_preview_options: { is_disabled: true } });
 

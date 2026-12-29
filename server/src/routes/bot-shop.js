@@ -7,7 +7,7 @@ import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
 import { publicSettings } from '../settings.js';
 import { audit, idSchema, one } from '../validation.js';
-import { ALERT_KINDS, MAX_ALERT_IDS, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
+import { ALERT_KINDS, MAX_ALERT_IDS, alertEmojis, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
 import { SCREENS, cleanDesign, defaultDesign, designView } from '../bot/design.js';
 import { botCatalog, productLabel, productRows } from '../bot/catalog.js';
 import { PRODUCT_LAYOUTS } from '../bot/layout.js';
@@ -25,7 +25,7 @@ import { hiddenPaymentKeys } from '../bot/deposits.js';
 import { userDetails } from '../bot/user-details.js';
 import { completePurchase, refundPurchase } from '../bot/purchases.js';
 import { tg, TelegramError } from '../bot/telegram.js';
-import { tgPremium } from '../bot/auto-emojis.js';
+import { premiumBook, premiumCheck, tgPremium } from '../bot/auto-emojis.js';
 import { syncCatalog, upstreamConfig } from '../upstream.js';
 
 export const MAX_CATEGORIES = 30;
@@ -713,7 +713,9 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       }
     }
     if (failed.length === to.length) throw new ApiError(400, `The test reached nobody. ${failed[0].reason}. Each receiver must open your alert bot${cfg.bot_username ? ` @${cfg.bot_username}` : ''} in Telegram and press Start once.`);
-    res.json({ ok: true, sent: to.length - failed.length, failed, warning: alertsOffReason(req.bot, cfg) });
+    // Why an alert emoji shows as premium or stays normal, for the owner: which of the emojis alerts use have a premium one saved.
+    const premium = premiumCheck(`🧪${alertEmojis()}`, await premiumBook(pool).catch(() => null));
+    res.json({ ok: true, sent: to.length - failed.length, failed, warning: alertsOffReason(req.bot, cfg), premium });
   });
 
   // ---- Broadcast ----

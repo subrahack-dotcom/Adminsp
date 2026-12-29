@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { premiumEverywhere, premiumHtml } from '../src/bot/auto-emojis.js';
+import { premiumCheck, premiumEverywhere, premiumHtml } from '../src/bot/auto-emojis.js';
 import { stripIcons, tg } from '../src/bot/telegram.js';
 
 // Owner's rule (2026-12-30): every emoji that has a premium one shows as premium everywhere; one that has none stays normal.
@@ -70,4 +70,9 @@ test('a plain-text message (an admin alert, a purchase notification) gets premiu
   assert.equal(premiumEverywhere({ text: '🔥' }, book, { method: 'answerCallbackQuery' }).text, '🔥');
   assert.equal(premiumEverywhere({ text: '🔥', parse_mode: 'MarkdownV2' }, book, { method: 'sendMessage' }).text, '🔥');
   assert.equal(premiumEverywhere({ text: '🔥', entities: [] }, book, { method: 'sendMessage' }).text, '🔥');
+});
+
+test('the check names the emojis that have a premium one and the ones that have none, each once', () => {
+  assert.deepEqual(premiumCheck('🔥 Hot 🎁 deal 🔥 ❤️ 🎁', book), { used: ['🔥', '❤️'], missing: ['🎁'] });
+  assert.deepEqual(premiumCheck('🔥', null), { used: [], missing: ['🔥'] });
 });
