@@ -7,7 +7,7 @@ import { useRef, useState, type CSSProperties } from "react";
 import { useAdmin, useAdminQuery } from "@/components/admin/core";
 import {
   DESIGN_COLORS, QUICK_EMOJI, designLabel, draftOf, isStandard, moveItem, previewParts, previewRows, screenBody, screenProblem, standardDraft, withEmoji,
-  emojiToken, isLinkButton, newLinkButton, tooWide, type BotEmoji, type DesignColor, type DesignData, type DesignItem, type DesignScreen, type ProductLayout, type ScreenDraft,
+  emojiToken, isLinkButton, newLinkButton, tooWide, type BotEmoji, type DesignColor, type DesignData, type DesignItem, type DesignScreen, type ScreenDraft,
 } from "@/lib/bot-design";
 import { BUTTON_FONTS, fontText } from "@/lib/bot-fonts";
 import { EmojiGrid, EmojiPic, EmojisCard, useBotEmojis } from "./bot-emojis";
@@ -17,11 +17,13 @@ const shadeOf = (color: DesignColor) => DESIGN_COLORS.find((c) => c.id === (colo
 const small: CSSProperties = { height: 34, padding: "0 10px", flex: "none" };
 // Choices laid out in even columns, so no row ends ragged.
 const grid = (columns: number): CSSProperties => ({ display: "grid", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap: 6 });
-const LAYOUTS: { id: ProductLayout; label: string; help: string; done: string }[] = [
-  { id: "auto", label: "Auto", help: "Short names sit two per row. Long names and products under maintenance get a full line, so nothing is cut off.", done: "Product buttons now arrange themselves" },
-  { id: "half", label: "2 per row", help: "Always two products side by side. Long names can be cut off on a phone.", done: "Every product is now on a half line" },
-  { id: "full", label: "Full line", help: "Each product has a whole row to itself.", done: "Every product is now on a full line" },
+// Owner's rule (2026-12-30): Half line or Full line, the bot owner's own choice; nothing moves a button by itself.
+const LAYOUTS: { id: "half" | "full"; label: string; help: string; done: string }[] = [
+  { id: "half", label: "Half line", help: "Half line: two products sit side by side on each row.", done: "Every product is now on a half line" },
+  { id: "full", label: "Full line", help: "Full line: each product has a whole row to itself.", done: "Every product is now on a full line" },
 ];
+// The layout shown as picked: the server's own answer, or the older full-line switch. An older server's "auto" picks neither.
+const pickedLayout = (data: DesignData) => data.products_layout ?? (data.products_full_line ? "full" : "half");
 // The chosen one of a set of choices is filled in, so it is clear at a glance which is picked.
 const choice = (picked: boolean): CSSProperties => ({ textTransform: "none", padding: "8px 12px", fontWeight: 800, ...(picked ? { background: "var(--acc)", borderColor: "var(--acc)", color: "var(--primary-foreground)" } : { opacity: 0.75 }) });
 
@@ -240,31 +242,23 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
     {shared ? null : <h3 style={{ margin: "22px 2px 10px" }}>For the whole bot</h3>}
     {data.products_full_line === undefined && data.wide_messages === undefined ? null : <div className="card"><h3><Ic n="grid" /> Button layout</h3>
       <div className="note">Each choice is saved as soon as you tap it.</div>
-      {data.products_layout !== undefined ? <>
-        <span className="lbl">Product buttons in your Shop</span>
-        <div role="group" aria-label="Product button width" style={grid(3)}>
-          {LAYOUTS.map((l) => { const picked = data.products_layout === l.id;
-            return <button type="button" key={l.id} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
-              onClick={() => void act("line", () => call("POST", `${base}/ctl/design/products-line`, { body: { layout: l.id } }), l.done)}>{picked ? em("✓ ") : ""}{l.label}</button>; })}
-        </div>
-        <div className="note" style={{ marginTop: 6 }}>{LAYOUTS.find((l) => l.id === data.products_layout)?.help}</div>
-      </> : data.products_full_line !== undefined ? <>
+      {data.products_full_line === undefined && data.products_layout === undefined ? null : <>
         <span className="lbl">Product buttons in your Shop</span>
         <div role="group" aria-label="Product button width" style={grid(2)}>
-          {([[false, "Half line"], [true, "Full line"]] as const).map(([full, label]) => { const picked = data.products_full_line === full;
-            return <button type="button" key={label} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
-              onClick={() => void act("line", () => call("POST", `${base}/ctl/design/products-line`, { body: { full } }), full ? "Every product is now on a full line" : "Every product is now on a half line")}>{picked ? em("✓ ") : ""}{label}</button>; })}
+          {LAYOUTS.map((l) => { const picked = pickedLayout(data) === l.id;
+            return <button type="button" key={l.id} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
+              onClick={() => void act("line", () => call("POST", `${base}/ctl/design/products-line`, { body: data.products_layout !== undefined ? { layout: l.id } : { full: l.id === "full" } }), l.done)}>{picked ? em("✓ ") : ""}{l.label}</button>; })}
         </div>
-        <div className="note" style={{ marginTop: 6 }}>{data.products_full_line ? "Full line: each product has a whole row to itself." : "Half line: two products sit side by side on each row."}</div>
-      </> : null}
+        <div className="note" style={{ marginTop: 6 }}>{LAYOUTS.find((l) => l.id === pickedLayout(data))?.help ?? "Pick Half line or Full line for your product buttons."}</div>
+      </>}
       {data.wide_messages === undefined ? null : <>
         <span className="lbl">Message width</span>
         <div role="group" aria-label="Message width" style={grid(2)}>
-          {([[true, "Same as buttons"], [false, "As written"]] as const).map(([on, label]) => { const picked = data.wide_messages === on;
+          {([[false, "As written"], [true, "Same as buttons"]] as const).map(([on, label]) => { const picked = data.wide_messages === on;
             return <button type="button" key={label} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
               onClick={() => void act("wide", () => call("POST", `${base}/ctl/design/wide-messages`, { body: { on } }), on ? "Messages are now as wide as their buttons" : "Messages are shown as written")}>{picked ? em("✓ ") : ""}{label}</button>; })}
         </div>
-        <div className="note" style={{ marginTop: 6 }}>{data.wide_messages ? "A blank line under each message makes it as wide as its buttons, so the buttons do not stick out." : "A short message stays narrow, and its buttons can stick out beside it."}</div>
+        <div className="note" style={{ marginTop: 6 }}>{data.wide_messages ? "A blank line is added under each message to make it as wide as its buttons. This leaves empty space beside short text." : "Each message is exactly as wide as its own text, with no empty space beside it."}</div>
       </>}
     </div>}
 

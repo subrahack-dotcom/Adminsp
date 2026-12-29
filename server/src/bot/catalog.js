@@ -1,7 +1,7 @@
 // What a hosted bot sells, and what one customer pays for it.
 import { floorPaise, shopCatalog } from '../routes/bot-shop.js';
 import { publicSettings } from '../settings.js';
-import { fitsHalf, productsLayout } from './layout.js';
+import { productsLayout } from './layout.js';
 import { livePrices } from './plan-margins.js';
 
 // What one customer pays for a plan: their own price, else the reseller price for resellers, else the normal price. 0 = not on sale.
@@ -20,9 +20,8 @@ const soldOut = plans => plans.length > 0 && plans.every(pl => pl.own && pl.stoc
 export const productLabel = (p, alone) => (p.maintenance ? `🛠️ ${p.name.toUpperCase()}${alone ? ' • maintenance' : ''}`
   : `${String(p.emoji ?? '').startsWith('unicode:') ? `${p.emoji.slice(8)} ` : ''}${p.name.toUpperCase()}`);
 
-// The owner's Design choice: every product on a full line, every product on half a line, or "Auto", which gives a whole line to a
-// name too long for half of it and to a product under maintenance, so neither is cut off.
-const fullLine = (layout, p) => layout === 'full' || (layout === 'auto' && (p.maintenance || !fitsHalf(productLabel(p, false), /^\d+$/.test(String(p.emoji ?? '')))));
+// The bot owner's Design choice, theirs alone: every product on half a line or every product on a full line.
+const fullLine = layout => layout === 'full';
 
 // The products this bot shows: the seller's catalogue, limited to plans the seller priced in Manage My Shop. `ref` is set on a plan that is ordered straight from the real admin shop.
 export async function botCatalog(pool, bot, user) {
@@ -48,7 +47,7 @@ export async function botCatalog(pool, bot, user) {
     // Off in the main shop counts as maintenance here, whatever the bot owner's own switch says.
     const maintenance = Boolean(p.disabled || f?.maintenance);
     const shown = { id: p.id, name: p.name, emoji: f?.emoji_id ?? '', maintenance };
-    return { ...shown, known: has(p), full: fullLine(layout, shown), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };
+    return { ...shown, known: has(p), full: fullLine(layout), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };
   }).filter(p => p.plans.length || (p.maintenance && p.known))   // a product of this bot that is under maintenance stays on the list (red button)
     .map(({ known, ...p }) => p);
 }

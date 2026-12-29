@@ -85,3 +85,4 @@ The website's broadcast form is unchanged (text and link buttons only).
   product from before it was linked to a supplier are not marked, not listed and never sold; typing one again in Your stock marks it.
 - `setDefaultPrices` (`src/routes/bot-shop.js`) gives the default bot price only to a plan with no saved row in the bot. A row whose owner
   removed the user or reseller price (0) is left at 0 by Load; only `reset` (the tick box) prices it again. The automatic Load never calls it.
+- Bot button layout (owner's rule 2026-12-30, `half-full-1`, migration 080): product buttons are Half line or Full line, the bot owner's choice alone; the "Auto" layout of migration 078 is gone (`productsLayout` treats anything else as half) and nothing moves a long name or a maintenance product to a full line by itself. Messages are sent as written: `wide_messages` is off for every bot and by default, and only the bot owner's own switch adds the blank widening line.

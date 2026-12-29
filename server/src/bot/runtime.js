@@ -27,7 +27,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   const base = publicUrl(env);
   const urlFor = bot => (base ? `${base}/api/telegram/${bot.id}` : '');
   // Every message of a bot goes through here, so its owner's button style and message width (Design) reach everything the bot shows.
-  const call = (bot, method, body) => tg(fetcher, bot.bot_token, method, wideMessage(method, fontButtons(body, bot.button_font), bot.wide_messages !== false));
+  const call = (bot, method, body) => tg(fetcher, bot.bot_token, method, wideMessage(method, fontButtons(body, bot.button_font), bot.wide_messages === true));
   // One result message to a customer; a message without buttons (the key) is sent with nothing under it.
   const say = (bot, chatId) => done => call(bot, 'sendMessage', { chat_id: Number(chatId), text: done.text, parse_mode: 'HTML', ...(done.keyboard?.length ? { reply_markup: { inline_keyboard: done.keyboard } } : {}) });
   const sending = new Set();

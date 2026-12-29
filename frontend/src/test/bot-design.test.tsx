@@ -166,16 +166,19 @@ describe("Manage My Shop → Design", () => {
     fireEvent.click(group.getByRole("button", { name: "Full line" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/products-line", { body: { full: true } }));
   });
-  // Owner's rule (2026-12-29): the bot owner picks Auto, two per row or full line, and can widen messages to their buttons.
-  it("offers Auto, two per row and full line, and the message width, on a server that has them", async () => {
+  // Owner's rule (2026-12-30): Half line or Full line only, the bot owner's choice, and messages are shown as written unless they ask.
+  it("offers only Half line and Full line, and the message width, on a server that has them", async () => {
     mocks.call.mockResolvedValue({ ok: true });
-    show({ ...data, products_full_line: false, products_layout: "auto", wide_messages: true });
+    show({ ...data, products_full_line: false, products_layout: "half", wide_messages: false });
     const layout = within(screen.getByRole("group", { name: "Product button width" }));
-    expect(layout.getByRole("button", { name: "Auto" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(layout.getByRole("button", { name: "2 per row" }));
-    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/products-line", { body: { layout: "half" } }));
-    fireEvent.click(within(screen.getByRole("group", { name: "Message width" })).getByRole("button", { name: "As written" }));
-    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/wide-messages", { body: { on: false } }));
+    expect(layout.queryByRole("button", { name: "Auto" })).toBeNull();
+    expect(layout.getByRole("button", { name: "Half line" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(layout.getByRole("button", { name: "Full line" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/products-line", { body: { layout: "full" } }));
+    const width = within(screen.getByRole("group", { name: "Message width" }));
+    expect(width.getByRole("button", { name: "As written" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(width.getByRole("button", { name: "Same as buttons" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/wide-messages", { body: { on: true } }));
   });
   it("warns about a name too long to share a line, and not once it has a line of its own", () => {
     show();

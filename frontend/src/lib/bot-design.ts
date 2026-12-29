@@ -27,7 +27,7 @@ export type DesignScreen = {
   notes?: Record<string, string>; needs?: Record<string, string>; repeat?: Record<string, Record<string, string>[]>;
 };
 /** `products_full_line`: the owner's one width for every product button of the Shop (missing on a server that does not have the setting yet). */
-/** `products_layout` (auto, two per row, or full line) and `wide_messages` (a message as wide as its buttons) are missing on a server that does not have them yet. */
+/** `products_layout` (half line or full line; an older server may still answer "auto") and `wide_messages` (a message widened to its buttons, off unless the owner asks) are missing on a server that does not have them yet. */
 /** `button_font`: the owner's one letter style for every button name of the bot, and `button_fonts` the styles the server knows (`src/lib/bot-fonts.ts`; both missing on a server that does not have the setting yet). */
 export type DesignData = { max_label: number; max_per_row: number; colors: string[]; screens: DesignScreen[]; products_full_line?: boolean; products_layout?: ProductLayout; wide_messages?: boolean; button_font?: string; button_fonts?: string[];
   /** How many link buttons of their own an owner may add to one screen (missing on a server that does not have them yet). */

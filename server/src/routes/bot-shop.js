@@ -598,13 +598,13 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     await logEvent(pool, req.bot.id, changed.length ? `Bot design saved. Your own design is used on: ${changed.join(', ')}` : 'Bot design saved: every screen uses the standard design');
     res.json({ ok: true, ...(await designPage({ ...req.bot, design: next })) });
   });
-  // How the product buttons of the bot's Shop are laid out: auto, two on a line, or one on a line. Saved at once.
-  // An older website sends { full } for the last two.
+  // How the product buttons of the bot's Shop are laid out: two on a line (half line) or one on a line (full line). Saved at once.
+  // An older website sends { full }.
   router.post('/ctl/design/products-line', async (req, res) => {
     const input = z.union([z.object({ layout: z.enum(PRODUCT_LAYOUTS) }).strict(), z.object({ full: z.boolean() }).strict()]).parse(req.body);
     const layout = 'layout' in input ? input.layout : input.full ? 'full' : 'half';
     await pool.query('UPDATE hosted_bots SET products_layout=$2,products_full_line=$3 WHERE id=$1', [req.bot.id, layout, layout === 'full']);
-    await logEvent(pool, req.bot.id, `Product buttons are now shown ${layout === 'auto' ? 'automatically (long names on a full line)' : `on a ${layout} line`}`);
+    await logEvent(pool, req.bot.id, `Product buttons are now shown on a ${layout} line`);
     res.json({ ok: true, products_layout: layout, products_full_line: layout === 'full' });
   });
   // Whether a message is widened to the width of the buttons under it (layout.js). Saved at once.

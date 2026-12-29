@@ -290,9 +290,11 @@ test("the owner's one Design setting puts every product on a half line or every 
     return t.fetcher.of('editMessageText').at(-1).body.reply_markup.inline_keyboard.slice(0, -1).map(row => row.length);   // without the Back row
   };
   await t.update(t.text('/start')).expect(200);
-  // A bot starts on Auto: each product under maintenance has a whole line.
-  assert.deepEqual(await widths(), [1, 1, 1, 1]);
+  // Owner's rule (2026-12-30): a bot starts on Half line, and nothing moves a product to a full line by itself.
+  assert.deepEqual(await widths(), [2, 2]);
   const line = `/api/me/hosting/bots/${t.bot.id}/ctl/design/products-line`;
+  await t.as.post(line, { layout: 'auto' }).expect(400);   // there is no automatic layout
+  assert.equal((await t.as.post(line, { layout: 'full' }).expect(200)).body.products_layout, 'full');
   assert.equal((await t.as.post(line, { layout: 'half' }).expect(200)).body.products_layout, 'half');
   const half = await widths(); const count = half.reduce((a, b) => a + b, 0);
   assert.equal(count >= 3, true);
@@ -2186,8 +2188,9 @@ test('the gateway\'s own call delivers the key at once without waiting for the n
   await t.api.post('/api/webhooks/bot-pay/00000000-0000-4000-8000-000000000000').send({}).expect(200);
 });
 
-// Owner's rule (2026-12-29): "Auto" keeps two short names side by side and gives a long name, or a product under maintenance, a whole line.
-test('on Auto, short product names share a line and long or maintenance ones get their own', async () => {
+// Owner's rule (2026-12-30): there is no automatic layout. On Half line a long name and a product under maintenance share a line
+// like every other product; only the bot owner's Full line gives each product a line of its own.
+test('on Half line every product shares a line, long names and maintenance ones too, until the owner picks Full line', async () => {
   const t = await hostedBot();
   const rows = async () => {
     await t.update(t.press('shop')).expect(200);
@@ -2199,18 +2202,20 @@ test('on Auto, short product names share a line and long or maintenance ones get
     if (name === 'Third Key') await t.pool.query('UPDATE products SET disabled=true WHERE id=$1', [made.id]);
   }
   await t.update(t.text('/start')).expect(200);
-  const shown = await rows();
-  for (const row of shown) if (row.length === 2) for (const name of row) assert.doesNotMatch(name, /MIGUL|maintenance|THIRD/);
-  assert.ok(shown.some(row => row.length === 2), 'short names share a line');
-  assert.ok(shown.some(row => row.length === 1 && row[0] === 'MIGUL BASIC IOS (INDIA)'));
-  assert.ok(shown.some(row => row.length === 1 && row[0] === '🛠️ THIRD KEY • maintenance'));
+  const shown = await rows(); const count = shown.flat().length;
+  assert.ok(shown.flat().includes('MIGUL BASIC IOS (INDIA)')); assert.ok(shown.flat().includes('🛠️ THIRD KEY'));
+  assert.deepEqual(shown.map(row => row.length), count % 2 ? [...Array((count - 1) / 2).fill(2), 1] : Array(count / 2).fill(2));
+  await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/design/products-line`, { layout: 'full' }).expect(200);
+  assert.deepEqual((await rows()).map(row => row.length), Array(count).fill(1));
 });
 
-// Owner's rule (2026-12-29): the buttons must not stick out beside a short message.
-test('a message with buttons is widened to them, until the owner switches that off', async () => {
+// Owner's rule (2026-12-30): a message is as wide as its own text, with no empty space beside it, unless the bot owner asks for the widening.
+test('a message is sent as written, and is widened to its buttons only when the owner switches that on', async () => {
   const t = await hostedBot();
   const route = `/api/me/hosting/bots/${t.bot.id}/ctl/design/wide-messages`;
   const start = async () => { await t.update(t.text('/start')).expect(200); return t.fetcher.of('sendMessage').at(-1).body.text; };
+  assert.ok(!(await start()).includes('\u2800'));   // a new bot adds no blank line
+  assert.equal((await t.as.get(`/api/me/hosting/bots/${t.bot.id}/ctl/design`).expect(200)).body.wide_messages, false);
   await t.as.post(route, { on: true }).expect(200);
   assert.ok((await start()).endsWith(`\n${WIDE_LINE}`));
   await t.as.post(route, { on: false }).expect(200);

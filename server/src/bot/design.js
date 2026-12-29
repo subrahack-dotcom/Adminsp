@@ -335,7 +335,7 @@ export function screenKeyboard(look, special = {}, book = null, values = {}, rep
 export function designView(bot, base = null, products = null) {
   const layout = productsLayout(bot);   // the owner's choice for the product buttons of the Shop
   const full = layout === 'full';
-  return { max_label: MAX_LABEL, max_per_row: MAX_PER_ROW, colors: DESIGN_COLORS, products_full_line: full, products_layout: layout, wide_messages: bot.wide_messages !== false,
+  return { max_label: MAX_LABEL, max_per_row: MAX_PER_ROW, colors: DESIGN_COLORS, products_full_line: full, products_layout: layout, wide_messages: bot.wide_messages === true,
     // The owner's one letter style for every button name of the bot, and the styles on offer.
     max_links: MAX_LINKS,
     button_font: BUTTON_FONT_IDS.includes(bot.button_font) ? bot.button_font : 'none', button_fonts: BUTTON_FONT_IDS,
