@@ -20,17 +20,37 @@ export type DesignScreen = {
   reset_text?: string; reset_rows?: DesignButton[][];
   fields: DesignField[]; locked: string[]; opens: Record<string, string>;
   /** Example buttons the bot adds by itself; one with `opens` leads to another screen of the list (a product in the Shop). */
-  sample_rows: { label: string; color: DesignColor; opens?: string }[][];
+  sample_rows: { label: string; color: DesignColor; opens?: string; /** a premium emoji is drawn before the name */ icon?: boolean }[][];
   /** Per button id, all missing on a server that does not have the Product screen yet: a note for the editor, the {word} the name must keep, and the made-up copies of a button the bot repeats (one per plan). */
   /** A plain message with nothing under it (the key message), and the {words} its text must keep. Both missing on a server that does not have the Key message yet. */
   no_buttons?: boolean; must?: string[];
   notes?: Record<string, string>; needs?: Record<string, string>; repeat?: Record<string, Record<string, string>[]>;
 };
 /** `products_full_line`: the owner's one width for every product button of the Shop (missing on a server that does not have the setting yet). */
+/** `products_layout` (auto, two per row, or full line) and `wide_messages` (a message as wide as its buttons) are missing on a server that does not have them yet. */
 /** `button_font`: the owner's one letter style for every button name of the bot, and `button_fonts` the styles the server knows (`src/lib/bot-fonts.ts`; both missing on a server that does not have the setting yet). */
-export type DesignData = { max_label: number; max_per_row: number; colors: string[]; screens: DesignScreen[]; products_full_line?: boolean; button_font?: string; button_fonts?: string[];
+export type DesignData = { max_label: number; max_per_row: number; colors: string[]; screens: DesignScreen[]; products_full_line?: boolean; products_layout?: ProductLayout; wide_messages?: boolean; button_font?: string; button_fonts?: string[];
   /** How many link buttons of their own an owner may add to one screen (missing on a server that does not have them yet). */
   max_links?: number };
+
+export type ProductLayout = "auto" | "half" | "full";
+
+// How much room a button name takes on a phone, in "letters" of an ordinary capital (server/src/bot/layout.js: keep in step).
+export const HALF_ROOM = 16;
+const NARROW = /[ijlIJ1!.,:;'|()[\]\-/ ]/;
+const WIDE = /[MWmw@%&]/;
+export function labelWidth(text: string, icon = false): number {
+  let width = icon ? 2.5 : 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0);
+    if (code === 0x200d || code === 0xfe0f || code === 0x20e3) continue;   // invisible joiners
+    width += /\p{Extended_Pictographic}/u.test(ch) ? 2 : NARROW.test(ch) ? 0.5 : WIDE.test(ch) ? 1.3 : 1;
+  }
+  return width;
+}
+/** The names that share a line but are too long for half of it: a phone cuts them off, or draws the buttons wider than the message. */
+export const tooWide = (rows: { label: string; icon?: unknown }[][]): string[] =>
+  rows.filter((row) => row.length > 1).flatMap((row) => row.filter((b) => labelWidth(b.label, Boolean(b.icon)) > HALF_ROOM).map((b) => b.label));
 
 /** A button in the editor's list. `half` buttons that follow each other sit side by side, two on a line. */
 export type DesignItem = DesignButton & { half: boolean };

@@ -9,6 +9,8 @@ import { publicSettings } from '../settings.js';
 import { audit, idSchema, one } from '../validation.js';
 import { ALERT_KINDS, MAX_ALERT_IDS, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
 import { SCREENS, cleanDesign, defaultDesign, designView } from '../bot/design.js';
+import { botCatalog, productLabel, productRows } from '../bot/catalog.js';
+import { PRODUCT_LAYOUTS } from '../bot/layout.js';
 import { BUTTON_FONTS, BUTTON_FONT_IDS } from '../bot/fonts.js';
 import { emojiView } from '../bot/emojis.js';
 import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.js';
@@ -66,11 +68,13 @@ export const productMove = moves => (moves.includes('up') ? 'up' : moves.include
 const botDefaults = async (pool, bot, plans) => (directOn(bot)
   ? new Map((await pool.query('SELECT id,default_price_paise AS bot_price_paise,default_reseller_paise AS bot_reseller_price_paise FROM bot_direct_plans WHERE bot_id=$1', [bot.id])).rows.map(r => [r.id, r]))
   : new Map((await pool.query('SELECT id,bot_price_paise,bot_reseller_price_paise FROM product_plans WHERE id::text = ANY($1)', [plans.map(pl => String(pl.id))])).rows.map(r => [r.id, r])));
-// Puts these plans on sale in a bot. A plan with no price yet gets the main admin's default bot prices (the two bot margins on the Pricing page),
-// never below what the bot owner pays. Owner's rule 2026-12-25: a user or reseller price the bot owner already has stays as it is, and is only
-// lifted to their cost when the cost rose above it. Used by Load and when a bot is created. Gives back how many plan prices it set or changed.
+// Puts these plans on sale in a bot. A plan that is new to the bot (no saved row yet) gets the main admin's default bot prices (the two bot
+// margins on the Pricing page), never below what the bot owner pays. Owner's rule 2026-12-25: a user or reseller price the bot owner already
+// has stays as it is, and is only lifted to their cost when the cost rose above it. Owner's rule 2026-12-29: the default goes on a plan the
+// first time only; once the plan is in the bot, a price its owner removed (0 = not on sale / no reseller price) stays removed and is never
+// filled with the default again. Used by Load and when a bot is created. Gives back how many plan prices it set or changed.
 // `reset` (owner's rule 2026-12-26, the tick box in the Load pop-up): the bot owner asks for the default prices again, so the margins they set
-// on these plans are dropped first and every plan is priced like one with no price yet. Without it their margins are never touched.
+// on these plans are dropped first and every plan is priced like a new one. Without it their margins are never touched.
 export async function setDefaultPrices(db, bot, plans, inrPerUsd, { reset = false } = {}) {
   const defaults = await botDefaults(db, bot, plans);
   let added = 0;
@@ -83,11 +87,11 @@ export async function setDefaultPrices(db, bot, plans, inrPerUsd, { reset = fals
     const paise = Math.max(cost, Number(d?.bot_price_paise ?? 0)), reseller = defaultReseller(cost, d);
     const done = await db.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,$3,$4)
       ON CONFLICT(bot_id,plan_id) DO UPDATE SET
-        price_paise=CASE WHEN bot_plan_prices.price_paise>0 THEN GREATEST(bot_plan_prices.price_paise,$5::bigint) ELSE EXCLUDED.price_paise END,
-        reseller_price_paise=CASE WHEN bot_plan_prices.reseller_price_paise>0 THEN GREATEST(bot_plan_prices.reseller_price_paise,$5::bigint) ELSE EXCLUDED.reseller_price_paise END
-      WHERE bot_plan_prices.price_paise<=0 OR bot_plan_prices.price_paise<$5::bigint
-        OR (bot_plan_prices.reseller_price_paise=0 AND EXCLUDED.reseller_price_paise>0) OR (bot_plan_prices.reseller_price_paise>0 AND bot_plan_prices.reseller_price_paise<$5::bigint)`,
-      [bot.id, pl.id, paise, reseller, cost]);
+        price_paise=CASE WHEN bot_plan_prices.price_paise>0 THEN GREATEST(bot_plan_prices.price_paise,$5::bigint) WHEN $6::boolean THEN EXCLUDED.price_paise ELSE bot_plan_prices.price_paise END,
+        reseller_price_paise=CASE WHEN bot_plan_prices.reseller_price_paise>0 THEN GREATEST(bot_plan_prices.reseller_price_paise,$5::bigint) WHEN $6::boolean THEN EXCLUDED.reseller_price_paise ELSE bot_plan_prices.reseller_price_paise END
+      WHERE $6::boolean OR (bot_plan_prices.price_paise>0 AND bot_plan_prices.price_paise<$5::bigint)
+        OR (bot_plan_prices.reseller_price_paise>0 AND bot_plan_prices.reseller_price_paise<$5::bigint)`,
+      [bot.id, pl.id, paise, reseller, cost, reset]);
     added += done.rowCount;
     // The original this Load saw: the next Load is compared with it.
     await db.query('UPDATE bot_plan_prices SET loaded_cost_paise=$3 WHERE bot_id=$1 AND plan_id=$2 AND loaded_cost_paise IS DISTINCT FROM $3', [bot.id, pl.id, cost]);
@@ -257,7 +261,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const u = one(await pool.query(`SELECT count(*) AS users,count(*) FILTER (WHERE is_reseller) AS resellers,count(*) FILTER (WHERE is_banned) AS banned,
       COALESCE(sum(wallet_paise),0) AS wallet FROM bot_users WHERE bot_id=$1`, [id]));
     const top = await pool.query('SELECT item,count(*) AS orders,sum(price_paise) AS revenue FROM bot_orders WHERE bot_id=$1 GROUP BY item ORDER BY count(*) DESC,item LIMIT 5', [id]);
-    const recent = await pool.query('SELECT item,tg_user_id,price_paise,created_at FROM bot_orders WHERE bot_id=$1 ORDER BY created_at DESC,id LIMIT 10', [id]);
+    const recent = await pool.query('SELECT item,tg_user_id,price_paise,order_no,created_at FROM bot_orders WHERE bot_id=$1 ORDER BY created_at DESC,id LIMIT 10', [id]);
     const plans = (await shop(req.bot)).flatMap(p => p.plans);
     res.json({ revenue_inr: toRupees(o.revenue), revenue_today_inr: toRupees(o.revenue_today), orders_today: Number(o.orders_today),
       revenue_month_inr: toRupees(o.revenue_month), orders_month: Number(o.orders_month), orders: Number(o.orders),
@@ -265,7 +269,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       users: Number(u.users), resellers: Number(u.resellers), banned: Number(u.banned), wallet_inr: toRupees(u.wallet),
       plans_live: plans.filter(p => p.visible).length, plans_total: plans.length,
       top: top.rows.map(t => ({ item: t.item, orders: Number(t.orders), revenue_inr: toRupees(t.revenue) })),
-      recent: recent.rows.map(r => ({ item: r.item, user_id: String(r.tg_user_id), date: stamp(r.created_at), price_inr: toRupees(r.price_paise) })) });
+      recent: recent.rows.map(r => ({ item: r.item, user_id: String(r.tg_user_id), date: stamp(r.created_at), price_inr: toRupees(r.price_paise), order_no: r.order_no ?? null })) });
   });
 
   // ---- Products ----
@@ -580,20 +584,35 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   };
 
   // ---- Design: the bot owner's own texts and buttons for the bot's screens. Looks only; what a button does is never part of it. ----
-  router.get('/ctl/design', async (req, res) => res.json(designView(req.bot, await defaultDesign(pool))));
+  // The page shows the bot's own products on the Shop preview, laid out exactly as its customers get them.
+  const designPage = async bot => {
+    const products = productRows(await botCatalog(pool, bot, { tg_user_id: 0 })).slice(0, 30)
+      .map(row => row.map(p => ({ label: productLabel(p, row.length === 1), color: p.maintenance ? 'red' : 'blue', opens: 'product', icon: !p.maintenance && /^\d+$/.test(p.emoji) })));
+    return designView(bot, await defaultDesign(pool), products);
+  };
+  router.get('/ctl/design', async (req, res) => res.json(await designPage(req.bot)));
   router.post('/ctl/design', async (req, res) => {
     const next = cleanDesign(req.body);
     await pool.query('UPDATE hosted_bots SET design=$2::jsonb WHERE id=$1', [req.bot.id, JSON.stringify(next)]);
     const changed = SCREENS.filter(s => next.screens[s.id]).map(s => s.title);
     await logEvent(pool, req.bot.id, changed.length ? `Bot design saved. Your own design is used on: ${changed.join(', ')}` : 'Bot design saved: every screen uses the standard design');
-    res.json({ ok: true, ...designView({ ...req.bot, design: next }, await defaultDesign(pool)) });
+    res.json({ ok: true, ...(await designPage({ ...req.bot, design: next })) });
   });
-  // One width for every product button of the bot's Shop: all on a half line (two side by side) or all on a full line. Saved at once.
+  // How the product buttons of the bot's Shop are laid out: auto, two on a line, or one on a line. Saved at once.
+  // An older website sends { full } for the last two.
   router.post('/ctl/design/products-line', async (req, res) => {
-    const { full } = z.object({ full: z.boolean() }).strict().parse(req.body);
-    await pool.query('UPDATE hosted_bots SET products_full_line=$2 WHERE id=$1', [req.bot.id, full]);
-    await logEvent(pool, req.bot.id, `Product buttons are now shown on a ${full ? 'full' : 'half'} line`);
-    res.json({ ok: true, products_full_line: full });
+    const input = z.union([z.object({ layout: z.enum(PRODUCT_LAYOUTS) }).strict(), z.object({ full: z.boolean() }).strict()]).parse(req.body);
+    const layout = 'layout' in input ? input.layout : input.full ? 'full' : 'half';
+    await pool.query('UPDATE hosted_bots SET products_layout=$2,products_full_line=$3 WHERE id=$1', [req.bot.id, layout, layout === 'full']);
+    await logEvent(pool, req.bot.id, `Product buttons are now shown ${layout === 'auto' ? 'automatically (long names on a full line)' : `on a ${layout} line`}`);
+    res.json({ ok: true, products_layout: layout, products_full_line: layout === 'full' });
+  });
+  // Whether a message is widened to the width of the buttons under it (layout.js). Saved at once.
+  router.post('/ctl/design/wide-messages', async (req, res) => {
+    const { on } = z.object({ on: z.boolean() }).strict().parse(req.body);
+    await pool.query('UPDATE hosted_bots SET wide_messages=$2 WHERE id=$1', [req.bot.id, on]);
+    await logEvent(pool, req.bot.id, on ? 'Messages are now as wide as their buttons' : 'Messages are no longer widened to their buttons');
+    res.json({ ok: true, wide_messages: on });
   });
   // One letter style for the name of every button the bot shows (fonts.js). Saved at once.
   router.post('/ctl/design/button-font', async (req, res) => {

@@ -77,13 +77,14 @@ async function userCard(ctx, user, fresh = false) {
 // Everything one customer bought and every line of their wallet, newest first: status, how it was paid, the old bot's order number and the key.
 async function userHistory(ctx, user) {
   const args = [ctx.bot.id, user.tg_user_id];
-  const bought = (await ctx.pool.query('SELECT item,price_paise,status,paid_by,old_ref,old_note,key_text,created_at FROM bot_purchases WHERE bot_id=$1 AND tg_user_id=$2 ORDER BY created_at DESC,id LIMIT 8', args)).rows;
+  const bought = (await ctx.pool.query(`SELECT p.item,p.price_paise,p.status,p.paid_by,p.old_ref,p.old_note,p.key_text,p.created_at,(SELECT o.order_no FROM bot_orders o WHERE o.id=p.id) AS order_no
+    FROM bot_purchases p WHERE p.bot_id=$1 AND p.tg_user_id=$2 ORDER BY p.created_at DESC,p.id LIMIT 8`, args)).rows;
   const wallet = (await ctx.pool.query('SELECT delta_paise,note,created_at FROM bot_wallet_lines WHERE bot_id=$1 AND tg_user_id=$2 ORDER BY created_at DESC,id LIMIT 10', args)).rows;
   const count = (await ctx.pool.query('SELECT (SELECT count(*) FROM bot_purchases WHERE bot_id=$1 AND tg_user_id=$2) AS bought,(SELECT count(*) FROM bot_wallet_lines WHERE bot_id=$1 AND tg_user_id=$2) AS wallet', args)).rows[0];
   const state = { completed: '✅ Delivered', refunded: '↩️ Refunded', pending: '⏳ Pending' };
   const lines = [header('🧾', 'ORDERS & WALLET'), `👤 ${escapeHtml(user.name)} (<code>${user.tg_user_id}</code>)`, '', `<b>Orders</b> (${Number(count.bought)}, newest first)`];
   if (!bought.length) lines.push('No orders.');
-  for (const p of bought) lines.push(`— ${istDay(p.created_at)} · ${escapeHtml(p.item.toUpperCase())} · ${rupees(p.price_paise)}`,
+  for (const p of bought) lines.push(`— ${p.order_no ? `<b>#${p.order_no}</b> · ` : ''}${istDay(p.created_at)} · ${escapeHtml(p.item.toUpperCase())} · ${rupees(p.price_paise)}`,
     `   ${state[p.status] ?? p.status} · ${p.paid_by === 'upi' ? 'UPI' : 'Wallet'}${p.old_ref ? ` · <code>${escapeHtml(p.old_ref)}</code>` : ''}`,
     ...(p.key_text ? [`   <code>${escapeHtml(p.key_text.slice(0, 200))}</code>`] : []), ...(p.old_note ? [`   <i>${escapeHtml(p.old_note.slice(0, 120))}</i>`] : []));
   lines.push('', `<b>Wallet lines</b> (${Number(count.wallet)}, newest first)`);

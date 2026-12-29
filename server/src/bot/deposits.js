@@ -13,9 +13,12 @@ const ORDER_MINUTES = 15;                    // PanelPay orders expire after 15 
 // Owner's rule (2026-12-20): a QR is good for five minutes, then the customer is told it expired.
 export const PAY_MINUTES = 5;
 const CLOSE_AFTER_MS = 20000;                // a payment made in the last second still has time to show up
-// The gateway keeps its own order open longer than our five minutes. Money that reaches that very order after the
-// customer was told "expired" is still theirs, so the order keeps being asked about quietly for this long.
-export const LATE_MINUTES = 30;
+// Owner's rule (2026-12-29): a payment is asked about and credited by itself for eight minutes at most: the QR's five minutes
+// plus these three. Money that reaches that very order in those three minutes is still added. After that nothing is asked and
+// nothing is added by this server, for an unpaid QR and for one the gateway never answered about alike, so the owner can settle
+// it by hand without the customer being paid twice.
+export const LATE_MINUTES = 3;
+const LATE_MS = LATE_MINUTES * 60000;
 const WALLET_MAX = 99999999999;
 const BUSY_TRIES = 15;                       // amounts tried when the gateway already has an unpaid order for one
 
@@ -66,8 +69,10 @@ const PROBLEM_LINES = {
 const CHECK_LINES = {
   bad_key: 'The payment gateway rejected your API key when this payment was checked',
   bad_reply: 'The payment gateway refused the question about this payment',
-  unreachable: 'The payment gateway did not answer when this payment was checked',
+  unreachable: 'The payment gateway could not be reached or did not answer when this payment was checked',
 };
+// Said once to the bot admin when a payment's eight minutes end without a clear answer from the gateway.
+const STOPPED_LINE = `This payment could not be confirmed within ${PAY_MINUTES + LATE_MINUTES} minutes. Automatic checking has stopped and nothing will be added by itself. Check it in your gateway account; if it was paid, add the money by hand.`;
 // One line in the server log per payment and reason, not one per check.
 const logged = new Map();
 function logOnce(id, line) {
@@ -124,11 +129,16 @@ export async function openDeposit(pool, fetcher, bot, user, amountPaise, note = 
   return { deposit, paymentUrl: made.paymentUrl || made.pageUrl || '', upiLink: made.upiLink, note: made.note, minutes };
 }
 
-/** Adds the money to the customer's wallet exactly once; a second confirmation changes nothing. */
+/**
+ * Adds the money to the customer's wallet exactly once; a second confirmation changes nothing.
+ * Nothing is added once the payment's eight minutes are over (the database's own clock, under the row's lock): an answer that
+ * arrives after that, however slow the gateway was, is left for the owner to settle by hand. `over` is true then.
+ */
 export async function creditDeposit(pool, id) {
   const done = await transaction(pool, async client => {
-    const d = (await client.query('SELECT * FROM bot_deposits WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    const d = (await client.query('SELECT *, now() > expires_at + make_interval(mins => $2) AS over FROM bot_deposits WHERE id=$1 FOR UPDATE', [id, LATE_MINUTES])).rows[0];
     if (!d || d.status === 'paid') return { credited: false, deposit: d };
+    if (d.over) return { credited: false, deposit: d, over: true };
     const user = (await client.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2 FOR UPDATE', [d.bot_id, d.tg_user_id])).rows[0];
     const wallet = Math.min(WALLET_MAX, Number(user.wallet_paise) + Number(d.amount_paise));
     await client.query('UPDATE bot_users SET wallet_paise=$3 WHERE bot_id=$1 AND tg_user_id=$2', [d.bot_id, d.tg_user_id, wallet]);
@@ -142,11 +152,14 @@ export async function creditDeposit(pool, id) {
 /**
  * Asks the gateway about one payment. Returns { state: 'paid'|'pending'|'expired', credited, wallet, closed }.
  * Money is added only when the gateway reports this very order as paid with exactly this amount, and only once.
- * `closed` is true the one time a waiting payment runs out, so the customer is told exactly once.
- * An expired payment is still asked about for LATE_MINUTES: a customer who paid that QR late is not left without money.
+ * `closed` is true the one time a waiting payment runs out unpaid, so the customer is told exactly once.
+ * An expired payment is still asked about for LATE_MINUTES: a customer who paid that QR in its last second is not left without money.
  * Owner's report (2026-12-27): a customer paid a QR and heard nothing. A payment the gateway could not confirm or deny by the
- * time its QR ran out is never closed as "unpaid" and never left silent: `stuck` is true once, so the customer is told it is
- * still being checked, the reason goes to the server log and the bot admin, and the payment keeps being asked about.
+ * time its QR ran out is not closed as "unpaid" and not left silent: `stuck` is true once, so the customer is told it is
+ * still being checked, the reason goes to the server log and the bot admin, and it keeps being asked about for LATE_MINUTES.
+ * Owner's rule (2026-12-29): when those minutes end, every payment stops being asked about and can no longer be credited here.
+ * One that never got a clear answer is closed with `unconfirmed` true (once): the customer is told to contact the shop, and the
+ * bot admin is told to settle it by hand.
  * `limited` is true when the gateway asked for slower checks.
  */
 export async function checkDeposit(pool, fetcher, bot, deposit) {
@@ -155,14 +168,25 @@ export async function checkDeposit(pool, fetcher, bot, deposit) {
   const late = Date.now() - new Date(deposit.expires_at).getTime();
   const waiting = deposit.status === 'pending';
   const about = { amount_paise: deposit.amount_paise, reference: deposit.gateway_order_id };
+  const note = deposit.plan_id ? 'Plan purchase' : '';
   const close = async () => {
     const done = await pool.query("UPDATE bot_deposits SET status='expired',checked_at=now() WHERE id=$1 AND status='pending' RETURNING id", [deposit.id]);
-    if (done.rowCount) await queueAlert(pool, deposit.bot_id, 'deposit_expired', deposit.id, deposit.tg_user_id, { ...about, note: deposit.plan_id ? 'Plan purchase' : '' });
+    if (done.rowCount) await queueAlert(pool, deposit.bot_id, 'deposit_expired', deposit.id, deposit.tg_user_id, { ...about, note });
     return { state: 'expired', credited: false, closed: done.rowCount > 0 };
+  };
+  // The eight minutes ended without a clear "not paid": closed without being called unpaid, and the bot admin is told once.
+  const stop = async () => {
+    const done = await pool.query("UPDATE bot_deposits SET status='expired',checked_at=now() WHERE id=$1 AND status='pending' RETURNING id", [deposit.id]);
+    if (done.rowCount) {
+      logOnce(deposit.id, `bot_deposit_check_stopped ${deposit.id} ${kind} ${deposit.gateway_order_id}`);
+      await queueAlert(pool, deposit.bot_id, 'pay_error', `stopped:${deposit.id}`, deposit.tg_user_id, { ...about, problem: STOPPED_LINE, note, stopped: true });
+    }
+    return { state: 'expired', credited: false, unconfirmed: done.rowCount > 0 };
   };
   // A payment of the gateway that is hidden now is closed, never asked about: that gateway does not work here any more.
   if (kind !== depositGateway(bot)) return waiting ? close() : { state: 'expired', credited: false };
-  if (!waiting && !(late <= LATE_MINUTES * 60000)) return { state: 'expired', credited: false };
+  // The eight minutes are over: the gateway is not asked again and nothing is added, whatever it would say now.
+  if (!(late <= LATE_MS)) return waiting ? stop() : { state: 'expired', credited: false };
   const key = gatewayKey(bot.settings, kind);
   let seen = 'pending'; let why = ''; let failed = null;
   if (key) {
@@ -170,9 +194,8 @@ export async function checkDeposit(pool, fetcher, bot, deposit) {
     try {
       const got = gateway.inspect ? await gateway.inspect(deposit.gateway_order_id, deposit.amount_paise) : { state: await gateway.check(deposit.gateway_order_id, deposit.amount_paise) };
       seen = got.state; why = got.why ?? '';
-    } catch (error) { seen = 'unknown'; failed = error instanceof PanelPayError ? error : new PanelPayError('unreachable', String(error?.message ?? '').slice(0, 160)); }
+    } catch (error) { seen = 'unknown'; failed = error instanceof PanelPayError ? error : new PanelPayError('unreachable', 'the payment check failed on this server'); }
   }
-  const note = deposit.plan_id ? 'Plan purchase' : '';
   const limited = failed?.code === 'limited';
   if (failed) logOnce(deposit.id, `bot_deposit_check_unanswered ${deposit.id} ${kind} ${deposit.gateway_order_id} ${failed.code} ${failed.detail}`);
   // The gateway did not answer about a payment that is still waiting: the bot admin is told once for that payment, with the reason.
@@ -182,14 +205,18 @@ export async function checkDeposit(pool, fetcher, bot, deposit) {
     logOnce(deposit.id, `bot_deposit_unmatched ${deposit.id} ${kind} ${deposit.gateway_order_id} ${why}`);
     await queueAlert(pool, deposit.bot_id, 'pay_error', `match:${deposit.id}`, deposit.tg_user_id, { ...about, problem: 'The gateway reports this payment as paid, but it could not be matched, so nothing was added. Check it in your gateway account.', detail: why, note });
   }
-  if (seen === 'paid') { const done = await creditDeposit(pool, deposit.id); return { state: 'paid', credited: done.credited, wallet: done.wallet }; }
-  // A check that gave no clear "not paid" does not close a payment for a full day: the customer may have paid.
-  const unsure = seen === 'unknown' || Boolean(why);
-  if (waiting && (seen === 'expired' || (!unsure && late > CLOSE_AFTER_MS) || late > 24 * 3600000)) {
-    const done = await close();
-    // A customer who was told "still being checked" is not told "nothing was charged" a day later.
-    return deposit.told_at ? { ...done, closed: false } : done;
+  if (seen === 'paid') {
+    const done = await creditDeposit(pool, deposit.id);
+    // The answer came after the eight minutes ended (a slow gateway): nothing was added, and it is left to the owner.
+    if (done.over) return waiting ? stop() : { state: 'expired', credited: false };
+    return { state: 'paid', credited: done.credited, wallet: done.wallet };
   }
+  // A check that gave no clear "not paid" does not close a payment as unpaid: the customer may have paid.
+  const unsure = seen === 'unknown' || Boolean(why);
+  // Asking took time (a slow answer waits up to 25 seconds), so the clock is read again.
+  const lateNow = Date.now() - new Date(deposit.expires_at).getTime();
+  if (waiting && unsure && lateNow > LATE_MS) return stop();
+  if (waiting && (seen === 'expired' || (!unsure && late > CLOSE_AFTER_MS))) return close();
   // The QR ran out and it is still not known whether it was paid: the customer is told once.
   if (waiting && unsure && late > CLOSE_AFTER_MS) {
     const told = await pool.query('UPDATE bot_deposits SET told_at=now(),checked_at=now() WHERE id=$1 AND told_at IS NULL RETURNING id', [deposit.id]);

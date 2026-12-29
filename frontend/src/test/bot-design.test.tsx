@@ -166,6 +166,26 @@ describe("Manage My Shop → Design", () => {
     fireEvent.click(group.getByRole("button", { name: "Full line" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/products-line", { body: { full: true } }));
   });
+  // Owner's rule (2026-12-29): the bot owner picks Auto, two per row or full line, and can widen messages to their buttons.
+  it("offers Auto, two per row and full line, and the message width, on a server that has them", async () => {
+    mocks.call.mockResolvedValue({ ok: true });
+    show({ ...data, products_full_line: false, products_layout: "auto", wide_messages: true });
+    const layout = within(screen.getByRole("group", { name: "Product button width" }));
+    expect(layout.getByRole("button", { name: "Auto" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(layout.getByRole("button", { name: "2 per row" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/products-line", { body: { layout: "half" } }));
+    fireEvent.click(within(screen.getByRole("group", { name: "Message width" })).getByRole("button", { name: "As written" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/hosting/bots/b1/ctl/design/wide-messages", { body: { on: false } }));
+  });
+  it("warns about a name too long to share a line, and not once it has a line of its own", () => {
+    show();
+    expect(screen.queryByTestId("design-too-wide")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Add Balance" }));
+    fireEvent.change(screen.getByLabelText("Name of addbal"), { target: { value: "Add Balance To Wallet" } });
+    expect(screen.getByTestId("design-too-wide").textContent).toMatch(/Add Balance To Wallet/);
+    fireEvent.click(within(screen.getByRole("group", { name: "Width" })).getByRole("button", { name: "Full line" }));
+    expect(screen.queryByTestId("design-too-wide")).toBeNull();
+  });
   it("has one button style for every button of the bot, saved as soon as it is tapped and shown in the preview", async () => {
     mocks.call.mockResolvedValue({ ok: true });
     show({ ...data, button_font: "none" });

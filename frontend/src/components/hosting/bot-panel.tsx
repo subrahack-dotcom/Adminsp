@@ -20,7 +20,7 @@ type Dashboard = {
   revenue_inr: number; revenue_today_inr: number; orders_today: number; revenue_month_inr: number; orders_month: number; orders: number;
   users: number; resellers: number; banned: number; wallet_inr: number; plans_live: number; plans_total: number;
   top: { item: string; orders: number; revenue_inr: number }[];
-  recent: { item: string; user_id: string; date: string; price_inr: number }[];
+  recent: { item: string; user_id: string; date: string; price_inr: number; order_no?: number | null }[];
 };
 type Settings = { settings: Record<string, string>; famgateway?: boolean; api_auto: boolean; direct_allowed: boolean; direct_on: boolean };
 type BroadcastState = { state: "idle" | "running" | "done"; total: number; sent: number; failed: number; blocked: number; max_buttons?: number; button_colors?: string[]; can_test?: boolean };
@@ -44,7 +44,7 @@ function SalesTab({ base }: { base: string }) {
     <div className="sec">Customers</div><div className="grid2">{st("👥 Users", d.users)}{st("👑 Resellers", d.resellers)}{st("🚫 Banned", d.banned)}{st("👛 Users wallet", rupee(d.wallet_inr))}</div>
     <div className="sec">Catalog</div><div className="grid2">{st("📦 Plans (live / total)", `${d.plans_live} / ${d.plans_total}`)}</div>
     <div className="card"><h3><Ic n="trophy" /> Best sellers</h3>{d.top.length ? d.top.map((t) => <div className="sw" key={t.item}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{t.item}</b></div><span className="note">{t.orders} sold · {rupee(t.revenue_inr)}</span></div>) : <div className="note">No sales yet.</div>}</div>
-    <div className="card"><h3><Ic n="clock" /> Recent orders</h3>{d.recent.length ? d.recent.map((o, i) => <div className="sw" key={i}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{o.item}</b><div className="note">user {o.user_id} · {o.date.slice(0, 16)}</div></div><b>{rupee(o.price_inr)}</b></div>) : <div className="note">No orders yet.</div>}</div>
+    <div className="card"><h3><Ic n="clock" /> Recent orders</h3>{d.recent.length ? d.recent.map((o, i) => <div className="sw" key={i}><div style={{ minWidth: 0 }}><b style={{ fontSize: 13 }}>{o.order_no ? `#${o.order_no} · ` : ""}{o.item}</b><div className="note">user {o.user_id} · {o.date.slice(0, 16)}</div></div><b>{rupee(o.price_inr)}</b></div>) : <div className="note">No orders yet.</div>}</div>
     <div className="note">The bot buys keys from your website wallet, so keep it topped up.</div>
   </>;
 }

@@ -80,13 +80,17 @@ export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildI
 
 const walletOf = async (db, p) => Number((await db.query('SELECT wallet_paise FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [p.bot_id, p.tg_user_id])).rows[0]?.wallet_paise ?? 0);
 
+// The bot's own running number of a delivered order (#1, #2 ...), given by the database when the sale is recorded.
+const numbered = async (db, p) => (p ? { ...p, order_no: (await db.query('SELECT order_no FROM bot_orders WHERE id=$1', [p.id])).rows[0]?.order_no ?? null } : p);
+
 /** Marks a pending purchase delivered: the sale is recorded and the buyer's referrer earns once. */
 export async function completePurchase(pool, bot, id, sellerOrderId, key) {
   const done = await transaction(pool, async client => {
     const p = (await client.query('SELECT * FROM bot_purchases WHERE id=$1 FOR UPDATE', [id])).rows[0];
-    if (!p || p.status !== 'pending') return { state: p?.status ?? 'refunded', purchase: p, changed: false };
-    const purchase = (await client.query("UPDATE bot_purchases SET status='completed',key_text=$2,seller_order_id=$3,settled_at=now(),served_by=$4 WHERE id=$1 RETURNING *", [id, key, sellerOrderId, SERVER_VERSION])).rows[0];
+    if (!p || p.status !== 'pending') return { state: p?.status ?? 'refunded', purchase: await numbered(client, p), changed: false };
+    let purchase = (await client.query("UPDATE bot_purchases SET status='completed',key_text=$2,seller_order_id=$3,settled_at=now(),served_by=$4 WHERE id=$1 RETURNING *", [id, key, sellerOrderId, SERVER_VERSION])).rows[0];
     await client.query('INSERT INTO bot_orders(id,bot_id,tg_user_id,plan_id,item,price_paise,cost_paise) VALUES ($1,$2,$3,$4,$5,$6,$7)', [p.id, p.bot_id, p.tg_user_id, p.plan_id, p.item, p.price_paise, p.cost_paise]);
+    purchase = await numbered(client, purchase);
     await payReferral(client, bot, p.tg_user_id, p.id, p.price_paise);
     await logEvent(client, p.bot_id, `Sold ${p.item} to user ${p.tg_user_id} for ₹${(Number(p.price_paise) / 100).toFixed(2)}`);
     // Purchase notifications: only a purchase that delivered a key is announced (a Glory launch has no key).

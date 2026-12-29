@@ -76,7 +76,7 @@ export const PENDING_REASON = 'Supplier delayed / manual review required';
 
 /**
  * The text of one alert. `d` holds what happened:
- * deposit/topup/deposit_expired { amount_paise, reference, note } · pay_error { amount_paise, problem, detail, reference, note } · new_user { total } · payment/purchase/refund/pending { item, price_paise, paid_by, id, key, guild_id } · refund/pending also { reason } · payment also { note } for a payment that is not a plan.
+ * deposit/topup/deposit_expired { amount_paise, reference, note } · pay_error { amount_paise, problem, detail, reference, note } · new_user { total } · payment/purchase/refund/pending { item, price_paise, paid_by, id, order_no (delivered only), key, guild_id } · refund/pending also { reason } · payment also { note } for a payment that is not a plan.
  */
 export function alertText(kind, user, d = {}, at = new Date()) {
   const who = [`👤 User Id: ${user?.tg_user_id ?? '-'}`, `👤 User Name: ${user?.username ? `@${user.username}` : '-'}`, `👤 Name: ${String(user?.name || '-').slice(0, 80)}`];
@@ -91,12 +91,12 @@ export function alertText(kind, user, d = {}, at = new Date()) {
     case 'topup': return wrap('🚨 NEW WALLET TOP-UP SUCCESS ALERT', [`💰 Amount: ${rupees(d.amount_paise)}`, '🚫 Paid by: UPI', `🆔 Reference: ${d.reference ?? '-'}`, what, '🎉 Status: Payment Verified']);
     case 'deposit_expired': return wrap('⌛ PAYMENT EXPIRED ALERT', [`💰 Amount: ${rupees(d.amount_paise)}`, '🚫 Paid by: UPI', `🆔 Reference: ${d.reference ?? '-'}`, what, '❌ Status: Not paid in time, nothing was charged']);
     case 'pay_error': return wrap('⚠️ PAYMENT PROBLEM ALERT', [`💰 Amount: ${rupees(d.amount_paise)}`, ...(d.reference ? [`🆔 Reference: ${d.reference}`] : []), what,
-      `❌ Problem: ${String(d.problem || 'The payment could not be started').slice(0, 200)}`, ...(d.detail ? [`🔎 Details: ${String(d.detail).slice(0, 300)}`] : []),
-      `⏳ Status: ${d.reference ? 'Payment still open, could not be checked' : 'Payment not started'}`]);
+      `❌ Problem: ${String(d.problem || 'The payment could not be started').slice(0, 300)}`, ...(d.detail ? [`🔎 Details: ${String(d.detail).slice(0, 300)}`] : []),
+      `⏳ Status: ${d.stopped ? 'Automatic checking stopped, settle by hand' : d.reference ? 'Payment still open, could not be checked' : 'Payment not started'}`]);
     case 'new_user': return wrap('🚨 NEW USER ALERT', ['', `✏️ Total Bot Users: ${Number(d.total ?? 0)}`]);
     case 'payment': return wrap('🚨 NEW PAYMENT SUCCESS ALERT', [`💰 Amount: ${rupees(d.price_paise)}`, paidBy, `🆔 Reference: ${orderRef(d.id)}`, ...(d.note ? [`📝 For: ${String(d.note).slice(0, 80)}`] : []), '🎉 Status: Payment Verified']);
     case 'purchase': return wrap('✉️ NEW PURCHASE SUCCESS ALERT', [`✅ Product: ${product.toUpperCase()}`, ...(plan ? [`⏱ Validity: ${plan}`] : []), `💰 Paid: ${rupees(d.price_paise)}`, paidBy,
-      ...(d.guild_id ? [`🛡 Guild ID: ${d.guild_id}`] : [`🔑 Key Issued: ${String(d.key ?? '').slice(0, 600)}`]), `🆔 Order ID: ${orderRef(d.id)}`]);
+      ...(d.guild_id ? [`🛡 Guild ID: ${d.guild_id}`] : [`🔑 Key Issued: ${String(d.key ?? '').slice(0, 600)}`]), ...(d.order_no ? [`🔢 Order No: #${d.order_no}`] : []), `🆔 Order ID: ${orderRef(d.id)}`]);
     case 'refund': return wrap('⚠️ ORDER REFUNDED ALERT', [`❌ Product: ${product.toUpperCase()}`, ...(plan ? [`⏱ Validity: ${plan}`] : []), `💰 Refunded: ${rupees(d.price_paise)}`, '↩️ Returned to: Wallet',
       `🆔 Order ID: ${orderRef(d.id)}`, ...(d.reason ? [`📝 Reason: ${String(d.reason).slice(0, 200)}`] : [])]);
     case 'pending': return wrap('⏳ ORDER PENDING ALERT', [`📦 Product: ${product.toUpperCase()}`, ...(plan ? [`⏱ Validity: ${plan}`] : []), `💰 Paid: ${rupees(d.price_paise)}`, paidBy,
@@ -150,4 +150,4 @@ export async function queueAlert(db, botId, kind, ref, tgUserId, data = {}) {
 }
 /** The same for a purchase row: what was bought, for how much and how it was paid. */
 export const queuePurchaseAlert = (db, kind, p, extra = {}) => (p ? queueAlert(db, p.bot_id, kind, p.id, p.tg_user_id,
-  { item: p.item, price_paise: p.price_paise, paid_by: p.paid_by, id: p.id, key: p.key_text, guild_id: p.guild_id, ...extra }) : 0);
+  { item: p.item, price_paise: p.price_paise, paid_by: p.paid_by, id: p.id, order_no: p.order_no, key: p.key_text, guild_id: p.guild_id, ...extra }) : 0);

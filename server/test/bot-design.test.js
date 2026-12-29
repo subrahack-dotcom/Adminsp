@@ -141,6 +141,7 @@ async function shop() {
   const start = () => update({ message: { message_id: 1, chat: { id: from.id, type: 'private' }, from, text: '/start' } });
   const press = data => update({ callback_query: { id: 'cb1', from, data, message: { message_id: 7, chat: { id: from.id, type: 'private' } } } });
   const base = `/api/me/hosting/bots/${bot.id}`;
+  await h.pool.query('UPDATE hosted_bots SET wide_messages=false WHERE id=$1', [bot.id]);   // exact wording below; the width line is tested in bot-runtime
   return { ...h, fetcher, as, signIn, bot, base, start, press };
 }
 const names = call => call.body.reply_markup.inline_keyboard.map(row => row.map(b => b.text));
@@ -148,7 +149,7 @@ const names = call => call.body.reply_markup.inline_keyboard.map(row => row.map(
 test("the Design page starts from the standard design, and a saved design is what the bot's customers see", async () => {
   const t = await shop();
   const view = (await t.as.get(`${t.base}/ctl/design`).expect(200)).body;
-  assert.deepEqual(view.screens.map(s => s.id), ['menu', 'shop', 'product', 'profile', 'addbal', 'ref', 'spin', 'howto', 'support', 'keys', 'keyline', 'orders', 'top', 'svcs', 'reseller', 'key']);
+  assert.deepEqual(view.screens.map(s => s.id), ['menu', 'shop', 'product', 'profile', 'addbal', 'ref', 'spin', 'howto', 'support', 'keys', 'keyline', 'orders', 'orderline', 'top', 'svcs', 'reseller', 'key']);
   const menu = view.screens[0];
   assert.equal(menu.custom, false); assert.equal(menu.text, menu.default_text); assert.deepEqual(menu.rows, menu.default_rows);
   // Untouched: the standard start menu.
@@ -287,12 +288,12 @@ test("the admin's default design is copied into every bot created afterwards; ol
 // Owner's rule (2026-12-22): the key comes as a message of its own with no button under it, and a bot owner may reword it.
 plain('the key message has no buttons, keeps the standard wording until the owner rewrites it, and can never lose the key', async () => {
   const { purchaseMessage } = await import('../src/bot/screens.js');
-  const outcome = { state: 'completed', purchase: { item: 'Tom & Jerry — 7 Days', key_text: 'K<1>', price_paise: 15000, guild_id: '' } };
+  const outcome = { state: 'completed', purchase: { item: 'Tom & Jerry — 7 Days', key_text: 'K<1>', price_paise: 15000, guild_id: '', order_no: 7 } };
   const standard = purchaseMessage(outcome, {});
   assert.equal(standard.keyboard, undefined);
-  assert.equal(standard.text, '✅ Payment Successful!\n\n🎮 Game: Tom &amp; Jerry\n\n⏳ Duration: 7 Days\n\n📦Quantity :1\n\n🔑 Key: <code>K&lt;1&gt;</code>\n\n🙏 Thank you for your purchase!');
+  assert.equal(standard.text, '✅ Payment Successful!\n\n🎮 Game: Tom &amp; Jerry\n\n⏳ Duration: 7 Days\n\n📦Quantity :1\n\n🔑 Key: <code>K&lt;1&gt;</code>\n\n🧾 Order: #7\n\n🙏 Thank you for your purchase!');
   // An item without a plan leaves the plan's line out.
-  assert.equal(purchaseMessage({ ...outcome, purchase: { ...outcome.purchase, item: 'Solo' } }, {}).text, '✅ Payment Successful!\n\n🎮 Game: Solo\n\n📦Quantity :1\n\n🔑 Key: <code>K&lt;1&gt;</code>\n\n🙏 Thank you for your purchase!');
+  assert.equal(purchaseMessage({ ...outcome, purchase: { ...outcome.purchase, item: 'Solo' } }, {}).text, '✅ Payment Successful!\n\n🎮 Game: Solo\n\n📦Quantity :1\n\n🔑 Key: <code>K&lt;1&gt;</code>\n\n🧾 Order: #7\n\n🙏 Thank you for your purchase!');
   const design = cleanDesign({ screens: { key: { text: '<b>{SHOP}</b>\n{product} / {plan} / {paid}\nYour key: <code>{key}</code>', rows: [] } } });
   const bot = { name: 'Raj Keys', settings: {}, design };
   const own = purchaseMessage(outcome, {}, { bot });

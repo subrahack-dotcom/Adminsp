@@ -10,6 +10,7 @@ import { BUTTON_COLORS, buttonLook } from './notify.js';
 import { emojiHtml, emojiIcon, emojiView, EMOJI_LIMIT_HIGH, EMOJI_LIMIT_LOW, fetchMissingPictures, loadEmojiPack, pictureCount, removeEmojis, setEmojiMax } from './emojis.js';
 import { readSettings, writeSetting } from '../settings.js';
 import { BUTTON_FONT_IDS } from './fonts.js';
+import { productsLayout } from './layout.js';
 
 /** 'none' is a button as Telegram draws it by itself. */
 export const DESIGN_COLORS = ['none', ...BUTTON_COLORS];
@@ -49,6 +50,8 @@ const FIELDS = {
   price: ['your reseller upgrade price', () => '₹250.00'], bot: ["your bot's username", bot => bot?.bot_username || 'yourbot'],
   product: ["the product's name", () => 'Product One'], PRODUCT: ["the product's name in capital letters", () => 'PRODUCT ONE'],
   plans: ['the list of plans with their prices', () => SAMPLE_PLANS.map(p => `✅ ${p.plan}\n— 💰 Price: ${p.price}\n`).join('\n')],
+  order_no: ["the order's number in your bot (#1, #2 …)", () => '#12'], order_ref: ['the long Order ID', () => 'ORD-4D5C5A391C90D9D5'],
+  item: ['the product and plan bought', () => 'PRODUCT ONE — 1 DAY'], day: ['the day of the order (IST)', () => '19 Oct 2026'],
   plan: ["the plan's name", () => '1 Day'], key: ['the key the customer bought', () => 'ABCD-1234-EFGH'], paid: ['what the customer paid', () => '₹35.00'],
   date: ['the day and time the customer bought it (IST)', () => '2026-10-19 00:28:47'],
   link: ["the customer's own invite link", bot => `https://t.me/${bot?.bot_username || 'yourbot'}?start=ref_555000111`],
@@ -98,10 +101,14 @@ export const SCREENS = [
     text: '🛍️ ━━ MY ORDERS ━━ 🛍️', buttons: [btn('glory', 'Glory Status', 'blue', 'gst'), BACK_PROFILE], rows: [['glory'], ['back']] },
   // One bought key in the My Keys list; the bot repeats it for every key. `must`: without {key} the list would show no keys.
   { id: 'keyline', title: 'My Keys — one order', note: 'How each bought key is written in the My Keys list. Your bot repeats these lines once for every key the customer bought, newest first.',
-    fields: ['product', 'PRODUCT', 'plan', 'key', 'paid', 'date'], must: ['key'], max: 250,
-    text: ['🎮 {product}', '   ⏳ {plan}', '   🔑 <code>{key}</code>', '   💰 {paid} │ 📅 {date}', '━━━━━━━━━━━━━━━━━━━━━━'].join('\n'), buttons: [], rows: [] },
+    fields: ['order_no', 'order_ref', 'product', 'PRODUCT', 'plan', 'key', 'paid', 'date'], must: ['key'], max: 250,
+    text: ['🎮 {product}', '   🧾 Order {order_no}', '   ⏳ {plan}', '   🔑 <code>{key}</code>', '   💰 {paid} │ 📅 {date}', '━━━━━━━━━━━━━━━━━━━━━━'].join('\n'), buttons: [], rows: [] },
   { id: 'orders', title: 'All Orders', note: "The customer's history. Their last orders and deposits appear under your message by themselves.", fields: ['spent', 'orders', 'deposited', 'deposits'],
     text: [head('📜', 'ALL HISTORY'), '', '— 💎 Total spent: {spent} ({orders} orders)', '— 📥 Total deposited: {deposited} ({deposits} deposits)'].join('\n'), buttons: [BACK], rows: [['back']] },
+  // Owner's rule (2026-12-29): each order in All Orders shows one ID, the bot's own #1, #2 ..., and the bot owner may reword the line.
+  { id: 'orderline', title: 'All Orders — one order', note: 'How each order is written in the All Orders list. Your bot repeats these lines once for every order. {order_no} is the short number (#1, #2 …), {order_ref} the long Order ID.',
+    fields: ['order_no', 'order_ref', 'item', 'paid', 'day'], max: 250,
+    text: ['— 🛒 {day} · {item} · −{paid}', '   🆔 <code>{order_no}</code>'].join('\n'), buttons: [], rows: [] },
   { id: 'top', title: 'Top Buyers', note: "This month's best buyers. The ranking appears under your message by itself.", fields: ['month'],
     text: [head('🏆', 'MONTHLY TOP BUYERS'), '📅 <b>{month} (IST)</b>'].join('\n'), buttons: [btn('refresh', 'Refresh', 'blue', 'top'), BACK], rows: [['refresh'], ['back']] },
   { id: 'svcs', title: 'Services', note: 'Shown while Services is still being set up.', fields: [],
@@ -114,8 +121,8 @@ export const SCREENS = [
   // Owner's rule (2026-12-22): the key comes in a new message of its own, with no button under it, and a bot owner may reword it.
   // `must` are the {words} the text has to keep: without {key} the customer would pay and get no key.
   { id: 'key', title: 'Key message', note: 'The message your customer gets with their key right after paying. It always comes as a new message, with no buttons under it.',
-    fields: ['product', 'PRODUCT', 'plan', 'key', 'paid', 'shop', 'SHOP'], must: ['key'],
-    text: ['✅ Payment Successful!', '🎮 Game: {product}', '⏳ Duration: {plan}', '📦Quantity :1', '🔑 Key: <code>{key}</code>', '🙏 Thank you for your purchase!'].join('\n\n'), buttons: [], rows: [] },
+    fields: ['order_no', 'order_ref', 'product', 'PRODUCT', 'plan', 'key', 'paid', 'shop', 'SHOP'], must: ['key'],
+    text: ['✅ Payment Successful!', '🎮 Game: {product}', '⏳ Duration: {plan}', '📦Quantity :1', '🔑 Key: <code>{key}</code>', '🧾 Order: {order_no}', '🙏 Thank you for your purchase!'].join('\n\n'), buttons: [], rows: [] },
 ];
 const byId = new Map(SCREENS.map(s => [s.id, s]));
 const maxText = s => s.max ?? MAX_TEXT;
@@ -200,9 +207,9 @@ export function cleanDefaultDesign(input) {
 export async function defaultDesign(db) {
   try { return cleanDefaultDesign((await readSettings(db, [DEFAULT_KEY]))[DEFAULT_KEY]); } catch { return { screens: {} }; }
 }
-// The Design page for the default: the same screens, shown for a made-up bot, without the per-bot product width.
+// The Design page for the default: the same screens, shown for a made-up bot, without the per-bot layout settings.
 function defaultView(design) {
-  const { products_full_line: _width, button_font: _font, button_fonts: _fonts, ...view } = designView({ name: 'My Shop', settings: {}, design });
+  const { products_full_line: _width, products_layout: _layout, wide_messages: _wide, button_font: _font, button_fonts: _fonts, ...view } = designView({ name: 'My Shop', settings: {}, design });
   return view;
 }
 /** Admin → Bot Hosting → Default design. The addresses end like a bot's own (/ctl/design), so the website uses one Design page for both. */
@@ -323,10 +330,12 @@ export function screenKeyboard(look, special = {}, book = null, values = {}, rep
  * Everything the Design page needs: each screen as saved, its standard version, and the limits. `base` is the admin's default
  * design: a screen's `reset_text`/`reset_rows` is what its reset button puts back, the admin's version of the screen when there
  * is one and the standard screen otherwise (owner's rule, 2026-12-20: a bot owner's reset returns to the admin's default).
+ * `products` are the rows of the bot's own product buttons, shown on the Shop preview instead of the made-up ones.
  */
-export function designView(bot, base = null) {
-  const full = Boolean(bot.products_full_line);   // the owner's one width for every product button
-  return { max_label: MAX_LABEL, max_per_row: MAX_PER_ROW, colors: DESIGN_COLORS, products_full_line: full,
+export function designView(bot, base = null, products = null) {
+  const layout = productsLayout(bot);   // the owner's choice for the product buttons of the Shop
+  const full = layout === 'full';
+  return { max_label: MAX_LABEL, max_per_row: MAX_PER_ROW, colors: DESIGN_COLORS, products_full_line: full, products_layout: layout, wide_messages: bot.wide_messages !== false,
     // The owner's one letter style for every button name of the bot, and the styles on offer.
     max_links: MAX_LINKS,
     button_font: BUTTON_FONT_IDS.includes(bot.button_font) ? bot.button_font : 'none', button_fonts: BUTTON_FONT_IDS,
@@ -338,6 +347,6 @@ export function designView(bot, base = null) {
         fields: s.fields.map(key => ({ key, help: FIELDS[key][0], sample: FIELDS[key][1](bot) })), locked: s.buttons.filter(b => b.locked).map(b => b.id),
         opens: Object.fromEntries(s.buttons.filter(b => b.opens).map(b => [b.id, b.opens])),
         notes: Object.fromEntries(s.buttons.filter(b => b.note).map(b => [b.id, b.note])), needs: Object.fromEntries(s.buttons.filter(b => b.needs).map(b => [b.id, b.needs])),
-        repeat: Object.fromEntries(s.buttons.filter(b => b.repeat).map(b => [b.id, b.repeat])), sample_rows: s.id === 'shop' && full ? s.sample.flat().map(b => [b]) : s.sample ?? [] };
+        repeat: Object.fromEntries(s.buttons.filter(b => b.repeat).map(b => [b.id, b.repeat])), sample_rows: s.id !== 'shop' ? s.sample ?? [] : products?.length ? products : full ? s.sample.flat().map(b => [b]) : s.sample };
     }) };
 }

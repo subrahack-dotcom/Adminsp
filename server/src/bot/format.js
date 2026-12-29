@@ -1,11 +1,6 @@
 // Text formatting for bot messages, ported from the owner's demo bot (docs/handoff/demo-bot/bot-format.ts).
 export const DIVIDER = '━━━━━━━━━━━━━━━';
 
-const SMALL_CAPS = { a: 'ᴀ', b: 'ʙ', c: 'ᴄ', d: 'ᴅ', e: 'ᴇ', f: 'ꜰ', g: 'ɢ', h: 'ʜ', i: 'ɪ', j: 'ᴊ', k: 'ᴋ', l: 'ʟ', m: 'ᴍ',
-  n: 'ɴ', o: 'ᴏ', p: 'ᴘ', q: 'ǫ', r: 'ʀ', s: 'ꜱ', t: 'ᴛ', u: 'ᴜ', v: 'ᴠ', w: 'ᴡ', x: 'x', y: 'ʏ', z: 'ᴢ' };
-
-// "Windows Keys" -> "Wɪɴᴅᴏᴡꜱ Kᴇʏꜱ" (first letter of each word stays a capital).
-export const smallCaps = text => String(text).split(' ').map(w => w.charAt(0).toUpperCase() + [...w.slice(1).toLowerCase()].map(ch => SMALL_CAPS[ch] ?? ch).join('')).join(' ');
 // Customer money is stored as paise.
 export const rupees = paise => `₹${(Number(paise ?? 0) / 100).toFixed(2)}`;
 export const escapeHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

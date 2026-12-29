@@ -420,3 +420,33 @@ test('every bot price preset has a code: pasted in another bot it adds a copy, a
   await other.post(`${base2}/ctl/presets/${copy.id}/apply`, {}).expect(200);
   assert.deepEqual([(await plan2()).price, (await plan2()).reseller_price], [80, 50]);
 });
+
+// Owner's rule (2026-12-29): the shop's default bot price goes on a plan the first time only. Once a plan is in the bot, its owner decides:
+// a price they removed stays removed after a Load, and only the tick box in the Load pop-up brings the default back.
+test('Load never puts the default price back on a plan whose owner removed the user or reseller price; only the reset tick box does', async () => {
+  const { as, base, pool, product } = await shopWithBot();
+  const plan = product.plans[0].id;
+  // The main admin's default bot prices: ₹90 for users, ₹70 for resellers (the owner's cost is ₹50).
+  await pool.query('UPDATE product_plans SET bot_price_paise=9000,bot_reseller_price_paise=7000 WHERE id=$1', [plan]);
+  assert.equal((await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200)).body.priced, 1);
+  const read = async () => { const p = (await as.get(`${base}/ctl/products`).expect(200)).body.products.find(x => x.pid === product.id).plans[0]; return [p.price, p.reseller_price, p.margin, p.reseller_margin]; };
+  // First time: the plan is new to the bot, so it gets the default prices, kept as margins over the cost.
+  assert.deepEqual(await read(), [90, 70, { kind: 'fixed', value: 40 }, { kind: 'fixed', value: 20 }]);
+  // The owner sets their own user margin and removes the reseller price.
+  await as.post(`${base}/ctl/plans/${plan}`, { margin: { kind: 'fixed', value: 5 }, reseller_margin: null }).expect(200);
+  assert.equal((await as.post(`${base}/ctl/products/load`).expect(200)).body.added, 0);
+  assert.deepEqual(await read(), [55, 0, { kind: 'fixed', value: 5 }, null]);
+  // The owner takes the plan off sale altogether: a Load leaves it off sale.
+  await as.post(`${base}/ctl/plans/${plan}`, { margin: null, reseller_margin: null }).expect(200);
+  assert.equal((await as.post(`${base}/ctl/products/load`, { pids: [product.id] }).expect(200)).body.added, 0);
+  assert.deepEqual(await read(), [0, 0, null, null]);
+  // The cost rises ($2 -> $3 = ₹75) while the owner has a margin again: the margin stays, only the price follows the cost.
+  await as.post(`${base}/ctl/plans/${plan}`, { margin: { kind: 'fixed', value: 5 }, reseller_margin: null }).expect(200);
+  await pool.query('UPDATE product_plans SET price_cents=300 WHERE id=$1', [plan]);
+  await as.post(`${base}/ctl/products/load`).expect(200);
+  assert.deepEqual(await read(), [80, 0, { kind: 'fixed', value: 5 }, null]);
+  // Only the tick box asks for the default prices again.
+  assert.equal((await as.post(`${base}/ctl/products/load`, { pids: [product.id], reset: true }).expect(200)).body.added, 1);
+  // The ₹70 reseller default is below the new ₹75 cost, so it is lifted to the cost.
+  assert.deepEqual(await read(), [90, 75, { kind: 'fixed', value: 15 }, { kind: 'fixed', value: 0 }]);
+});

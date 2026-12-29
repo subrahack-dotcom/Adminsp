@@ -7,7 +7,7 @@ import { useRef, useState, type CSSProperties } from "react";
 import { useAdmin, useAdminQuery } from "@/components/admin/core";
 import {
   DESIGN_COLORS, QUICK_EMOJI, designLabel, draftOf, isStandard, moveItem, previewParts, previewRows, screenBody, screenProblem, standardDraft, withEmoji,
-  emojiToken, isLinkButton, newLinkButton, type BotEmoji, type DesignColor, type DesignData, type DesignItem, type DesignScreen, type ScreenDraft,
+  emojiToken, isLinkButton, newLinkButton, tooWide, type BotEmoji, type DesignColor, type DesignData, type DesignItem, type DesignScreen, type ProductLayout, type ScreenDraft,
 } from "@/lib/bot-design";
 import { BUTTON_FONTS, fontText } from "@/lib/bot-fonts";
 import { EmojiGrid, EmojiPic, EmojisCard, useBotEmojis } from "./bot-emojis";
@@ -15,6 +15,13 @@ import { Busy, LoadError, Loading, useShopAction } from "./shared";
 
 const shadeOf = (color: DesignColor) => DESIGN_COLORS.find((c) => c.id === (color === "yellow" ? "none" : color))?.shade ?? "#3b4a5a";
 const small: CSSProperties = { height: 34, padding: "0 10px", flex: "none" };
+// Choices laid out in even columns, so no row ends ragged.
+const grid = (columns: number): CSSProperties => ({ display: "grid", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap: 6 });
+const LAYOUTS: { id: ProductLayout; label: string; help: string; done: string }[] = [
+  { id: "auto", label: "Auto", help: "Short names sit two per row. Long names and products under maintenance get a full line, so nothing is cut off.", done: "Product buttons now arrange themselves" },
+  { id: "half", label: "2 per row", help: "Always two products side by side. Long names can be cut off on a phone.", done: "Every product is now on a half line" },
+  { id: "full", label: "Full line", help: "Each product has a whole row to itself.", done: "Every product is now on a full line" },
+];
 // The chosen one of a set of choices is filled in, so it is clear at a glance which is picked.
 const choice = (picked: boolean): CSSProperties => ({ textTransform: "none", padding: "8px 12px", fontWeight: 800, ...(picked ? { background: "var(--acc)", borderColor: "var(--acc)", color: "var(--primary-foreground)" } : { opacity: 0.75 }) });
 
@@ -25,7 +32,10 @@ const pill = (label: string, color: DesignColor, key: string, extra: { onClick?:
 /** The screen as it will look in Telegram. Tapping a button that leads to another screen of the list opens that screen here. */
 function Preview({ screen, draft, emojis, font, known, onOpen }: { screen: DesignScreen; draft: ScreenDraft; emojis: BotEmoji[]; font: string | undefined; known: (id: string) => boolean; onOpen: (id: string) => void }) {
   const emojiOf = (n: number | undefined) => (n ? emojis.find((e) => e.n === n) : undefined);
-  return <div data-testid="design-preview" style={{ background: "#0e1621", borderRadius: 14, padding: 10 }}>
+  const name = (b: ReturnType<typeof previewRows>[number][number]) => designLabel(b).replace(/\{(\w+)\}/g, (all, key: string) => b.values[key] ?? screen.fields.find((f) => f.key === key)?.sample ?? all);
+  const rows = previewRows(screen, draft.items);
+  const long = tooWide([...screen.sample_rows, ...rows.map((row) => row.map((b) => ({ label: name(b), icon: b.icon })))]);
+  return <><div data-testid="design-preview" style={{ background: "#0e1621", borderRadius: 14, padding: 10 }}>
     <div data-testid="design-preview-text" style={{ background: "#182533", color: "#fff", borderRadius: 12, padding: "9px 11px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 13.5, lineHeight: 1.4 }}>
       {previewParts(draft.text, screen.fields).map((p, i) => p.emoji ? (() => { const e = emojiOf(p.emoji); return e ? <span key={i} data-emoji={e.n}><EmojiPic emoji={e} size={18} /></span> : null; })() : <span key={i} style={{ fontWeight: p.bold ? 800 : 400, fontStyle: p.italic ? "italic" : "normal",
         textDecoration: [p.underline ? "underline" : "", p.strike ? "line-through" : ""].join(" ").trim() || "none", ...(p.code ? { fontFamily: "monospace", color: "#7ec8f5" } : {}) }}>{p.text}</span>)}
@@ -36,11 +46,13 @@ function Preview({ screen, draft, emojis, font, known, onOpen }: { screen: Desig
       const target = b.opens && known(b.opens) ? b.opens : "";
       return pill(fontText(b.label, font), b.color, `s${r}-${i}`, target ? { onClick: () => onOpen(target) } : { dim: true });
     })}</div>)}
-    {previewRows(screen, draft.items).map((row, r) => <div key={r} style={{ display: "flex", gap: 4, marginTop: 4 }}>{row.map((b) => {
+    {rows.map((row, r) => <div key={r} style={{ display: "flex", gap: 4, marginTop: 4 }}>{row.map((b) => {
       const target = screen.opens[b.id];
-      return pill(fontText(designLabel(b).replace(/\{(\w+)\}/g, (all, key: string) => b.values[key] ?? screen.fields.find((f) => f.key === key)?.sample ?? all), font) + (isLinkButton(b) ? " ↗" : ""), b.color, b.key, { id: b.id, icon: emojiOf(b.icon), ...(target ? { onClick: () => onOpen(target) } : {}) });
+      return pill(fontText(name(b), font) + (isLinkButton(b) ? " ↗" : ""), b.color, b.key, { id: b.id, icon: emojiOf(b.icon), ...(target ? { onClick: () => onOpen(target) } : {}) });
     })}</div>)}
-  </div>;
+  </div>
+    {long.length ? <div className="note" data-testid="design-too-wide" style={{ marginTop: 8, color: "var(--warn)" }}>{em("⚠️")} Too long to share a line: {long.slice(0, 4).map((l) => `“${l}”`).join(", ")}{long.length > 4 ? ` and ${long.length - 4} more` : ""}. On a phone these can be cut off or stick out. Shorten the name or give it a full line.</div> : null}
+  </>;
 }
 
 /** One button in the list: drag it by its handle (or use the arrows), tap Edit to change its name, emoji, colour and width. */
@@ -172,33 +184,11 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
       {shared ? <div className="note" style={{ marginBottom: 8 }}>Set how every new bot looks on each screen. A bot gets this design at the moment it is created, and its owner can still change it afterwards. Bots that already exist are not changed by themselves; when an owner resets a screen, it goes back to this design. Nothing is saved until you press <b>Save design</b>.</div>
         : <div className="note" style={{ marginBottom: 8 }}>Change what your customers read and how the buttons look on each screen of your bot. Only the look changes: every button keeps doing its own job. Nothing reaches your bot until you press <b>Save design</b>.</div>}
       <span className="lbl">Screen</span>
-      <div role="tablist" aria-label="Screen" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{data.screens.map((s) =>
-        <button type="button" key={s.id} role="tab" aria-selected={s.id === screen.id} className="chip" style={choice(s.id === screen.id)} onClick={() => go(s.id)}>
+      <div role="tablist" aria-label="Screen" style={grid(2)}>{data.screens.map((s) =>
+        <button type="button" key={s.id} role="tab" aria-selected={s.id === screen.id} className="chip" style={{ ...choice(s.id === screen.id), whiteSpace: "normal", lineHeight: 1.3, justifyContent: "center", textAlign: "center" }} onClick={() => go(s.id)}>
           {s.title}{isStandard(s, draftFor(s)) ? "" : em(" ✎")}</button>)}</div>
       <div className="note" style={{ marginTop: 8 }}>{screen.note}</div>
     </div>
-
-    {data.products_full_line === undefined ? null : <div className="card"><h3><Ic n="grid" /> Product buttons</h3>
-      <div className="note" style={{ marginBottom: 8 }}>One choice for every product in your bot's Shop, also the ones under maintenance. It is saved as soon as you tap it.</div>
-      <div role="group" aria-label="Product button width" style={{ display: "flex", gap: 8 }}>
-        {([[false, "Half line"], [true, "Full line"]] as const).map(([full, label]) => { const picked = data.products_full_line === full;
-          return <button type="button" key={label} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
-            onClick={() => void act("line", () => call("POST", `${base}/ctl/design/products-line`, { body: { full } }), full ? "Every product is now on a full line" : "Every product is now on a half line")}>{picked ? em("✓ ") : ""}{label}</button>; })}
-      </div>
-      <div className="note" style={{ marginTop: 6 }}>{data.products_full_line ? "Full line: each product has a whole row to itself." : "Half line: two products sit side by side on each row."}</div>
-    </div>}
-
-    {data.button_font === undefined ? null : <div className="card"><h3><Ic n="palette" /> Button style</h3>
-      <div className="note" style={{ marginBottom: 8 }}>One letter style for the name of every button in your bot: products, plans and menus. It is saved as soon as you tap it, and your button names stay as you typed them.</div>
-      <div role="group" aria-label="Button style" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-        {BUTTON_FONTS.filter((f) => !data.button_fonts || data.button_fonts.includes(f.id)).map((f) => { const picked = data.button_font === f.id;
-          return <button type="button" key={f.id} className="chip" aria-pressed={picked} aria-label={f.label} title={f.label} disabled={busy !== null || picked} style={choice(picked)}
-            onClick={() => void act("font", () => call("POST", `${base}/ctl/design/button-font`, { body: { font: f.id } }), f.id === "none" ? "Your bot's buttons are back to normal letters" : "Every button of your bot now uses this style")}>{picked ? em("✓ ") : ""}{fontText("Product 1", f.id)}</button>; })}
-      </div>
-      <div className="note" style={{ marginTop: 6 }}>Only English letters and numbers change. Emojis, ₹ and other languages stay as they are.</div>
-    </div>}
-
-    {shared ? null : <EmojisCard base={base} />}
 
     <div className="card"><h3><Ic n="eye" /> How it looks: {screen.title}</h3>
       <Preview screen={screen} draft={draft} emojis={emojis} font={data.button_font} known={(id) => data.screens.some((s) => s.id === id)} onOpen={go} />
@@ -242,9 +232,55 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
       <button type="button" className="ib" style={{ ...small, marginTop: 10 }} disabled={isStandard(screen, draft)} onClick={() => { set(standardDraft(screen)); setOpenId(null); }}>Put this screen back to {plain}</button>
     </div>}
 
-    {dirty ? <div className="note" data-testid="design-unsaved" style={{ color: "var(--warn)", marginBottom: 8 }}>{shared ? "Not saved yet. New bots still get the old default until you press Save design." : "Not saved yet. Your bot still shows the old design until you press Save design."}</div> : null}
-    <button className="btn" disabled={busy !== null} onClick={() => void save()}><Busy on={busy === "save"} text="Saving">{em("💾 Save design")}</Busy></button>
-    <button type="button" className="ib r" style={{ ...small, marginTop: 10 }} disabled={busy !== null} onClick={() => void resetAll()}>Reset every screen to the {plain} design</button>
+    <div className={dirty ? "save-bar" : undefined} style={dirty ? { flexDirection: "column", marginBottom: 14 } : { marginBottom: 14 }}>
+      {dirty ? <div className="note" data-testid="design-unsaved" style={{ color: "var(--warn)" }}>{shared ? "Not saved yet. New bots still get the old default until you press Save design." : "Not saved yet. Your bot still shows the old design until you press Save design."}</div> : null}
+      <button className="btn" disabled={busy !== null} onClick={() => void save()}><Busy on={busy === "save"} text="Saving">{em("💾 Save design")}</Busy></button>
+    </div>
+
+    {shared ? null : <h3 style={{ margin: "22px 2px 10px" }}>For the whole bot</h3>}
+    {data.products_full_line === undefined && data.wide_messages === undefined ? null : <div className="card"><h3><Ic n="grid" /> Button layout</h3>
+      <div className="note">Each choice is saved as soon as you tap it.</div>
+      {data.products_layout !== undefined ? <>
+        <span className="lbl">Product buttons in your Shop</span>
+        <div role="group" aria-label="Product button width" style={grid(3)}>
+          {LAYOUTS.map((l) => { const picked = data.products_layout === l.id;
+            return <button type="button" key={l.id} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
+              onClick={() => void act("line", () => call("POST", `${base}/ctl/design/products-line`, { body: { layout: l.id } }), l.done)}>{picked ? em("✓ ") : ""}{l.label}</button>; })}
+        </div>
+        <div className="note" style={{ marginTop: 6 }}>{LAYOUTS.find((l) => l.id === data.products_layout)?.help}</div>
+      </> : data.products_full_line !== undefined ? <>
+        <span className="lbl">Product buttons in your Shop</span>
+        <div role="group" aria-label="Product button width" style={grid(2)}>
+          {([[false, "Half line"], [true, "Full line"]] as const).map(([full, label]) => { const picked = data.products_full_line === full;
+            return <button type="button" key={label} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
+              onClick={() => void act("line", () => call("POST", `${base}/ctl/design/products-line`, { body: { full } }), full ? "Every product is now on a full line" : "Every product is now on a half line")}>{picked ? em("✓ ") : ""}{label}</button>; })}
+        </div>
+        <div className="note" style={{ marginTop: 6 }}>{data.products_full_line ? "Full line: each product has a whole row to itself." : "Half line: two products sit side by side on each row."}</div>
+      </> : null}
+      {data.wide_messages === undefined ? null : <>
+        <span className="lbl">Message width</span>
+        <div role="group" aria-label="Message width" style={grid(2)}>
+          {([[true, "Same as buttons"], [false, "As written"]] as const).map(([on, label]) => { const picked = data.wide_messages === on;
+            return <button type="button" key={label} className="chip" aria-pressed={picked} disabled={busy !== null || picked} style={choice(picked)}
+              onClick={() => void act("wide", () => call("POST", `${base}/ctl/design/wide-messages`, { body: { on } }), on ? "Messages are now as wide as their buttons" : "Messages are shown as written")}>{picked ? em("✓ ") : ""}{label}</button>; })}
+        </div>
+        <div className="note" style={{ marginTop: 6 }}>{data.wide_messages ? "A blank line under each message makes it as wide as its buttons, so the buttons do not stick out." : "A short message stays narrow, and its buttons can stick out beside it."}</div>
+      </>}
+    </div>}
+
+    {data.button_font === undefined ? null : <div className="card"><h3><Ic n="palette" /> Button style</h3>
+      <div className="note" style={{ marginBottom: 8 }}>One letter style for the name of every button in your bot: products, plans and menus. It is saved as soon as you tap it, and your button names stay as you typed them.</div>
+      <div role="group" aria-label="Button style" style={grid(2)}>
+        {BUTTON_FONTS.filter((f) => !data.button_fonts || data.button_fonts.includes(f.id)).map((f) => { const picked = data.button_font === f.id;
+          return <button type="button" key={f.id} className="chip" aria-pressed={picked} aria-label={f.label} title={f.label} disabled={busy !== null || picked} style={choice(picked)}
+            onClick={() => void act("font", () => call("POST", `${base}/ctl/design/button-font`, { body: { font: f.id } }), f.id === "none" ? "Your bot's buttons are back to normal letters" : "Every button of your bot now uses this style")}>{picked ? em("✓ ") : ""}{fontText("Product 1", f.id)}</button>; })}
+      </div>
+      <div className="note" style={{ marginTop: 6 }}>Only English letters and numbers change. Emojis, ₹ and other languages stay as they are.</div>
+    </div>}
+
+    {shared ? null : <EmojisCard base={base} />}
+
+    <button type="button" className="ib r" style={{ ...small, marginBottom: 14 }} disabled={busy !== null} onClick={() => void resetAll()}>Reset every screen to the {plain} design</button>
   </>;
 }
 

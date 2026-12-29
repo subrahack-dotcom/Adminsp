@@ -5,7 +5,7 @@ import { SOURCE_FILTERS, bulkDeleteBody, isSourceFilter, productsQuery, type Sou
 import { Ei, ListState, Modal, PageHead, Pager, SaveSwitches, Toggle, amountInput, money, sendTogether, useAction, useAdmin, useAdminQuery, useSettled, useSwitches, type Paged } from "./core";
 import { Confirm, PricesModal } from "./users";
 
-type Plan = { id: string; label: string; cost_cents?: string | null; price_cents: string; reseller_price_cents: string | null; pro_price_cents?: string | null; source_plan_id: string; stock: string };
+type Plan = { id: string; label: string; cost_cents?: string | null; price_cents: string; reseller_price_cents: string | null; pro_price_cents?: string | null; source_plan_id: string; stock: string; needs_guild_id?: boolean };
 export type Product = { id: string; name: string; badge: string; source: string; source_ref: string; active: boolean; reset_enabled: boolean; plans: Plan[] };
 const SOURCE_NAMES: Record<string, string> = { stock: "Own stock", upstream: "Parent shop", bantibhaiya: "Bantibhaiya Shop" };
 const sourceName = (id: string) => SOURCE_NAMES[id] ?? id;
@@ -87,7 +87,8 @@ function StockModal({ product, plan }: { product: Product; plan: Plan }) {
     if (done) { setText(""); toast(`${done.added} key${done.added === 1 ? "" : "s"} added${done.skipped ? `, ${done.skipped} already there` : ""}`, "ok"); }
   }
   return (
-    <Modal title={<>Stock · {product.name} · {plan.label}</>}>
+    <Modal title={<>{product.source === "stock" ? "Stock" : "Your stock"} · {product.name} · {plan.label}</>}>
+      {product.source === "stock" ? null : <div className="note" style={{ marginBottom: 6 }}>Keys you add here are sold first. When none is left, the key comes from the supplier's API by itself.</div>}
       <div className="note"><b>{keys.data?.total ?? Number(plan.stock)}</b> unsold keys</div>
       <span className="lbl">Add keys (one per line)</span>
       <textarea className="tx" style={{ minHeight: 90 }} spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
@@ -178,7 +179,9 @@ export function ProductsPage() {
           <div className="plans" style={{ marginTop: 10 }}>
             {product.plans.map((plan) => (
               <span key={plan.id}><b>{plan.label}</b> · {rolePrices(plan)}
-                {product.source === "stock" ? <> · <button aria-label={`Stock for ${plan.label}`} onClick={() => openModal(<StockModal product={product} plan={plan} />)}>{plan.stock} keys</button></> : null}</span>
+                {product.source === "stock" ? <> · <button aria-label={`Stock for ${plan.label}`} onClick={() => openModal(<StockModal product={product} plan={plan} />)}>{plan.stock} keys</button></>
+                  // Your stock (owner's rule 2026-12-29): keys of your own on a supplier plan, sold before the supplier's API is asked. A Guild ID plan delivers no key.
+                  : plan.needs_guild_id ? null : <> · <button aria-label={`Your stock for ${plan.label}`} onClick={() => openModal(<StockModal product={product} plan={plan} />)}>Your stock · {Number(plan.stock ?? 0)}</button></>}</span>
             ))}
           </div>
           <div className="acts" style={{ marginTop: 10 }}>

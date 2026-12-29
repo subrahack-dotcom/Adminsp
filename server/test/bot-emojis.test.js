@@ -62,6 +62,7 @@ async function shop() {
   const make = async (who, name, key, token = TOKEN) => (await who.post('/api/me/hosting/bots', { planId: plan.id, name, token, adminId: String(ADMIN), idempotencyKey: key }).expect(201)).body.bot;
   const bot = await make(as, 'Raj Keys', 'emj-buy-01');
   const secret = fetcher.of('setWebhook')[0].body.secret_token;
+  await h.pool.query('UPDATE hosted_bots SET wide_messages=false WHERE id=$1', [bot.id]);   // exact wording below; the width line is tested in bot-runtime
   let n = 0;
   const say = (id, message) => h.api.post(`/api/telegram/${bot.id}`).set('X-Telegram-Bot-Api-Secret-Token', secret)
     .send({ update_id: ++n, message: { message_id: n, chat: { id, type: 'private' }, from: { id, first_name: 'Asha' }, ...message } }).expect(200);

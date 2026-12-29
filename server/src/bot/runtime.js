@@ -8,7 +8,8 @@ import { checkDeposit, LATE_MINUTES } from './deposits.js';
 import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
 import { fontButtons } from './fonts.js';
-import { depositCheckingMessage, depositExpiredMessage, depositPaidText, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage, tellResult } from './screens.js';
+import { wideMessage } from './layout.js';
+import { depositCheckingMessage, depositExpiredMessage, depositPaidText, depositUnconfirmedMessage, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage, tellResult } from './screens.js';
 import { tg, TelegramError } from './telegram.js';
 
 // Where Telegram can reach this server. Railway provides RAILWAY_PUBLIC_DOMAIN by itself; PUBLIC_URL overrides it.
@@ -25,8 +26,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   const spinDelay = Number(env.SPIN_DELAY_MS ?? 2000) || 0;   // how long "Spinning...." stays on screen
   const base = publicUrl(env);
   const urlFor = bot => (base ? `${base}/api/telegram/${bot.id}` : '');
-  // Every message of a bot goes through here, so its owner's button style (Design) reaches every button the bot shows.
-  const call = (bot, method, body) => tg(fetcher, bot.bot_token, method, fontButtons(body, bot.button_font));
+  // Every message of a bot goes through here, so its owner's button style and message width (Design) reach everything the bot shows.
+  const call = (bot, method, body) => tg(fetcher, bot.bot_token, method, wideMessage(method, fontButtons(body, bot.button_font), bot.wide_messages !== false));
   // One result message to a customer; a message without buttons (the key) is sent with nothing under it.
   const say = (bot, chatId) => done => call(bot, 'sendMessage', { chat_id: Number(chatId), text: done.text, parse_mode: 'HTML', ...(done.keyboard?.length ? { reply_markup: { inline_keyboard: done.keyboard } } : {}) });
   const sending = new Set();
@@ -129,8 +130,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   let famHold = 0;
   const FAM_REST_MS = 5000;
   // Asks each bot owner's gateway about payments still open, and tells the customer the moment money is added.
-  // A waiting QR is asked about every second for its first two minutes (when nearly everybody pays), then every few seconds; one that ran out is asked about quietly for a while longer
-  // (see checkDeposit), so money paid late on that very QR still reaches the customer.
+  // A waiting QR is asked about every second for its first two minutes (when nearly everybody pays), then every few seconds; one that ran out is asked about quietly for
+  // LATE_MINUTES more (see checkDeposit), so money paid in that QR's last second still reaches the customer. After that nothing is asked and nothing is added.
   async function deposits() {
     const open = await pool.query(`SELECT d.* FROM bot_deposits d JOIN hosted_bots b ON b.id=d.bot_id
       WHERE b.running AND (
@@ -164,6 +165,11 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       if (d.message_id) await call(bot, 'deleteMessage', { chat_id: Number(d.tg_user_id), message_id: Number(d.message_id) }).catch(() => {});
       const gone = depositExpiredMessage(d);
       await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: gone.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: gone.keyboard } }).catch(() => {});
+    } else if (seen.unconfirmed) {
+      // The eight minutes ended and the gateway never said whether it was paid: nothing arrives by itself now, and the customer is told so.
+      if (d.message_id && !d.told_at) await call(bot, 'deleteMessage', { chat_id: Number(d.tg_user_id), message_id: Number(d.message_id) }).catch(() => {});
+      const unconfirmed = depositUnconfirmedMessage(d);
+      await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: unconfirmed.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: unconfirmed.keyboard } }).catch(() => {});
     } else if (seen.stuck) {
       // The QR ran out and the gateway could not say whether it was paid: the customer is not left without a word.
       if (d.message_id) await call(bot, 'deleteMessage', { chat_id: Number(d.tg_user_id), message_id: Number(d.message_id) }).catch(() => {});

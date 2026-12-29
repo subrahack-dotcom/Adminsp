@@ -77,15 +77,21 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
     if (!product.active || hidden.rows[0]) throw new ApiError(404, 'Record not found');
     if (product.disabled || plan.disabled) throw new ApiError(409, 'This product is disabled');
     const ownStock = product.source === 'stock';
+    // "Your stock" on a supplier product (owner's rule 2026-12-29): the main admin can add keys of their own to any plan that delivers a key.
+    // A sale gives the oldest of those keys first and nothing is ordered from the supplier; only when none is left is the key ordered from
+    // the supplier's API. A plan that takes a Guild ID delivers no key, so it never has local stock. On a supplier plan only keys added
+    // as Your stock count (stock_keys.your_stock): keys left over from before the product was linked to a supplier stay unused.
+    const stock = ownStock || !plan.needs_guild_id ? (await db.query(`SELECT * FROM stock_keys WHERE plan_id=$1 AND sale_id IS NULL AND ($2::boolean OR your_stock) ORDER BY created_at,id LIMIT 1 FOR UPDATE`, [plan.id, ownStock])).rows[0] ?? null : null;
+    if (ownStock && !stock) throw new ApiError(409, 'Out of stock. Ask the admin to add more stock.');
+    // local: this order is served from a key the admin added; the supplier is not asked and need not be connected.
+    const local = Boolean(stock);
     // Bantibhaiya Shop products are bought by the supplier's product id and the plan's duration name.
     const banti = product.source === BANTI;
-    if (banti ? !product.source_ref || !plan.source_plan_id : !ownStock && (product.source !== 'upstream' || !/^\d+$/.test(plan.source_plan_id))) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
+    if (!local && (banti ? !product.source_ref || !plan.source_plan_id : product.source !== 'upstream' || !/^\d+$/.test(plan.source_plan_id))) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
     if (!ownStock && plan.needs_guild_id && !input.guild_id) throw new ApiError(400, 'Guild ID is required');
     if ((ownStock || !plan.needs_guild_id) && input.guild_id) throw new ApiError(400, 'This product does not use a Guild ID');
-    const stock = ownStock ? (await db.query('SELECT * FROM stock_keys WHERE plan_id=$1 AND sale_id IS NULL ORDER BY created_at,id LIMIT 1 FOR UPDATE', [plan.id])).rows[0] : null;
-    if (ownStock && !stock) throw new ApiError(409, 'Out of stock. Ask the admin to add more stock.');
-    const cfg = ownStock ? null : banti ? await bantiConfig(db) : await upstreamConfig(db);
-    if (!ownStock && !(banti ? bantiConnected(cfg) : cfg.url && cfg.token)) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
+    const cfg = local ? null : banti ? await bantiConfig(db) : await upstreamConfig(db);
+    if (!local && !(banti ? bantiConnected(cfg) : cfg.url && cfg.token)) throw new ApiError(409, 'This product is temporarily unavailable. Ask the admin.');
     const user = one(await db.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [req.user.id]));
     const { parent, quote } = await pricing(db, user);
     const { price, bonus } = quote(plan);
@@ -95,7 +101,7 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
     const id = randomUUID();
     const row = one(await db.query(`INSERT INTO purchase_orders(id,user_id,product_id,plan_id,product_name,plan_label,upstream_product_id,guild_id,price_cents,bonus_user_id,bonus_cents,via,idempotency_key,cost_cents)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
-    [id, user.id, product.id, plan.id, product.name, plan.label, ownStock ? '' : banti ? product.source_ref : plan.source_plan_id, input.guild_id ?? null, price, parent?.id ?? null, bonus, req.portal ? 'dashboard' : 'api', idem, ownStock ? 0 : Number(plan.cost_cents ?? 0)]));
+    [id, user.id, product.id, plan.id, product.name, plan.label, local ? '' : banti ? product.source_ref : plan.source_plan_id, input.guild_id ?? null, price, parent?.id ?? null, bonus, req.portal ? 'dashboard' : 'api', idem, ownStock ? 0 : Number(plan.cost_cents ?? 0)]));
     await db.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [user.id, after]);
     if (price) await db.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)',
       [randomUUID(), user.id, -price, after, `Order reserved: ${id} · ${product.name} ${plan.label}`]);

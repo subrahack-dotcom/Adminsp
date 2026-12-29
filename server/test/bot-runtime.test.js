@@ -2,7 +2,7 @@ import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
 import { customerPricePaise } from '../src/bot/screens.js';
-import { parseAmountPaise } from '../src/bot/deposits.js';
+import { creditDeposit, LATE_MINUTES, parseAmountPaise, PAY_MINUTES } from '../src/bot/deposits.js';
 import { parseChangePaise } from '../src/bot/admin.js';
 import { couponPricePaise } from '../src/bot/purchases.js';
 import { settleOrder } from '../src/orders.js';
@@ -10,6 +10,7 @@ import { createBotRuntime, publicUrl } from '../src/bot/runtime.js';
 import { commissionPaise, parseOdds, payReferral, pickPrize, resellerFeePaise } from '../src/bot/rewards.js';
 import { stripStyles } from '../src/bot/telegram.js';
 import { fontButtons, fontText } from '../src/bot/fonts.js';
+import { WIDE_LINE } from '../src/bot/layout.js';
 import { ALERT_LINE, alertText, istStamp } from '../src/bot/alerts.js';
 import { DEFAULT_TEXT, buttonUrl, cleanNotify, maskKey, noticeValues, renderNotice } from '../src/bot/notify.js';
 import { createProduct, createUser, closeAll, harness, mapUpstream, REAL, write } from './helper.js';
@@ -24,7 +25,7 @@ function telegram() {
   // Stands in for the bot owner's PanelPay account: remembers orders and reports the status the test sets.
   const gateway = { key: '', orders: new Map(), created: [], busy: new Set(), checks: 0, pages: 0, pageUpi: false };
   // Stands in for the bot owner's famgateway.in account.
-  const fam = { key: '', orders: new Map(), created: [], hooks: [], extraPaise: 0, checks: 0, fail: null };   // `fail` = { status, body }: what a question about an order is answered with
+  const fam = { key: '', orders: new Map(), created: [], hooks: [], extraPaise: 0, checks: 0, fail: null, throws: null };   // `fail` = { status, body }: what a question about an order is answered with
   const f = async (url, init) => {
     if (String(url).startsWith('https://famgateway.in/')) {
       const reply = body => ({ ok: true, status: 200, json: async () => body });
@@ -37,6 +38,7 @@ function telegram() {
         return reply({ status: 'success', data: { order_id: id, upi_id: 'owner@fam', amount: amount.toFixed(2), payable_amount: payable, upi_intent: `upi://pay?pa=owner@fam&am=${payable}&tr=${id}`, expires_at_ist: '01-01-2099 10:00:00' } });
       }
       fam.checks += 1;
+      if (fam.throws) throw fam.throws;   // the question never gets an answer: a timeout or a broken connection
       if (fam.fail) return { ok: false, status: fam.fail.status, json: async () => fam.fail.body };
       return reply({ status: 'success', data: fam.orders.get(new URL(String(url)).searchParams.get('order_id')) ?? { status: 'not_found' } });
     }
@@ -85,6 +87,7 @@ async function hostedBot(name = 'Raj Keys') {
   // Load products needs an API key; these bots use this shop's own.
   await as.post(`/api/me/hosting/bots/${bot.id}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
   const secret = fetcher.of('setWebhook')[0].body.secret_token;
+  await h.pool.query('UPDATE hosted_bots SET wide_messages=false WHERE id=$1', [bot.id]);   // exact wording below; the width line has its own test
   let n = 0;
   const update = (payload, key = secret) => h.api.post(`/api/telegram/${bot.id}`).set('X-Telegram-Bot-Api-Secret-Token', key).send({ update_id: ++n, ...payload });
   const from = { id: 555000111, first_name: 'Asha', username: 'asha_k' };
@@ -287,15 +290,18 @@ test("the owner's one Design setting puts every product on a half line or every 
     return t.fetcher.of('editMessageText').at(-1).body.reply_markup.inline_keyboard.slice(0, -1).map(row => row.length);   // without the Back row
   };
   await t.update(t.text('/start')).expect(200);
+  // A bot starts on Auto: each product under maintenance has a whole line.
+  assert.deepEqual(await widths(), [1, 1, 1, 1]);
+  const line = `/api/me/hosting/bots/${t.bot.id}/ctl/design/products-line`;
+  assert.equal((await t.as.post(line, { layout: 'half' }).expect(200)).body.products_layout, 'half');
   const half = await widths(); const count = half.reduce((a, b) => a + b, 0);
   assert.equal(count >= 3, true);
-  assert.deepEqual(half, count % 2 ? [...Array((count - 1) / 2).fill(2), 1] : Array(count / 2).fill(2));   // standard: half line, two side by side
-  const line = `/api/me/hosting/bots/${t.bot.id}/ctl/design/products-line`;
+  assert.deepEqual(half, count % 2 ? [...Array((count - 1) / 2).fill(2), 1] : Array(count / 2).fill(2));   // half line, two side by side
   assert.equal((await t.as.post(line, { full: true }).expect(200)).body.products_full_line, true);
   assert.deepEqual(await widths(), Array(count).fill(1));
   const view = (await t.as.get(`/api/me/hosting/bots/${t.bot.id}/ctl/design`).expect(200)).body;
   assert.equal(view.products_full_line, true);
-  assert.deepEqual(view.screens.find(s => s.id === 'shop').sample_rows.map(row => row.length), [1, 1]);
+  assert.deepEqual(view.screens.find(s => s.id === 'shop').sample_rows.map(row => row.length), [1, 1, 1, 1]);   // the bot's own products
   await t.as.post(line, { full: false }).expect(200);
   assert.deepEqual(await widths(), half);
   await t.as.post(line, { full: 'yes' }).expect(400);
@@ -983,7 +989,7 @@ test('Pay with Wallet takes the price once, delivers a key from own stock throug
   // The key comes in the next message, in the owner's own wording, with the key in mono style so a tap copies it.
   assert.match(lastEdit().text, /Paid ₹120\.00 from your wallet/); assert.match(lastEdit().text, /New balance: ₹380\.00/); assert.equal(lastEdit().reply_markup, undefined);
   assert.match(t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id).at(-1).body.text,
-    /^✅ Payment Successful!\n\n🎮 Game: [^\n]+\n\n⏳ Duration: [^\n]+\n\n📦Quantity :1\n\n🔑 Key: <code>KEY-1<\/code>\n\n🙏 Thank you for your purchase!$/);
+    /^✅ Payment Successful!\n\n🎮 Game: [^\n]+\n\n⏳ Duration: [^\n]+\n\n📦Quantity :1\n\n🔑 Key: <code>KEY-1<\/code>\n\n🧾 Order: #\d+\n\n🙏 Thank you for your purchase!$/);
   // Owner's rule (2026-12-22): the key message is a new message with no button under it.
   assert.equal(t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id).at(-1).body.reply_markup, undefined);
   assert.equal(await walletOf(t, t.from.id), 38000); assert.equal(await sellerCents(t), 700);
@@ -994,7 +1000,7 @@ test('Pay with Wallet takes the price once, delivers a key from own stock throug
   assert.equal(await walletOf(t, t.from.id), 38000); assert.equal(await sellerCents(t), 700);
   // The key is under My Keys and the sale is in the owner's figures.
   await t.update(t.press('keys')).expect(200);
-  assert.match(lastEdit().text, /🎮 Windows Key\n   ⏳ 1 Day\n   🔑 <code>KEY-1<\/code>\n   💰 ₹120\.00 │ 📅 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d/);
+  assert.match(lastEdit().text, /🎮 Windows Key\n   🧾 Order #1\n   ⏳ 1 Day\n   🔑 <code>KEY-1<\/code>\n   💰 ₹120\.00 │ 📅 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d/);
   const orders = (await t.pool.query('SELECT item,price_paise FROM bot_orders WHERE bot_id=$1', [t.bot.id])).rows;
   assert.deepEqual(orders.map(o => [o.item, Number(o.price_paise)]), [['Windows Key — 1 Day', 12000]]);
   // Profit (owner's rule 2026-12-26): the customer paid ₹120, the shop charged the bot owner $2 = ₹50, so the owner's profit is ₹70. A later cost change does not rewrite it.
@@ -1046,7 +1052,7 @@ test('a UPI payment for a plan delivers its key as soon as the money arrives, on
   await t.pool.query('UPDATE bot_deposits SET checked_at=NULL');
   await t.app.locals.botRuntime.sweep();
   const got = t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id).at(-1).body.text;
-  assert.match(got, /^✅ Payment Successful!\n\n🎮 Game: [^\n]+\n\n⏳ Duration: [^\n]+\n\n📦Quantity :1\n\n🔑 Key: <code>KEY-1<\/code>\n\n🙏 Thank you for your purchase!$/);
+  assert.match(got, /^✅ Payment Successful!\n\n🎮 Game: [^\n]+\n\n⏳ Duration: [^\n]+\n\n📦Quantity :1\n\n🔑 Key: <code>KEY-1<\/code>\n\n🧾 Order: #\d+\n\n🙏 Thank you for your purchase!$/);
   assert.equal(await walletOf(t, t.from.id), 0); assert.equal(await sellerCents(t), 700);
   await t.pool.query('UPDATE bot_deposits SET checked_at=NULL');
   await t.app.locals.botRuntime.sweep();
@@ -1205,6 +1211,85 @@ test('a paid QR the gateway cannot confirm yet is never closed as unpaid: the cu
   await t.app.locals.botRuntime.payments();
   asked = fam.checks;
   await sweep(); assert.equal(fam.checks, asked); assert.equal(await statusOf(third.id), 'pending');
+});
+
+// Owner's rule (2026-12-29): a payment is asked about and credited by itself for eight minutes (the QR's five + three), then never again.
+test('a payment is checked and credited for eight minutes only: a last-second payment still arrives, and after that neither an unpaid nor an unanswered payment is asked about or credited', async () => {
+  const t = await hostedBot();
+  const fam = t.fetcher.fam; fam.key = 'owner-famgateway-key';
+  const planId = t.product.plans[0].id; const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const ALERT_TOKEN = '987654321:BBHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
+  await write(t.agent, 'put', '/api/admin/settings', { inr_per_usd: 15 }).expect(200);
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 40, reseller_price: 35 }).expect(200);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/famgateway`, { on: true }).expect(200);
+  await t.as.post(`${base}/ctl/settings`, { values: { famgateway_api_key: 'owner-famgateway-key' } }).expect(200);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/alerts`, { on: true }).expect(200);
+  await t.as.post(`${base}/ctl/alerts`, { on: true, token: ALERT_TOKEN, send_admin: true, extra_ids: [], events: {} }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  const mine = () => t.fetcher.of('sendMessage').filter(c => c.body.chat_id === t.from.id);
+  const problems = () => t.fetcher.calls.filter(c => c.method === 'sendMessage' && c.token === ALERT_TOKEN).map(c => c.body.text).filter(text => text.includes('PAYMENT PROBLEM ALERT'));
+  const keysGiven = async () => Number((await t.pool.query('SELECT count(*) AS n FROM bot_purchases')).rows[0].n);
+  const sweep = async () => { await t.pool.query('UPDATE bot_deposits SET checked_at=NULL'); await t.app.locals.botRuntime.payments(); await t.app.locals.botRuntime.alerts(); };
+  const statusOf = async id => (await t.pool.query('SELECT status FROM bot_deposits WHERE id=$1', [id])).rows[0].status;
+  const open = async () => { await t.update(t.press(`payu:${planId}`)).expect(200); return (await t.pool.query('SELECT * FROM bot_deposits ORDER BY created_at DESC,id LIMIT 1')).rows[0]; };
+  const age = (id, late) => t.pool.query(`UPDATE bot_deposits SET expires_at=now()-interval '${late}' WHERE id=$1`, [id]);
+  const paid = (d, utr) => Object.assign(fam.orders.get(d.gateway_order_id), { status: 'success', utr, amount: '40.00', payable_amount: '40.00' });
+  assert.equal(PAY_MINUTES, 5); assert.equal(LATE_MINUTES, 3);
+
+  // An unpaid QR runs out and the customer is told. Money that reaches that very QR at 7 minutes 50 seconds is still delivered, once.
+  const first = await open();
+  await age(first.id, '1 minute'); await sweep();
+  assert.equal(await statusOf(first.id), 'expired'); assert.match(mine().at(-1).body.text, /QR EXPIRED/);
+  paid(first, '428700000011'); await age(first.id, '2 minutes 50 seconds');
+  await sweep(); await sweep();
+  assert.equal(await keysGiven(), 1); assert.equal(await statusOf(first.id), 'paid');
+
+  // The same, ten seconds after the eight minutes: the gateway is not even asked, and nothing is given, by a sweep or by the gateway's own call.
+  const second = await open();
+  await age(second.id, '1 minute'); await sweep();
+  assert.equal(await statusOf(second.id), 'expired');
+  paid(second, '428700000012'); await age(second.id, '3 minutes 10 seconds');
+  let asked = fam.checks;
+  await sweep(); await t.api.post(`/api/webhooks/bot-pay/${second.id}`).send({}).expect(200);
+  assert.equal(fam.checks, asked); assert.equal(await keysGiven(), 1); assert.equal(await statusOf(second.id), 'expired');
+  // Even a confirmation that slips through after the eight minutes adds nothing (the slow answer of a check that started in time).
+  assert.deepEqual(await creditDeposit(t.pool, second.id).then(r => ({ credited: r.credited, over: r.over })), { credited: false, over: true });
+  assert.equal(await walletOf(t, t.from.id), 0);
+
+  // The customer paid, but the gateway never answers (a timeout). The QR runs out: told once it is being checked, and the admin gets the real reason, once.
+  const third = await open();
+  paid(third, '428700000013');
+  fam.throws = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  await t.pool.query('UPDATE bot_deposits SET message_id=888 WHERE id=$1', [third.id]);
+  await age(third.id, '1 minute'); await sweep(); await sweep();
+  assert.equal(await statusOf(third.id), 'pending'); assert.match(mine().at(-1).body.text, /PAYMENT BEING CHECKED/);
+  assert.equal(problems().length, 1);
+  assert.match(problems()[0], /could not be reached or did not answer[\s\S]*🔎 Details: the gateway did not answer within 25 seconds \(timeout\)[\s\S]*Payment still open, could not be checked/);
+  assert.ok(!problems()[0].includes('owner-famgateway-key'));
+  // Still unanswered when the eight minutes end: checking stops. The payment is closed without being called unpaid, the customer is sent
+  // to the shop once, and the admin is told once to settle it by hand.
+  await age(third.id, '3 minutes 10 seconds');
+  asked = fam.checks; const before = mine().length;
+  await sweep();
+  assert.equal(fam.checks, asked); assert.equal(await statusOf(third.id), 'expired');
+  assert.equal(mine().length, before + 1); assert.match(mine().at(-1).body.text, /PAYMENT NOT CONFIRMED/); assert.match(mine().at(-1).body.text, /do not pay again/);
+  assert.ok(mine().at(-1).body.text.includes(third.gateway_order_id));
+  assert.equal(problems().length, 2);
+  assert.match(problems()[1], /could not be confirmed within 8 minutes\. Automatic checking has stopped[\s\S]*Automatic checking stopped, settle by hand/);
+  assert.ok(!mine().slice(before).some(c => /QR EXPIRED/.test(c.body.text)));
+  // The gateway answers "paid" again afterwards: nobody asks it, and nothing is added a second time to what the owner settles by hand.
+  fam.throws = null;
+  await sweep(); await sweep(); await t.api.post(`/api/webhooks/bot-pay/${third.id}`).send({}).expect(200);
+  assert.equal(fam.checks, asked); assert.equal(await keysGiven(), 1); assert.equal(await walletOf(t, t.from.id), 0);
+  assert.equal(mine().length, before + 1); assert.equal(problems().length, 2);
+
+  // A waiting payment nobody could ask about in time (the bot was stopped) is closed the same way, without a question to the gateway.
+  const fourth = await open();
+  paid(fourth, '428700000014'); await age(fourth.id, '9 minutes');
+  asked = fam.checks;
+  await sweep();
+  assert.equal(fam.checks, asked); assert.equal(await statusOf(fourth.id), 'expired'); assert.equal(await keysGiven(), 1);
+  assert.match(mine().at(-1).body.text, /PAYMENT NOT CONFIRMED/);
 });
 
 test('a famgateway check says why a payment was not accepted, and reads the amount however the gateway writes it', async () => {
@@ -1785,7 +1870,7 @@ test('admin alerts stay closed until the admin opens them; then deposits, top-up
   assert.equal(titled('NEW PAYMENT SUCCESS ALERT').length, 2);
   const sale = titled('NEW PURCHASE SUCCESS ALERT');
   assert.equal(sale.length, 2);
-  assert.match(sale[0].body.text, /User Id: 555000111\n👤 User Name: @asha_k\n👤 Name: Asha\n✅ Product: WINDOWS KEY\n⏱ Validity: 1 Day\n💰 Paid: ₹120\.00\n🚫 Paid by: Wallet\n🔑 Key Issued: KEY-2\n🆔 Order ID: ORD-[0-9A-F]{16}\n/);
+  assert.match(sale[0].body.text, /User Id: 555000111\n👤 User Name: @asha_k\n👤 Name: Asha\n✅ Product: WINDOWS KEY\n⏱ Validity: 1 Day\n💰 Paid: ₹120\.00\n🚫 Paid by: Wallet\n🔑 Key Issued: KEY-2\n🔢 Order No: #2\n🆔 Order ID: ORD-[0-9A-F]{16}\n/);
   // Stock is empty: the order is refunded and the admin is told.
   await buy();
   assert.match(said(t).text, /Out of Stock!/);
@@ -1992,13 +2077,19 @@ test('details brought from an old bot show up: the admin sees phone, orders and 
   // The customer's own History shows the admin credit, not the line that only repeats a purchase.
   await t.update(t.press('orders')).expect(200);
   assert.match(lastEdit().text, /Admin credit · \+₹300\.00/); assert.doesNotMatch(lastEdit().text, /Purchase PA-7DA4/);
-  // Every order in the customer's History carries its Order ID: the old bot's own ID for an order brought from it, else the ID the admin's alert shows.
+  // Owner's rule (2026-12-29): every order in the customer's History shows one ID, the bot's own number, unless the owner's design asks for the long one.
   await t.pool.query(`INSERT INTO bot_orders(id,bot_id,tg_user_id,plan_id,item,price_paise) SELECT id,bot_id,tg_user_id,plan_id,item,price_paise FROM bot_purchases WHERE old_ref='PA-7DA4'`);
   await t.pool.query(`INSERT INTO bot_orders(id,bot_id,tg_user_id,plan_id,item,price_paise) VALUES ('1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d',$1,$2,gen_random_uuid(),'Hiji Root - 7 Days',9000)`, me);
   await t.update(t.press('profile')).expect(200);
   await t.update(t.press('orders')).expect(200);
-  assert.match(lastEdit().text, /HIJI ROOT - 1 DAYS · −₹50\.00\n   🆔 <code>PA-7DA4<\/code>/);
-  assert.match(lastEdit().text, /HIJI ROOT - 7 DAYS · −₹90\.00\n   🆔 <code>ORD-1A2B3C4D5E6F4A7B<\/code>/);
+  assert.match(lastEdit().text, /HIJI ROOT - 1 DAYS · −₹50\.00\n   🆔 <code>#1<\/code>/);
+  assert.match(lastEdit().text, /HIJI ROOT - 7 DAYS · −₹90\.00\n   🆔 <code>#2<\/code>/);
+  assert.doesNotMatch(lastEdit().text, /PA-7DA4|ORD-/);
+  // With {order_ref} in the owner's line, the long ID shows instead: the old bot's own for an order brought from it.
+  await t.as.post(`/api/me/hosting/bots/${t.bot.id}/ctl/design`, { screens: { orderline: { text: '{item} = {order_ref}', rows: [] } } }).expect(200);
+  await t.update(t.press('orders')).expect(200);
+  assert.match(lastEdit().text, /HIJI ROOT - 1 DAYS = PA-7DA4/);
+  assert.match(lastEdit().text, /HIJI ROOT - 7 DAYS = ORD-1A2B3C4D5E6F4A7B/);
 });
 
 // Owner's rule (2026-12-20): the customer's money comes back by itself only when the API answers out of stock or insufficient balance.
@@ -2093,4 +2184,45 @@ test('the gateway\'s own call delivers the key at once without waiting for the n
   assert.equal(await keys(), 1);
   await t.api.post('/api/webhooks/bot-pay/not-an-id').send({}).expect(200);
   await t.api.post('/api/webhooks/bot-pay/00000000-0000-4000-8000-000000000000').send({}).expect(200);
+});
+
+// Owner's rule (2026-12-29): "Auto" keeps two short names side by side and gives a long name, or a product under maintenance, a whole line.
+test('on Auto, short product names share a line and long or maintenance ones get their own', async () => {
+  const t = await hostedBot();
+  const rows = async () => {
+    await t.update(t.press('shop')).expect(200);
+    return t.fetcher.of('editMessageText').at(-1).body.reply_markup.inline_keyboard.slice(0, -1).map(row => row.map(b => b.text));
+  };
+  for (const name of ['Vintage Ios', 'Migul Basic Ios (India)', 'Xll Team Ios', 'Ios Pro', 'Third Key']) {
+    const made = await createProduct(t.agent, { price: '2.00', name });
+    await t.pool.query('INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise) VALUES ($1,$2,12000)', [t.bot.id, made.plans[0].id]);
+    if (name === 'Third Key') await t.pool.query('UPDATE products SET disabled=true WHERE id=$1', [made.id]);
+  }
+  await t.update(t.text('/start')).expect(200);
+  const shown = await rows();
+  for (const row of shown) if (row.length === 2) for (const name of row) assert.doesNotMatch(name, /MIGUL|maintenance|THIRD/);
+  assert.ok(shown.some(row => row.length === 2), 'short names share a line');
+  assert.ok(shown.some(row => row.length === 1 && row[0] === 'MIGUL BASIC IOS (INDIA)'));
+  assert.ok(shown.some(row => row.length === 1 && row[0] === '🛠️ THIRD KEY • maintenance'));
+});
+
+// Owner's rule (2026-12-29): the buttons must not stick out beside a short message.
+test('a message with buttons is widened to them, until the owner switches that off', async () => {
+  const t = await hostedBot();
+  const route = `/api/me/hosting/bots/${t.bot.id}/ctl/design/wide-messages`;
+  const start = async () => { await t.update(t.text('/start')).expect(200); return t.fetcher.of('sendMessage').at(-1).body.text; };
+  await t.as.post(route, { on: true }).expect(200);
+  assert.ok((await start()).endsWith(`\n${WIDE_LINE}`));
+  await t.as.post(route, { on: false }).expect(200);
+  assert.ok(!(await start()).includes('\u2800'));
+});
+
+// Owner's rule (2026-12-29): every bot counts its own successful orders #1, #2 ...; a reseller upgrade is not one.
+test('each bot numbers its own orders in turn, and a reseller upgrade takes no number', async () => {
+  const t = await hostedBot();
+  const order = async (id, item = 'Windows Key — 1 Day') => (await t.pool.query(`INSERT INTO bot_orders(id,bot_id,tg_user_id,item,price_paise) VALUES ($1,$2,555000111,$3,100) ON CONFLICT (id) DO NOTHING`, [id, t.bot.id, item]));
+  const id = n => `00000000-0000-4000-8000-00000000000${n}`;
+  await order(id(1)); await order(id(2), 'Reseller upgrade'); await order(id(1)); await order(id(3));
+  const got = (await t.pool.query('SELECT order_no FROM bot_orders WHERE bot_id=$1 ORDER BY id', [t.bot.id])).rows.map(r => r.order_no);
+  assert.deepEqual(got, [1, null, 2]);
 });

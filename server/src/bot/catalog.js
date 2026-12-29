@@ -1,6 +1,7 @@
 // What a hosted bot sells, and what one customer pays for it.
 import { floorPaise, shopCatalog } from '../routes/bot-shop.js';
 import { publicSettings } from '../settings.js';
+import { fitsHalf, productsLayout } from './layout.js';
 import { livePrices } from './plan-margins.js';
 
 // What one customer pays for a plan: their own price, else the reseller price for resellers, else the normal price. 0 = not on sale.
@@ -14,6 +15,14 @@ export function customerPricePaise(set, user, ownPaise) {
 
 // An own-stock product with no key left in any plan on sale shows as out of stock by itself.
 const soldOut = plans => plans.length > 0 && plans.every(pl => pl.own && pl.stock === 0);
+
+/** The name on a product's button in the Shop. A product under maintenance says so when it has a line of its own. */
+export const productLabel = (p, alone) => (p.maintenance ? `🛠️ ${p.name.toUpperCase()}${alone ? ' • maintenance' : ''}`
+  : `${String(p.emoji ?? '').startsWith('unicode:') ? `${p.emoji.slice(8)} ` : ''}${p.name.toUpperCase()}`);
+
+// The owner's Design choice: every product on a full line, every product on half a line, or "Auto", which gives a whole line to a
+// name too long for half of it and to a product under maintenance, so neither is cut off.
+const fullLine = (layout, p) => layout === 'full' || (layout === 'auto' && (p.maintenance || !fitsHalf(productLabel(p, false), /^\d+$/.test(String(p.emoji ?? '')))));
 
 // The products this bot shows: the seller's catalogue, limited to plans the seller priced in Manage My Shop. `ref` is set on a plan that is ordered straight from the real admin shop.
 export async function botCatalog(pool, bot, user) {
@@ -30,6 +39,7 @@ export async function botCatalog(pool, bot, user) {
   const rate = (await publicSettings(pool)).inr_per_usd;
   // The bot's price is its owner's cost now + their margin (plan-margins.js), so it follows the cost by itself.
   const sale = (pl, floor) => { const paise = customerPricePaise(livePrices(prices.get(pl.id), floor), user, own.get(pl.id)); return paise > 0 ? Math.max(paise, floor) : 0; };
+  const layout = productsLayout(bot);
   const has = p => flags.has(p.id) || loaded.has(p.id) || p.plans.some(pl => Number(prices.get(pl.id)?.price_paise ?? 0) > 0);
   // A product its bot owner hid is not on the list at all, so it can be neither seen nor bought, whatever its price or maintenance state.
   return catalog.filter(p => !flags.get(p.id)?.hidden).map(p => {
@@ -37,13 +47,13 @@ export async function botCatalog(pool, bot, user) {
     const plans = p.plans.map(pl => ({ floor: floorPaise(pl, rate), id: pl.id, label: pl.label, guild: Boolean(pl.guild), ref: pl.ref ?? '', own: Boolean(pl.own), ...(pl.own ? { stock: pl.stock } : {}), paise: sale(pl, floorPaise(pl, rate)) })).filter(pl => pl.paise > 0);
     // Off in the main shop counts as maintenance here, whatever the bot owner's own switch says.
     const maintenance = Boolean(p.disabled || f?.maintenance);
-    return { id: p.id, name: p.name, emoji: f?.emoji_id ?? '', maintenance, known: has(p), full: Boolean(bot.products_full_line), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };
+    const shown = { id: p.id, name: p.name, emoji: f?.emoji_id ?? '', maintenance };
+    return { ...shown, known: has(p), full: fullLine(layout, shown), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };
   }).filter(p => p.plans.length || (p.maintenance && p.known))   // a product of this bot that is under maintenance stays on the list (red button)
     .map(({ known, ...p }) => p);
 }
 
-// The rows of the product list, in the list's own order. The bot owner's one Design setting decides the width of every product:
-// full line = each product alone on a row, half line = two side by side.
+// The rows of the product list, in the list's own order. A product marked `full` has a row to itself, the others sit two side by side.
 // A product under maintenance follows the same rule and keeps its place; it is never moved to the end.
 export function productRows(list) {
   const rows = [];

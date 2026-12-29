@@ -56,7 +56,7 @@ export function LoadBox({ base }: { base: string }) {
   }
   return <>
     <h3><Ic n="download" /> Load products</h3>
-    <div className="note" style={{ marginBottom: 8 }}>Tick the products to load, or choose Select all. A plan with no price yet is set to the shop's default price, and the product goes into the shop's default category by itself. <b>The margins you set are not changed</b>, unless you tick the box at the bottom.</div>
+    <div className="note" style={{ marginBottom: 8 }}>Tick the products to load, or choose Select all. A plan that is new to your bot is set to the shop's default price, and the product goes into the shop's default category by itself. <b>The margins you set are not changed, and a price you removed stays removed</b>, unless you tick the box at the bottom.</div>
     <input className="tx" placeholder="Search products" aria-label="Search products to load" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} />
     <label className="sw" style={{ cursor: "pointer", marginTop: 6 }}><b>Select all{term ? " shown" : ""} ({shown.length})</b>
       <input type="checkbox" aria-label="Select all" style={{ width: 20, height: 20, flex: "none" }} checked={allOn} disabled={!shown.length} onChange={flipAll} /></label>

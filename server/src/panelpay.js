@@ -23,6 +23,20 @@ export class PanelPayError extends Error {
   // `detail` is a short line for the shop owner's own log: what the gateway answered, never the API key.
   constructor(code, detail = '') { super(`PanelPay ${code}`); this.code = code; this.detail = detail; }   // 'bad_key' | 'unreachable' | 'bad_reply' | 'busy'
 }
+/**
+ * Why a call to a gateway got no answer at all, short and safe for the shop owner's log and alerts: a timeout with the seconds
+ * waited, or a connection problem with Node's own short code (ECONNRESET, ENOTFOUND…). The error's own message is never used:
+ * it can carry the address that was asked, and famgateway.in's address carries the API key.
+ */
+export function failureDetail(error, timeoutMs) {
+  const names = [error?.name, error?.cause?.name];
+  const codes = [error?.code, error?.cause?.code].filter(v => typeof v === 'string' && /^[A-Z][A-Z0-9_]{2,40}$/.test(v));
+  if (names.includes('TimeoutError') || codes.some(c => c === 'ETIMEDOUT' || c.endsWith('_TIMEOUT'))) return `the gateway did not answer within ${Math.round(Number(timeoutMs) / 1000)} seconds (timeout${codes[0] ? `, ${codes[0]}` : ''})`;
+  if (names.includes('AbortError')) return 'the request to the gateway was stopped before it answered';
+  return codes[0] ? `could not connect to the gateway (network error ${codes[0]})` : 'could not connect to the gateway (network error)';
+}
+// A question about an order waits this long for the gateway (owner's rule 2026-12-29: slow answers were being counted as none).
+export const CHECK_TIMEOUT_MS = 25000;
 const rupeeText = paise => (Number(paise) / 100).toFixed(2);
 const toPaise = value => (/^\d{1,9}(\.\d{1,2})?$/.test(String(value ?? '')) ? Math.round(Number(value) * 100) : null);
 
@@ -52,7 +66,7 @@ export function createPanelPay(key, fetcher) {
     // A question about an order (no method = GET) goes down the kept-open connection; creating an order never does.
     const ask = init.method && init.method !== 'GET' ? fetcher : (url, options) => readFetch(fetcher, url, options);
     try { response = await ask(`${PANELPAY_API}${path}`, { ...init, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeout) }); }
-    catch { throw new PanelPayError('unreachable', 'the gateway did not answer'); }
+    catch (error) { throw new PanelPayError('unreachable', failureDetail(error, timeout)); }
     if (response.status === 401 || response.status === 403) throw new PanelPayError('bad_key');
     const body = await response.json().catch(() => null);
     if (!response.ok || !body || typeof body !== 'object') {
@@ -92,7 +106,7 @@ export function createPanelPay(key, fetcher) {
     // 'paid' only when the gateway says the order was captured, for this order, and names exactly this amount.
     // Owner's rule (2026-12-21): a reply without a readable amount is never paid; the payment waits and the owner's log says why.
     async check(id, amountPaise) {
-      const o = await call(`/orders/${encodeURIComponent(id)}`, {}, 8000);   // a hung check is asked again, never waited for
+      const o = await call(`/orders/${encodeURIComponent(id)}`, {}, CHECK_TIMEOUT_MS);   // a slow answer is waited for; a check that ends unanswered is asked again
       const status = String(o.status ?? '').toLowerCase();
       if ((status === 'captured' || status === 'paid') && orderId(o) === id) {
         const verdict = amountVerdict(o, amountPaise);

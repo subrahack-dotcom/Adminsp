@@ -187,7 +187,7 @@ export async function importHistory(client, botId, { orders = [], payments = [],
       AS o(id,tg,item,price,key,at,status,paid_by,ref,note,settled,details)
       JOIN bot_users u ON u.bot_id=$1 AND u.tg_user_id=o.tg`;
     ordersAdded += (await client.query(`INSERT INTO bot_orders(id,bot_id,tg_user_id,item,price_paise,created_at) SELECT o.id,$1,o.tg,o.item,o.price,o.at ${from}
-      WHERE o.status='completed' ON CONFLICT (id) DO NOTHING RETURNING id`, args)).rows.length;
+      WHERE o.status='completed' ORDER BY o.at,o.id ON CONFLICT (id) DO NOTHING RETURNING id`, args)).rows.length;
     // A purchase brought in before these details existed is given them now; its money, key and status are left alone.
     const saved = (await client.query(`INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,status,key_text,created_at,settled_at,paid_by,old_ref,old_note,old_details)
       SELECT o.id,$1,o.tg,'${NO_PLAN}',o.item,o.price,o.status,o.key,o.at,o.settled,o.paid_by,left(o.ref,80),o.note,o.details::jsonb ${from} WHERE o.key<>'' OR o.status='refunded'

@@ -286,3 +286,60 @@ test('the main admin is shown what really came back from the supplier for an ord
   const {tidyReply}=await import('../src/supplier-reply.js');
   assert.equal(tidyReply('HTTP 401: {"error":"Bad token  sk-live-123456"}',['sk-live-123456']),'HTTP 401: {"error":"Bad token ***"}');
 });
+
+// Owner's rule (2026-12-29): "Your stock" on a supplier product. The admin's own keys are sold first, oldest first, with no call to the
+// supplier; only when none is left is the key ordered from the supplier's API.
+test('a supplier product with keys in Your stock sells those first without asking the supplier, then orders from the API when none is left',{skip:!REAL},async()=>{
+  const h=await setup();let calls=0;
+  const plan=h.product.plans[0].id;
+  // The product still holds two older keys (KEY-1, KEY-2) from before it was linked to the supplier: they are not Your stock and are never sold.
+  const listed=async()=>(await h.agent.get(`/api/admin/stock?planId=${plan}`).expect(200)).body;
+  assert.equal((await listed()).total,0);
+  await write(h.agent,'post','/api/admin/stock',{planId:plan,keys:['LOCAL-FIRST','LOCAL-SECOND']}).expect(201);
+  assert.deepEqual((await listed()).data.map(k=>k.key_text),['LOCAL-FIRST','LOCAL-SECOND']);
+  assert.equal(Number((await h.agent.get(`/api/admin/products/${h.product.id}`).expect(200)).body.plans[0].stock),2);
+  const fetcher=async()=>{calls++;return response({keys:['API-KEY']});};
+  const first=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'local-1'},fetcher);
+  assert.equal(first.status,'completed');assert.equal(first.key,'LOCAL-FIRST');
+  // The same order asked again gives the same key and takes neither a second key nor a second payment.
+  const again=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'local-1'},fetcher);
+  assert.equal(again.order_id,first.order_id);assert.equal(again.key,'LOCAL-FIRST');assert.equal(await h.balance(),750);
+  const second=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'local-2'},fetcher);
+  assert.equal(second.key,'LOCAL-SECOND');assert.equal(calls,0);assert.equal(await h.balance(),500);
+  assert.equal((await listed()).total,0);
+  assert.equal((await h.pool.query('SELECT upstream_product_id FROM purchase_orders WHERE id=$1',[first.order_id])).rows[0].upstream_product_id,'');
+  // Your stock is empty: the next order goes to the supplier's API.
+  const third=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'local-3'},fetcher);
+  assert.equal(third.status,'completed');assert.equal(third.key,'API-KEY');assert.equal(calls,1);assert.equal(await h.balance(),250);
+  assert.equal(Number((await h.pool.query('SELECT count(*) FROM key_sales')).rows[0].count),3);
+  // The two older keys were never given to anyone.
+  assert.equal(Number((await h.pool.query("SELECT count(*) FROM stock_keys WHERE key_text IN ('KEY-1','KEY-2') AND sale_id IS NULL")).rows[0].count),2);
+  // Typed again by the admin, an older key becomes Your stock and is sold next.
+  assert.equal((await write(h.agent,'post','/api/admin/stock',{planId:plan,keys:['KEY-2']}).expect(201)).body.added,1);
+  const fourth=await placeOrder(h.pool,{user:{id:(await createUser(h.agent,'local_buyer_two',{startingBalance:'10'})).id},portal:true},{...h.body,idempotency_key:'local-4'},fetcher);
+  assert.equal(fourth.key,'KEY-2');assert.equal(calls,1);
+});
+test('Your stock on a supplier product: two buyers never get the same key, a key is sold while the supplier is not connected, and a Guild ID plan never uses it',{skip:!REAL},async()=>{
+  const h=await setup();let calls=0;
+  const plan=h.product.plans[0].id;
+  await write(h.agent,'post','/api/admin/stock',{planId:plan,keys:['ONLY-LOCAL']}).expect(201);
+  const other=await createUser(h.agent,'local_other',{startingBalance:'10'});
+  const fetcher=async()=>{calls++;return response({keys:['API-KEY']});};
+  const results=await Promise.all([placeOrder(h.pool,h.req,{...h.body,idempotency_key:'race-1'},fetcher),placeOrder(h.pool,{user:{id:other.id},portal:true},{...h.body,idempotency_key:'race-2'},fetcher)]);
+  assert.deepEqual(results.map(r=>r.key).sort(),['API-KEY','ONLY-LOCAL']);assert.equal(calls,1);
+  // The supplier is not connected: a key in Your stock is still sold; with none left the order is refused before any charge.
+  await write(h.agent,'post','/api/admin/stock',{planId:plan,keys:['OFFLINE-KEY']}).expect(201);
+  await h.pool.query("UPDATE product_plans SET source_plan_id='' WHERE id=$1",[plan]);
+  const offline=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'offline-1'},fetcher);
+  assert.equal(offline.key,'OFFLINE-KEY');assert.equal(calls,1);
+  const before=await h.balance();
+  await assert.rejects(placeOrder(h.pool,h.req,{...h.body,idempotency_key:'offline-2'},fetcher),/temporarily unavailable/);
+  assert.equal(await h.balance(),before);
+  // A plan that takes a Guild ID delivers no key: keys saved on it are left alone and the launch goes to the supplier.
+  await h.pool.query("UPDATE product_plans SET source_plan_id='62',needs_guild_id=true WHERE id=$1",[plan]);
+  await write(h.agent,'post','/api/admin/stock',{planId:plan,keys:['NEVER-USED']}).expect(400);
+  await h.pool.query("INSERT INTO stock_keys(id,plan_id,key_text,your_stock) VALUES (gen_random_uuid(),$1,'NEVER-USED',true)",[plan]);
+  const launch=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'guild-1',guild_id:'123456789'},async()=>{calls++;return response({launch:{id:5,state:'queued'}});});
+  assert.equal(launch.status,'pending');assert.equal(calls,2);
+  assert.equal(Number((await h.pool.query("SELECT count(*) FROM stock_keys WHERE key_text='NEVER-USED' AND sale_id IS NULL")).rows[0].count),1);
+});

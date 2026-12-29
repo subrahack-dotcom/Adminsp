@@ -1,11 +1,11 @@
-import { PanelPayError as GatewayError } from './panelpay.js';
+import { CHECK_TIMEOUT_MS, failureDetail, PanelPayError as GatewayError } from './panelpay.js';
 import { readFetch } from './net.js';
 
 // famgateway.in for a hosted bot: the same calls the website's own Add Funds uses (see payments.js), but with the
 // bot owner's key, so the money reaches the bot owner's account. Problems use the same codes as PanelPay.
 const FAMGATEWAY = 'https://famgateway.in';
-// A payment check that hangs must not hold up the checks of other payments (bot/runtime.js); it is simply asked again.
-export const CHECK_TIMEOUT_MS = 8000;
+// How long a question about an order waits for the gateway: 25 seconds, the same for both gateways (see panelpay.js).
+export { CHECK_TIMEOUT_MS };
 // The gateway's documentation shows an amount as "499.00", "499" or the number 499.00; all of them are read.
 const toPaise = value => (/^\d{1,9}(\.\d{1,6})?$/.test(String(value ?? '').trim()) ? Math.round(Number(value) * 100) : null);
 const rupeeText = paise => `₹${(Number(paise) / 100).toFixed(2)}`;
@@ -63,7 +63,7 @@ export function createFamGateway(key, fetcher) {
     // A question about an order (GET) goes down the kept-open connection; creating an order never does.
     const ask = init.method === 'GET' ? (address, options) => readFetch(fetcher, address, options) : fetcher;
     try { response = await ask(url, { ...init, headers: { ...(init.headers ?? {}), 'X-Api-Key': key }, signal: AbortSignal.timeout(timeout) }); }
-    catch { throw new GatewayError('unreachable', 'the gateway did not answer'); }
+    catch (error) { throw new GatewayError('unreachable', failureDetail(error, timeout)); }
     // The gateway answers 408 for an order whose time to pay ran out: an ordinary unpaid ending, not a failure.
     if (response.status === 408 && init.method === 'GET') return { status: 'expired' };
     if (response.status === 401 || response.status === 403) throw new GatewayError('bad_key');

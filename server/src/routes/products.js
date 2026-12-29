@@ -16,10 +16,13 @@ const planSchema = z.object({ id: idSchema.optional(), label: z.string().trim().
 const fields = { name: text, badge: z.string().trim().max(60), source: z.enum(SOURCE_IDS), sourceRef: z.string().trim().max(100),
   active: z.boolean(), resetEnabled: z.boolean(), plans: z.array(planSchema).min(1).max(30) };
 
+// The keys of a plan (pl) that a sale can give: every key of an own-stock product; on a supplier product only the keys added as
+// Your stock (owner's rule 2026-12-29, see orders.js). Keys left on a product from before it was linked to a supplier are not counted.
+const SELLABLE = "(s.your_stock OR (SELECT p.source FROM products p WHERE p.id=pl.product_id)='stock')";
 // Supplier details (cost, ids) are for the main admin only; managers get the product without them.
 async function withPlans(db, products, owner = true) {
   if (!products.length) return [];
-  const plans = await db.query(`SELECT pl.*,(SELECT count(*) FROM stock_keys s WHERE s.plan_id=pl.id AND s.sale_id IS NULL) AS stock
+  const plans = await db.query(`SELECT pl.*,(SELECT count(*) FROM stock_keys s WHERE s.plan_id=pl.id AND s.sale_id IS NULL AND ${SELLABLE}) AS stock
     FROM product_plans pl WHERE pl.product_id = ANY($1) ORDER BY pl.position,pl.cost_cents,pl.created_at`, [products.map(p => p.id)]);
   const plansOf = id => plans.rows.filter(pl => pl.product_id === id).map(pl => { if (owner) return pl; const { cost_cents, source_plan_id, margins, ...rest } = pl; return rest; });
   return products.map(p => ({ id: p.id, name: p.name, badge: p.badge, source: p.source, ...(owner ? { source_ref: p.source_ref } : {}), active: p.active,
@@ -132,22 +135,28 @@ export function stockRouter(pool) {
   });
   router.get('/', async (req, res) => {
     const p = pagination(req.query); const planId = idSchema.parse(req.query.planId);
-    const count = await pool.query('SELECT count(*) AS total FROM stock_keys WHERE plan_id=$1 AND sale_id IS NULL', [planId]);
-    const result = await pool.query('SELECT id,key_text,created_at FROM stock_keys WHERE plan_id=$1 AND sale_id IS NULL ORDER BY created_at,id LIMIT $2 OFFSET $3', [planId, p.limit, p.offset]);
+    const from = `FROM stock_keys s JOIN product_plans pl ON pl.id=s.plan_id WHERE s.plan_id=$1 AND s.sale_id IS NULL AND ${SELLABLE}`;
+    const count = await pool.query(`SELECT count(*) AS total ${from}`, [planId]);
+    const result = await pool.query(`SELECT s.id,s.key_text,s.created_at ${from} ORDER BY s.created_at,s.id LIMIT $2 OFFSET $3`, [planId, p.limit, p.offset]);
     res.json(paged(result.rows, count, p));
   });
   router.post('/', async (req, res) => {
     const input = z.object({ planId: idSchema, keys: z.array(z.string().trim().min(1).max(500)).min(1).max(500) }).strict().parse(req.body);
     const keys = [...new Set(input.keys)];
     const added = await transaction(pool, async client => {
-      one(await client.query('SELECT id FROM product_plans WHERE id=$1 FOR UPDATE', [input.planId]));
+      const plan = one(await client.query('SELECT pl.id,pl.needs_guild_id,(SELECT p.source FROM products p WHERE p.id=pl.product_id) AS source FROM product_plans pl WHERE pl.id=$1 FOR UPDATE', [input.planId]));
+      // Your stock: keys added to a supplier plan are marked, so only they are sold before the supplier's API is asked.
+      const yours = plan.source !== 'stock';
+      if (yours && plan.needs_guild_id) throw new ApiError(400, 'This plan takes a Guild ID and delivers no key, so it has no stock');
+      // A key left unused on this plan from before it was linked to a supplier, typed again now: it becomes Your stock instead of a duplicate.
+      const revived = yours ? (await client.query('UPDATE stock_keys SET your_stock=true WHERE plan_id=$1 AND key_text = ANY($2) AND sale_id IS NULL AND NOT your_stock RETURNING key_text', [input.planId, keys])).rows.map(r => r.key_text) : [];
       const existing = new Set((await client.query('SELECT key_text FROM stock_keys WHERE plan_id=$1 AND key_text = ANY($2)', [input.planId, keys])).rows.map(r => r.key_text));
       const fresh = keys.filter(k => !existing.has(k));
       // Keys sell in the order they were pasted, so each gets its own timestamp.
       const started = Date.now();
-      for (const [index, key] of fresh.entries()) await client.query('INSERT INTO stock_keys(id,plan_id,key_text,created_at) VALUES ($1,$2,$3,$4)', [randomUUID(), input.planId, key, new Date(started + index)]);
-      await audit(client, req, 'stock_add', 'plan', input.planId, { added: fresh.length });
-      return fresh.length;
+      for (const [index, key] of fresh.entries()) await client.query('INSERT INTO stock_keys(id,plan_id,key_text,created_at,your_stock) VALUES ($1,$2,$3,$4,$5)', [randomUUID(), input.planId, key, new Date(started + index), yours]);
+      await audit(client, req, 'stock_add', 'plan', input.planId, { added: fresh.length + revived.length });
+      return fresh.length + revived.length;
     });
     res.status(201).json({ added, skipped: keys.length - added });
   });

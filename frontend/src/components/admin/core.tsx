@@ -179,7 +179,7 @@ export function Ei({ n }: { n: IconName; p?: boolean }) {
 /** Every admin screen: its name in the menu and on the page, and one line on what it is for. */
 export const ADMIN_PAGES: Record<PageId, { title: string; text: string }> = {
   "a-home": { title: "Home", text: "" },
-  "a-prod": { title: "Products", text: "What your shop sells: switch products on or off and add keys to your own stock." },
+  "a-prod": { title: "Products", text: "What your shop sells: switch products on or off and add keys of your own (Your stock) to any product." },
   "a-price": { title: "Pricing", text: "Selling price = supplier price + your margin. A load never changes a margin." },
   "a-src": { title: "Suppliers", text: "Where products and their prices come from." },
   "a-keys": { title: "Orders and keys", text: "Orders waiting for you and every key sold." },
