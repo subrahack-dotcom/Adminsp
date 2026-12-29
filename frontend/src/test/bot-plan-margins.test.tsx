@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { boxForPrice, marginBox, planPrice, readBox } from "@/lib/bot-margins";
+import { boxForPrice, boxForTypedPrice, marginBox, planPrice, readBox } from "@/lib/bot-margins";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), toast: vi.fn(), data: {} as Record<string, unknown> }));
 vi.mock("@/components/admin/core", () => ({
@@ -54,6 +54,35 @@ describe("Bot prices by margin", () => {
     expect(sells()).toEqual(["Sellsat₹70", "Sellsat₹54"]);
     fireEvent.click(screen.getByRole("button", { name: /Save margins/ }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/plans/pl1`, { body: { margin: { kind: "fixed", value: 20 }, reseller_margin: { kind: "fixed", value: 4 } } }));
+  });
+  it("a typed selling price becomes the margin: price - cost, and only the margin is saved", async () => {
+    expect(boxForTypedPrice("65", 50)).toEqual({ kind: "fixed", value: "15" });
+    expect(boxForTypedPrice("62.5", 50).value).toBe("12.5");
+    expect(boxForTypedPrice("", 50).value).toBe("");
+    expect(readBox(boxForTypedPrice("40", 50))).toBe("bad");   // below cost
+    mocks.call.mockResolvedValue({ ok: true });
+    show({ margin: { kind: "fixed", value: 10 }, reseller_margin: { kind: "fixed", value: 5 } });
+    open();
+    const price = screen.getByLabelText("Drip Client 1 Day user selling price"), margin = screen.getByLabelText("Drip Client 1 Day user margin");
+    expect(price.getAttribute("value")).toBe("60");
+    fireEvent.change(price, { target: { value: "75" } });
+    expect(margin.getAttribute("value")).toBe("25");
+    fireEvent.change(screen.getByLabelText("Drip Client 1 Day reseller selling price"), { target: { value: "58" } });
+    expect(screen.getByLabelText("Drip Client 1 Day reseller margin").getAttribute("value")).toBe("8");
+    expect(sells()).toEqual(["Sellsat₹75", "Sellsat₹58"]);
+    // Typing the margin fills the selling price in again.
+    fireEvent.change(margin, { target: { value: "30" } });
+    expect(price.getAttribute("value")).toBe("80");
+    fireEvent.click(screen.getByRole("button", { name: /Save margins/ }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/plans/pl1`, { body: { margin: { kind: "fixed", value: 30 }, reseller_margin: { kind: "fixed", value: 8 } } }));
+  });
+  it("a selling price below the cost is not saved", () => {
+    show({ margin: { kind: "fixed", value: 10 }, reseller_margin: { kind: "fixed", value: 5 } });
+    open();
+    fireEvent.change(screen.getByLabelText("Drip Client 1 Day user selling price"), { target: { value: "45" } });
+    expect(sells()[0]).toBe("Belowyourcost₹50");
+    fireEvent.click(screen.getByRole("button", { name: /Save margins/ }));
+    expect(mocks.call).not.toHaveBeenCalled();
   });
   it("an empty reseller margin is saved as none, and a wrong margin is not sent", async () => {
     mocks.call.mockResolvedValue({ ok: true });

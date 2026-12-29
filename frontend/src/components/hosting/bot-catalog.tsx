@@ -8,7 +8,7 @@ import { Busy, EmptyBox, LoadError, Loading, PriceMoveTag, priceText, rupee, use
 import { EmojiPickButton } from "./bot-emojis";
 import { LoadBox } from "./bot-load";
 import { UserDetailsPage } from "./bot-user-details";
-import { boxForPrice, marginBox, planPrice, priceBox, readBox, type PlanBox } from "@/lib/bot-margins";
+import { boxForPrice, boxForTypedPrice, marginBox, planPrice, priceBox, priceBoxValue, readBox, type PlanBox } from "@/lib/bot-margins";
 import type { Margin } from "@/lib/margins";
 
 // margin / reseller_margin come from a server that prices a bot by margin, for every plan with a cost; an older server sends none and the margin is worked out from the price.
@@ -60,11 +60,17 @@ function PlanCell({ title, label, lead, value, onChange, children }: { title: st
     <span className="mcell-in"><span aria-hidden="true">{lead}</span><input className="tx" {...numInput} placeholder="0" aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} /></span>
     {children}</label>;
 }
-/** One margin in rupees and the price it gives at the owner's cost now. */
+/** One margin in rupees and the selling price it gives at the owner's cost now. Either box can be typed: the other one fills in by itself. */
 function MarginCell({ title, label, cost, box, empty, onChange }: { title: string; label: string; cost: number; box: PlanBox; empty: string; onChange: (next: PlanBox) => void }) {
-  const price = planPrice(cost, box);
-  return <PlanCell title={title} label={label} lead="+₹" value={box.value} onChange={(value) => onChange({ ...box, value })}>
-    <span className="mcell-p" data-testid="margin-price">{price === null ? (box.value.trim() ? "Check the margin" : empty) : <>Sells at <b>{rupee(price)}</b></>}</span></PlanCell>;
+  // What is being typed in the selling price box; null while the box just shows what the margin makes.
+  const [typed, setTyped] = useState<string | null>(null);
+  const price = planPrice(cost, box), below = Number(box.value) < 0;
+  return <div className="mcell">
+    <PlanCell title={title} label={label} lead="+₹" value={box.value} onChange={(value) => { setTyped(null); onChange({ ...box, value }); }}>{null}</PlanCell>
+    <PlanCell title="Selling price" label={label.replace(/margin$/, "selling price")} lead="₹" value={typed ?? (price === null ? "" : priceBoxValue(price))}
+      onChange={(value) => { setTyped(value); onChange(boxForTypedPrice(value, cost)); }}>{null}</PlanCell>
+    <span className="mcell-p" data-testid="margin-price" style={below ? { color: "var(--bad)" } : undefined}>{price === null ? (box.value.trim() ? (below ? `Below your cost ${rupee(cost)}` : "Check the margin") : empty) : <>Sells at <b>{rupee(price)}</b></>}</span>
+  </div>;
 }
 type CardProps = {
   base: string; product: ShopProduct; open: boolean; onToggle: (pid: string, open: boolean) => void; stockOn: boolean;
@@ -88,7 +94,7 @@ function ProductBody({ base, product: p, draft, setDraft, stockOn }: Pick<CardPr
       const d = draft[x.id] ?? saved(p, x);
       if (!byMargin(p, x)) { bodies.push([x.id, { price: Number.parseFloat(d[0].value) || 0, reseller_price: Number.parseFloat(d[1].value) || 0 }]); continue; }
       const margin = readBox(d[0]), reseller = readBox(d[1]);
-      if (margin === "bad" || reseller === "bad") return toast(`${x.duration}: enter a margin of 0 or more in rupees. A margin cannot be negative.`, "bad");
+      if (margin === "bad" || reseller === "bad") return toast(`${x.duration}: enter a margin of 0 or more in rupees. A selling price cannot be below your cost.`, "bad");
       // A server that prices by margin takes the two margins (an empty box = none); an older one takes the prices they give.
       bodies.push([x.id, x.margin !== undefined ? { margin, reseller_margin: reseller }
         : { price: margin ? money(x.cost + margin.value) : 0, reseller_price: reseller ? money(x.cost + reseller.value) : 0 }]);
@@ -101,7 +107,7 @@ function ProductBody({ base, product: p, draft, setDraft, stockOn }: Pick<CardPr
   const flag = (key: "maintenance" | "stock_out" | "hidden", on: boolean, onText: string, offText: string) =>
     <button className={on ? "ib r" : "ib "} disabled={busy !== null} onClick={() => void act(key, () => call("POST", `${base}/ctl/products/${p.pid}/flags`, { body: { [key]: !on } }), "Saved")}>{em(on ? onText : offText)}</button>;
   return <div className="pbody">
-    {p.fresh ? <div className="note pnew">{em("🆕")} <b>New from the shop.</b> Set your margins below and save, then tap <b>Hidden</b> to show it in your bot.</div>
+    {p.fresh ? <div className="note pnew">{em("🆕")} <b>New from the shop.</b> Set your margin or selling price below and save, then tap <b>Hidden</b> to show it in your bot.</div>
       : p.hidden ? <div className="note">{em("🙈")} This product is hidden: customers do not see it in your bot. Its prices are kept. Tap Hidden to show it again.</div> : null}
     {p.disabled ? <div className="note">{em("🛠")} This product is switched off in the main shop, so your bot shows it as under maintenance until it is back.</div> : null}
     <div className="pflags">{p.disabled ? null : flag("maintenance", p.maintenance, "🛠 Maintenance ON", "🛠 Maintenance off")}{flag("stock_out", p.stock_out, "📭 Out of stock", "📦 In stock")}{typeof p.hidden === "boolean" ? flag("hidden", p.hidden, "🙈 Hidden", "👁 Hide") : null}</div>
