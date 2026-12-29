@@ -327,3 +327,23 @@ test('fetching missing pictures says why each one is still missing, and takes th
   assert.deepEqual([busy.fixed, busy.failed, busy.none], [0, 1, 2]);
   assert.deepEqual(busy.problems.filter(p => p.again).map(p => p.why), ['Telegram asked to wait (too many requests)']);
 });
+
+// Owner's rule (2026-12-30): every emoji that has a premium one shows as premium everywhere in a bot, without the owner writing its number.
+test('a normal emoji with a saved premium one shows as premium in every message and before a button name; a bot Telegram refuses keeps its normal emojis', async () => {
+  const s = await shop();
+  await s.say(ADMIN, emojiMessage('111'));   // saved with 🔥 as its normal emoji
+  await s.as.post(`${s.base}/ctl/design`, { screens: { menu: { text: '🔥 Hot keys 🎁', rows: [[{ id: 'shop', label: '🔥 Shop Now', color: 'green' }], [{ id: 'support', label: '🎁 Help', color: 'none' }]] } } }).expect(200);
+  await s.say(555000111, { text: '/start' });
+  const start = s.fetcher.of('sendMessage').at(-1).body;
+  assert.equal(start.text, '<tg-emoji emoji-id="111">🔥</tg-emoji> Hot keys 🎁');
+  assert.deepEqual(start.reply_markup.inline_keyboard, [[{ text: 'Shop Now', style: 'success', icon_custom_emoji_id: '111', callback_data: 'shop' }], [{ text: '🎁 Help', callback_data: 'support' }]]);
+
+  // Telegram refuses this bot's premium icons: the same menu goes out with the normal emoji back in the name, and the next one is not sent twice.
+  s.fetcher.refuse = body => Boolean(body?.reply_markup?.inline_keyboard?.some(row => row.some(b => b.icon_custom_emoji_id)));
+  await s.say(555000111, { text: '/start' });
+  assert.deepEqual(s.fetcher.of('sendMessage').at(-1).body.reply_markup.inline_keyboard[0], [{ text: '🔥 Shop Now', style: 'success', callback_data: 'shop' }]);
+  const before = s.fetcher.of('sendMessage').length;
+  await s.say(555000111, { text: '/start' });
+  assert.equal(s.fetcher.of('sendMessage').length, before + 1);
+  assert.equal(s.fetcher.of('sendMessage').at(-1).body.text, '<tg-emoji emoji-id="111">🔥</tg-emoji> Hot keys 🎁');
+});

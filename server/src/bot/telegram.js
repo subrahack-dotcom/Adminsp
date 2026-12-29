@@ -42,12 +42,16 @@ async function call(fetcher, token, method, body) {
 }
 
 // Calls a Bot API method and returns its result. Returns null when an edit changed nothing.
-export async function tg(fetcher, token, method, body = {}) {
+// `fallback` is the same request as it was before premium emojis were put in by themselves (auto-emojis.js): when Telegram refuses
+// `body`, that one is sent first, so a button keeps its normal emoji. `onFallback` hears that the fallback is what went through.
+export async function tg(fetcher, token, method, body = {}, { fallback = null, onFallback = null } = {}) {
   let res = await call(fetcher, token, method, body);
   if (!res.ok && res.status === 400 && !res.description.includes('message is not modified')) {
-    for (const plain of [stripIcons(body), stripStyles(body)]) {
+    const base = fallback ?? body;
+    for (const plain of [fallback, stripIcons(base), stripStyles(base)]) {
       if (!plain) continue;
       res = await call(fetcher, token, method, plain);
+      if (res.ok && plain === fallback) onFallback?.();
       if (res.ok || res.status !== 400 || res.description.includes('message is not modified')) break;
     }
   }

@@ -1,0 +1,84 @@
+// Owner's rule (2026-12-30): every normal emoji a bot shows becomes its premium (Telegram custom) emoji wherever the shared list
+// (shared_emojis) has one saved for it; an emoji with no premium one stays normal. It is done here, at the one place every message
+// of a hosted bot passes (runtime.js `call`), so no screen has to ask for it. In a text the normal emoji stays inside the premium
+// one as its stand-in, so a bot Telegram does not let use premium emojis shows exactly what it showed before.
+const TTL_MS = 30000;        // how long the list is trusted before it is read again
+const BLOCKED_MS = 600000;   // how long a bot Telegram refused premium button icons for is left without them
+const MAX_PER_MESSAGE = 100; // Telegram's limit of premium emojis in one message
+const books = new WeakMap(); // pool -> { at, book }
+const blocked = new Map();   // bot id -> until when
+
+// One emoji as a person sees it: a flag, a keycap, or a picture with its skin tone and joined parts.
+const PART = '\\p{Extended_Pictographic}(?:\\uFE0F|\\p{Emoji_Modifier})?';
+const EMOJI = `(?:\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|${PART}(?:\\u200D${PART})*)`;
+const EVERY = new RegExp(EMOJI, 'gu');
+const FIRST = new RegExp(`^(\\s*)(${EMOJI})\\s*`, 'u');
+const key = emoji => String(emoji).replace(/\uFE0F/g, '');
+
+/** The premium emoji that stands for each normal emoji: Map<normal emoji, Telegram emoji ID>. Of several saved for one normal emoji, the first saved one. */
+export async function premiumBook(pool) {
+  const have = books.get(pool);
+  if (have && Date.now() - have.at < TTL_MS) return have.book;
+  const rows = (await pool.query("SELECT emoji_id,fallback FROM shared_emojis WHERE fallback<>'' ORDER BY n")).rows;
+  const book = new Map();
+  for (const r of rows) { const k = key(r.fallback); if (k && !book.has(k)) book.set(k, r.emoji_id); }
+  books.set(pool, { at: Date.now(), book });
+  return book;
+}
+/** The shared list changed: read it again for the next message. */
+export const forgetPremiumBook = pool => { books.delete(pool); };
+
+/** Telegram refused this bot's premium button icons: leave them out for a while instead of sending every message twice. */
+export const blockIcons = botId => { blocked.set(botId, Date.now() + BLOCKED_MS); };
+export const iconsBlocked = botId => { const until = blocked.get(botId); if (!until) return false; if (until > Date.now()) return true; blocked.delete(botId); return false; };
+
+/** A text in Telegram HTML with every normal emoji that has a premium one turned into it. Emojis inside code, and ones already premium, are left alone. */
+export function premiumHtml(html, book) {
+  const text = String(html);
+  if (!book?.size) return text;
+  let left = MAX_PER_MESSAGE - (text.match(/<tg-emoji\b/gi)?.length ?? 0);
+  let skip = 0;   // how deep inside <code>, <pre> or <tg-emoji> we are
+  return text.split(/(<[^>]*>)/).map(part => {
+    if (part.startsWith('<')) {
+      const tag = part.match(/^<(\/?)\s*(code|pre|tg-emoji)\b/i);
+      if (tag) skip = Math.max(0, skip + (tag[1] ? -1 : 1));
+      return part;
+    }
+    if (skip || left <= 0) return part;
+    return part.replace(EVERY, found => {
+      const id = left > 0 ? book.get(key(found)) : null;
+      if (!id) return found;
+      left -= 1;
+      return `<tg-emoji emoji-id="${id}">${found}</tg-emoji>`;
+    });
+  }).join('');
+}
+
+// A button name cannot hold a premium emoji; Telegram draws one before the name instead. So the emoji a name starts with moves there.
+function premiumButton(button, book) {
+  if (typeof button?.text !== 'string' || button.icon_custom_emoji_id) return button;
+  const m = button.text.match(FIRST);
+  const id = m ? book.get(key(m[2])) : null;
+  const rest = m ? button.text.slice(m[0].length) : '';
+  return id && rest ? { ...button, text: `${m[1]}${rest}`, icon_custom_emoji_id: id } : button;
+}
+
+/** One Bot API request with premium emojis in its text, its caption and before its button names. Returns the same object when nothing changed. `icons: false` leaves the buttons as they are. */
+export function premiumEverywhere(body, book, { icons = true } = {}) {
+  if (!book?.size || !body || typeof body !== 'object') return body;
+  let out = body;
+  if (body.parse_mode === 'HTML') {
+    for (const field of ['text', 'caption']) {
+      if (typeof body[field] !== 'string') continue;
+      const next = premiumHtml(body[field], book);
+      if (next !== body[field]) out = { ...out, [field]: next };
+    }
+  }
+  const rows = body.reply_markup?.inline_keyboard;
+  if (icons && Array.isArray(rows)) {
+    let changed = false;
+    const next = rows.map(row => (Array.isArray(row) ? row.map(b => { const p = premiumButton(b, book); if (p !== b) changed = true; return p; }) : row));
+    if (changed) out = { ...out, reply_markup: { ...body.reply_markup, inline_keyboard: next } };
+  }
+  return out;
+}

@@ -537,7 +537,7 @@ test('a picked plan offers Pay with Wallet and Pay with UPI; UPI shows a QR for 
   const payWallet = screen.reply_markup.inline_keyboard[0][0].callback_data;
   assert.match(payWallet, new RegExp(`^buy:${planId}:[0-9a-f]{12}$`));
   assert.deepEqual(screen.reply_markup.inline_keyboard.map(r => r.map(b => [b.text, b.callback_data])),
-    [[['Pay with Wallet (₹40.00) · Balance ₹0.00', payWallet]], [['Pay with UPI (INR)', `payu:${planId}`]], [['Back', `prod:${t.product.id}`]]]);
+    [[['Pay with Wallet (₹40.00)', payWallet]], [['Pay with UPI (INR)', `payu:${planId}`]], [['Back', `prod:${t.product.id}`]]]);
   // Wallet with too little money: refused, nothing is taken.
   await t.update(t.press(payWallet)).expect(200);
   assert.match(last('editMessageText').text, /INSUFFICIENT BALANCE/); assert.match(last('editMessageText').text, /Need: ₹40\.00/);

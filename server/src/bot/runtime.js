@@ -7,6 +7,7 @@ import { ALERT_MAX_AGE_MS, alertMessage, alertRecipients, savedAlerts, takeFresh
 import { checkDeposit, LATE_MINUTES } from './deposits.js';
 import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
+import { blockIcons, iconsBlocked, premiumBook, premiumEverywhere } from './auto-emojis.js';
 import { fontButtons } from './fonts.js';
 import { wideMessage } from './layout.js';
 import { depositCheckingMessage, depositExpiredMessage, depositPaidText, depositUnconfirmedMessage, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage, tellResult } from './screens.js';
@@ -27,7 +28,16 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   const base = publicUrl(env);
   const urlFor = bot => (base ? `${base}/api/telegram/${bot.id}` : '');
   // Every message of a bot goes through here, so its owner's button style and message width (Design) reach everything the bot shows.
-  const call = (bot, method, body) => tg(fetcher, bot.bot_token, method, wideMessage(method, fontButtons(body, bot.button_font), bot.wide_messages === true));
+  // Premium emojis are put in last (auto-emojis.js): every normal emoji that has one saved shows as it, the others stay normal.
+  const call = async (bot, method, body) => {
+    const plain = wideMessage(method, fontButtons(body, bot.button_font), bot.wide_messages === true);
+    if (plain?.parse_mode !== 'HTML' && !plain?.reply_markup?.inline_keyboard) return tg(fetcher, bot.bot_token, method, plain);
+    // The emoji list not being readable must never stop a message.
+    const book = await premiumBook(pool).catch(() => null);
+    const rich = premiumEverywhere(plain, book, { icons: !iconsBlocked(bot.id) });
+    if (rich === plain) return tg(fetcher, bot.bot_token, method, plain);
+    return tg(fetcher, bot.bot_token, method, rich, { fallback: plain, onFallback: () => blockIcons(bot.id) });
+  };
   // One result message to a customer; a message without buttons (the key) is sent with nothing under it.
   const say = (bot, chatId) => done => call(bot, 'sendMessage', { chat_id: Number(chatId), text: done.text, parse_mode: 'HTML', ...(done.keyboard?.length ? { reply_markup: { inline_keyboard: done.keyboard } } : {}) });
   const sending = new Set();

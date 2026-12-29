@@ -429,6 +429,7 @@ async function payScreen(ctx, amountPaise, fresh, item = null) {
 const findPlan = (ctx, planId) => planOf(ctx.pool, ctx.bot, ctx.user, planId);
 
 // The plan a customer picked, with the two ways to pay for it.
+// The wallet button carries only the total (the balance is in the message): a long name makes Telegram draw every button wider than the message.
 // Owner's rule (2026-12-19): there is no Confirm step. Pay with Wallet buys at once, so this screen already shows the final price
 // (after the customer's coupon) and its button carries a one-time code: a second press of the same button buys nothing more.
 async function planScreen(ctx, planId) {
@@ -444,7 +445,7 @@ async function planScreen(ctx, planId) {
   const price = rupees(plan.paise); const wallet = rupees(ctx.user.wallet_paise);
   const text = [`🎮 <b>${escapeHtml(product.name.toUpperCase())}</b>`, DIVIDER, `— 🔹 ${escapeHtml(plan.label)}`, '— 📊 Status: ✅ Online', `— 💵 Price: ${price}`, '',
     ...(guild ? [`🛡 Guild ID: <code>${guild}</code>`, '📦 Quantity: <b>1 launch</b>'] : ['📦 Quantity: <b>1 key</b>']), ...(coupon ? [`🎟️ Coupon: <code>${escapeHtml(coupon.code)}</code> (−${coupon.percent}%)`] : []), `💰 Your total: <b>${total}</b>`, `👛 Wallet: ${wallet}`, '', 'Choose a payment method:'].join('\n');
-  return show(ctx, text, [[blue(`Pay with Wallet (${total}) · Balance ${wallet}`, `buy:${plan.id}:${nonce}`)], [green('Pay with UPI (INR)', `payu:${plan.id}`)],
+  return show(ctx, text, [[blue(`Pay with Wallet (${total})`, `buy:${plan.id}:${nonce}`)], [green('Pay with UPI (INR)', `payu:${plan.id}`)],
     ...(guild ? [[blue('Change Guild ID', `gid:${plan.id}`)]] : []), back]);
 }
 

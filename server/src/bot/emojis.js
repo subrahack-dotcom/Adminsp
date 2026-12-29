@@ -8,6 +8,7 @@ import { escapeHtml } from './format.js';
 import { writeSetting } from '../settings.js';
 import { TelegramError, tg } from './telegram.js';
 import { BACK_MENU, blue, red, send, show } from './ui.js';
+import { forgetPremiumBook } from './auto-emojis.js';
 
 // Owner's rule (2026-12-28): the main admin sets how many emojis the shared list holds, up or down. Lowering it removes nothing: the
 // emojis already saved stay, and no new one is saved until the list is below the limit again.
@@ -165,6 +166,7 @@ export async function storeEmojis(ctx, found, fetchPictures = ids => pictures(ct
       }
     });
   }
+  if (added) forgetPremiumBook(ctx.pool);
   const already = found.length - fresh.length + lost;
   return { added, already, full: found.length - already - added, total: await count(ctx.pool), max };
 }
@@ -290,5 +292,5 @@ export async function removeEmojis(pool, numbers) {
     const ids = (await client.query('DELETE FROM shared_emojis WHERE n=ANY($1::int[]) RETURNING emoji_id', [numbers])).rows.map(r => r.emoji_id);
     if (ids.length) await client.query('DELETE FROM bot_emojis WHERE emoji_id=ANY($1)', [ids]);
     return ids.length;
-  });
+  }).then(n => { forgetPremiumBook(pool); return n; });
 }
