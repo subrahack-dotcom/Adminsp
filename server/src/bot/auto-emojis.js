@@ -2,6 +2,8 @@
 // (shared_emojis) has one saved for it; an emoji with no premium one stays normal. It is done here, at the one place every message
 // of a hosted bot passes (runtime.js `call`), so no screen has to ask for it. In a text the normal emoji stays inside the premium
 // one as its stand-in, so a bot Telegram does not let use premium emojis shows exactly what it showed before.
+import { tg } from './telegram.js';
+
 const TTL_MS = 30000;        // how long the list is trusted before it is read again
 const BLOCKED_MS = 600000;   // how long a bot Telegram refused premium button icons for is left without them
 const MAX_PER_MESSAGE = 100; // Telegram's limit of premium emojis in one message
@@ -63,15 +65,25 @@ function premiumButton(button, book) {
   return id && rest ? { ...button, text: `${m[1]}${rest}`, icon_custom_emoji_id: id } : button;
 }
 
-/** One Bot API request with premium emojis in its text, its caption and before its button names. Returns the same object when nothing changed. `icons: false` leaves the buttons as they are. */
-export function premiumEverywhere(body, book, { icons = true } = {}) {
+// A message sent as plain text (an admin alert, a purchase notification: what a person typed is never read as formatting) can
+// only show a premium emoji as HTML, so it is escaped first and reads exactly the same. Only these methods take formatted text;
+// a pop-up (answerCallbackQuery) cannot show premium emojis at all.
+const FORMATTED = new Set(['sendMessage', 'editMessageText', 'sendPhoto', 'sendVideo', 'sendAnimation', 'sendDocument', 'editMessageCaption']);
+const escapeHtml = text => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** One Bot API request with premium emojis in its text, its caption and before its button names. Returns the same object when nothing changed.
+ *  `icons: false` leaves the buttons as they are. With `method`, a plain-text message of a method that takes formatting gets them too. */
+export function premiumEverywhere(body, book, { icons = true, method = '' } = {}) {
   if (!book?.size || !body || typeof body !== 'object') return body;
   let out = body;
-  if (body.parse_mode === 'HTML') {
-    for (const field of ['text', 'caption']) {
-      if (typeof body[field] !== 'string') continue;
+  for (const [field, marks] of [['text', 'entities'], ['caption', 'caption_entities']]) {
+    if (typeof body[field] !== 'string') continue;
+    if (body.parse_mode === 'HTML') {
       const next = premiumHtml(body[field], book);
       if (next !== body[field]) out = { ...out, [field]: next };
+    } else if (!body.parse_mode && !body[marks] && FORMATTED.has(method)) {
+      const safe = escapeHtml(body[field]); const next = premiumHtml(safe, book);
+      if (next !== safe) out = { ...out, [field]: next, parse_mode: 'HTML' };
     }
   }
   const rows = body.reply_markup?.inline_keyboard;
@@ -81,4 +93,19 @@ export function premiumEverywhere(body, book, { icons = true } = {}) {
     if (changed) out = { ...out, reply_markup: { ...body.reply_markup, inline_keyboard: next } };
   }
   return out;
+}
+
+/**
+ * Sends one Bot API request with premium emojis put in, and the untouched request as the fallback when Telegram refuses it.
+ * Every message a bot sends goes through here: the shop bot's own (runtime.js `call`), an admin alert through the owner's alert
+ * bot, and a trial message from the website. `botId` remembers a bot Telegram refused premium button icons for.
+ */
+export async function tgPremium(pool, fetcher, token, method, body, { botId = null } = {}) {
+  const has = typeof body?.text === 'string' || typeof body?.caption === 'string' || Array.isArray(body?.reply_markup?.inline_keyboard);
+  if (!has) return tg(fetcher, token, method, body);
+  // The emoji list not being readable must never stop a message.
+  const book = await premiumBook(pool).catch(() => null);
+  const rich = premiumEverywhere(body, book, { icons: botId === null || !iconsBlocked(botId), method });
+  if (rich === body) return tg(fetcher, token, method, body);
+  return tg(fetcher, token, method, rich, { fallback: body, onFallback: () => { if (botId !== null) blockIcons(botId); } });
 }

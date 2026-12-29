@@ -54,3 +54,20 @@ test('when Telegram refuses the premium icons, the message goes out as it was be
   assert.equal(heard, 1);
   assert.equal(stripIcons(rich).reply_markup.inline_keyboard[0][0].text, 'Shop Now');   // what the customer would have got without the fallback
 });
+test('a plain-text message (an admin alert, a purchase notification) gets premium emojis too, and reads exactly the same', async () => {
+  const { alertMessage, alertText } = await import('../src/bot/alerts.js');
+  const out = premiumEverywhere({ chat_id: 1, text: '🔥 Name: <Tom & Co> 🎁' }, book, { method: 'sendMessage' });
+  assert.equal(out.parse_mode, 'HTML');
+  assert.equal(out.text, `${P('111', '🔥')} Name: &lt;Tom &amp; Co&gt; 🎁`);
+  // A real alert: the key and the customer's name stay as typed, the emojis with a premium one become it.
+  const alerts = new Map([['🔑', '7'], ['💰', '8']]);
+  const alert = alertMessage(5, alertText('purchase', { tg_user_id: 9, username: 'a', name: '<b>x</b>' }, { item: 'Drip — 1 Day', price_paise: 2300, id: 'abc', key: 'K-1' }));
+  const rich = premiumEverywhere(alert, alerts, { method: 'sendMessage' });
+  assert.ok(rich.text.includes(`${P('7', '🔑')} Key Issued: K-1`) && rich.text.includes(P('8', '💰')) && rich.text.includes('&lt;b&gt;x&lt;/b&gt;'));
+  // Nothing premium in it: the very same plain request. A pop-up and a text with its own formatting are never touched.
+  const plain = { chat_id: 1, text: 'No emoji <here>' };
+  assert.equal(premiumEverywhere(plain, book, { method: 'sendMessage' }), plain);
+  assert.equal(premiumEverywhere({ text: '🔥' }, book, { method: 'answerCallbackQuery' }).text, '🔥');
+  assert.equal(premiumEverywhere({ text: '🔥', parse_mode: 'MarkdownV2' }, book, { method: 'sendMessage' }).text, '🔥');
+  assert.equal(premiumEverywhere({ text: '🔥', entities: [] }, book, { method: 'sendMessage' }).text, '🔥');
+});

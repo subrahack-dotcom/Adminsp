@@ -7,7 +7,7 @@ import { ALERT_MAX_AGE_MS, alertMessage, alertRecipients, savedAlerts, takeFresh
 import { checkDeposit, LATE_MINUTES } from './deposits.js';
 import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
-import { blockIcons, iconsBlocked, premiumBook, premiumEverywhere } from './auto-emojis.js';
+import { tgPremium } from './auto-emojis.js';
 import { fontButtons } from './fonts.js';
 import { wideMessage } from './layout.js';
 import { depositCheckingMessage, depositExpiredMessage, depositPaidText, depositUnconfirmedMessage, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage, tellResult } from './screens.js';
@@ -31,12 +31,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   // Premium emojis are put in last (auto-emojis.js): every normal emoji that has one saved shows as it, the others stay normal.
   const call = async (bot, method, body) => {
     const plain = wideMessage(method, fontButtons(body, bot.button_font), bot.wide_messages === true);
-    if (plain?.parse_mode !== 'HTML' && !plain?.reply_markup?.inline_keyboard) return tg(fetcher, bot.bot_token, method, plain);
-    // The emoji list not being readable must never stop a message.
-    const book = await premiumBook(pool).catch(() => null);
-    const rich = premiumEverywhere(plain, book, { icons: !iconsBlocked(bot.id) });
-    if (rich === plain) return tg(fetcher, bot.bot_token, method, plain);
-    return tg(fetcher, bot.bot_token, method, rich, { fallback: plain, onFallback: () => blockIcons(bot.id) });
+    return tgPremium(pool, fetcher, bot.bot_token, method, plain, { botId: bot.id });
   };
   // One result message to a customer; a message without buttons (the key) is sent with nothing under it.
   const say = (bot, chatId) => done => call(bot, 'sendMessage', { chat_id: Number(chatId), text: done.text, parse_mode: 'HTML', ...(done.keyboard?.length ? { reply_markup: { inline_keyboard: done.keyboard } } : {}) });
@@ -294,7 +289,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     if (!bot?.alerts_allowed || !cfg.on || !cfg.token || !to.length || Date.now() - new Date(a.created_at).getTime() > ALERT_MAX_AGE_MS) return finish('failed');
     let sent = 0; let unreachable = false;
     for (const id of to) {
-      try { await tg(fetcher, cfg.token, 'sendMessage', alertMessage(id, a.body)); sent += 1; }
+      try { await tgPremium(pool, fetcher, cfg.token, 'sendMessage', alertMessage(id, a.body)); sent += 1; }
       catch (error) {
         if (!(error instanceof TelegramError) || !error.status) { unreachable = true; continue; }
         const key = `${bot.id}:${id}`;

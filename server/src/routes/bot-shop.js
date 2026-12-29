@@ -25,6 +25,7 @@ import { hiddenPaymentKeys } from '../bot/deposits.js';
 import { userDetails } from '../bot/user-details.js';
 import { completePurchase, refundPurchase } from '../bot/purchases.js';
 import { tg, TelegramError } from '../bot/telegram.js';
+import { tgPremium } from '../bot/auto-emojis.js';
 import { syncCatalog, upstreamConfig } from '../upstream.js';
 
 export const MAX_CATEGORIES = 30;
@@ -485,7 +486,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     await pool.query('UPDATE bot_users SET is_banned=COALESCE($3,is_banned),is_reseller=COALESCE($4,is_reseller),was_reseller=was_reseller OR $5 WHERE bot_id=$1 AND tg_user_id=$2',
       [req.bot.id, user.tg_user_id, input.is_banned ?? null, input.is_reseller ?? null, Boolean(event)]);
     // The reseller banner, when the bot owner switched it on. Never fails the save.
-    const banner = event ? await sendRoleBanner((method, body) => tg(fetcher, req.bot.bot_token, method, body), req.bot, user.tg_user_id, event) : false;
+    const banner = event ? await sendRoleBanner((method, body) => tgPremium(pool, fetcher, req.bot.bot_token, method, body, { botId: req.bot.id }), req.bot, user.tg_user_id, event) : false;
     res.json({ ok: true, banner });
   });
   // Adds to or takes from a customer's rupee wallet inside the bot; it can never go below zero.
@@ -576,7 +577,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
 
   // A trial send goes to the bot admin's own Telegram only, so the owner sees a message exactly as customers would before anyone else gets it.
   const sendToBotAdmin = async (bot, body, buttons) => {
-    try { await tg(fetcher, bot.bot_token, 'sendMessage', noticeMessage(Number(bot.admin_telegram_id), body, buttons)); }
+    try { await tgPremium(pool, fetcher, bot.bot_token, 'sendMessage', noticeMessage(Number(bot.admin_telegram_id), body, buttons), { botId: bot.id }); }
     catch (error) {
       if (!(error instanceof TelegramError) || !error.status) throw new ApiError(502, 'Telegram could not be reached. Try again.');
       throw new ApiError(400, `Telegram answered: ${error.description.replace(/\s+/g, ' ').slice(0, 150)}. Open your bot${bot.bot_username ? ` @${bot.bot_username}` : ''} in Telegram from the bot admin account (ID ${bot.admin_telegram_id}) and press Start once, then try again.`);
@@ -655,7 +656,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     if (!cfg.group_chat) throw new ApiError(400, 'Save a Group ID first');
     if (!cfg.text) throw new ApiError(400, 'Save the purchase message first');
     try {
-      const worked = await sendToGroup(id => tg(fetcher, req.bot.bot_token, 'sendMessage', noticeMessage(id, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot), cfg.group_topic)), cfg.group_chat);
+      const worked = await sendToGroup(id => tgPremium(pool, fetcher, req.bot.bot_token, 'sendMessage', noticeMessage(id, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot), cfg.group_topic)), cfg.group_chat);
       // The ID was typed without its minus or "-100": the spelling Telegram accepted is saved, so real purchases use it straight away.
       if (worked !== cfg.group_chat) await pool.query(`UPDATE hosted_bots SET notify=jsonb_set(notify,'{group_chat}',to_jsonb($2::text)) WHERE id=$1`, [req.bot.id, worked]);
     }
@@ -705,7 +706,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     if (!to.length) throw new ApiError(400, 'Choose who gets the alerts first');
     const failed = [];
     for (const id of to) {
-      try { await tg(fetcher, cfg.token, 'sendMessage', alertMessage(id, `🧪 TEST\n${sampleAlert()}`)); }
+      try { await tgPremium(pool, fetcher, cfg.token, 'sendMessage', alertMessage(id, `🧪 TEST\n${sampleAlert()}`)); }
       catch (error) {
         failed.push({ id, reason: !(error instanceof TelegramError) || !error.status ? 'Telegram could not be reached' : error.status === 401 || error.status === 404 ? 'Telegram rejected the alert bot token'
           : `Telegram answered: ${error.description.replace(/\s+/g, ' ').slice(0, 120)}` });
