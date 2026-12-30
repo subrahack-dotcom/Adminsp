@@ -10,6 +10,7 @@ vi.mock("@/lib/admin-auth.functions", () => ({ adminApi: mocks.api, portalApi: m
 import { AdminProvider } from "@/components/admin/core";
 import { PremiumEmojis } from "@/components/admin/premium-emojis";
 
+const ROLE = "admin";
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const writes = () => mocks.api.mock.calls.map(([sent]) => sent.data).filter((data) => data.method !== "GET");
 async function show(role: string) {
@@ -52,7 +53,7 @@ it("selects all, says which are in use, and Unselect used leaves only the unused
   mocks.api.mockImplementation(async ({ data }) => ({ ok: true as const, json: JSON.stringify(data.method === "GET"
     ? { max: 500, shared: true, admin: true, counts_use: true, bot_username: "", admin_tg_id: "", emojis: [100001, 100002, 100003, 100004].map((n) => ({ n, id: String(n), fallback: "🔥", image: "", mine: true, ...(n === 100002 ? { used: 2 } : {}) })) }
     : { ok: true }) }));
-  render(<QueryClientProvider client={new QueryClient()}><AdminProvider connected role="admin" go={vi.fn()}><PremiumEmojis /></AdminProvider></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient()}><AdminProvider connected role={ROLE} go={vi.fn()}><PremiumEmojis /></AdminProvider></QueryClientProvider>);
   fireEvent.click(screen.getByRole("button", { name: "Show saved emojis" }));
   await screen.findByTestId("emoji-library");
   expect(screen.getByTestId("emoji-use").textContent).toMatch(/1 emoji is in use/);

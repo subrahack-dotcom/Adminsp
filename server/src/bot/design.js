@@ -9,7 +9,7 @@ import { DIVIDER, escapeHtml } from './format.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
 import { emojiChoices, emojiHtml, emojiIcon, emojiView, EMOJI_LIMIT_LOW, fetchMissingPictures, loadEmojiPack, pictureCount, removeEmojis, setEmojiChoice, setEmojiMax } from './emojis.js';
 import { emojisIn } from './auto-emojis.js';
-import { alertEmojis } from './alerts.js';
+import { ALERT_DESIGN_KEY, alertDesign, alertDesignView, alertEmojis, withAlertDesign } from './alerts.js';
 import { readSettings, writeSetting } from '../settings.js';
 import { BUTTON_FONT_IDS } from './fonts.js';
 import { productsLayout } from './layout.js';
@@ -235,6 +235,15 @@ export function defaultDesignRoutes(router, pool, audit, fetcher = fetch) {
     await setEmojiChoice(pool, normal, n);
     await audit(pool, req, 'shared_emoji_choice', 'setting', 'emoji_choices', { normal, n });
     res.json({ ok: true, ...(await choices()) });
+  });
+  // Owner's rule (2026-12-30): the main admin designs each alert's message; one design for the alerts of every bot.
+  router.get('/default-design/ctl/alerts/design', async (req, res) => res.json(alertDesignView(await alertDesign(pool))));
+  router.post('/default-design/ctl/alerts/design', async (req, res) => {
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can design the alerts');
+    const { kind, design } = withAlertDesign(await alertDesign(pool), req.body);
+    await writeSetting(pool, ALERT_DESIGN_KEY, design);
+    await audit(pool, req, 'bot_alert_design_save', 'setting', ALERT_DESIGN_KEY, { kind, custom: Boolean(design[kind]) });
+    res.json({ ok: true, ...alertDesignView(design) });
   });
   router.post('/default-design/ctl/emojis/pack', async (req, res) => {
     if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can load an emoji pack');

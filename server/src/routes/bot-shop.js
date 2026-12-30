@@ -7,7 +7,7 @@ import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
 import { publicSettings } from '../settings.js';
 import { audit, idSchema, one } from '../validation.js';
-import { ALERT_KINDS, MAX_ALERT_IDS, alertEmojis, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
+import { ALERT_KINDS, MAX_ALERT_IDS, alertDesign, alertEmojis, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
 import { SCREENS, cleanDesign, defaultDesign, designView } from '../bot/design.js';
 import { botCatalog, productLabel, productRows } from '../bot/catalog.js';
 import { PRODUCT_LAYOUTS } from '../bot/layout.js';
@@ -640,7 +640,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       FROM bot_purchases p WHERE p.bot_id=$1 AND p.status='completed' ORDER BY p.settled_at DESC NULLS LAST LIMIT 1`, [id])).rows[0];
     return p ? { item: p.item, at: p.settled_at, sent: p.sent, old_server: p.old_server === true, note: table === 'bot_admin_alerts' ? '' : p.notice_note } : null;
   };
-  router.get('/ctl/notify', async (req, res) => res.json({ allowed: Boolean(req.bot.notify_allowed), ...savedNotify(req.bot), fields: NOTICE_FIELDS, max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, default_text: DEFAULT_TEXT, can_test_me: true,
+  router.get('/ctl/notify', async (req, res) => res.json({ allowed: Boolean(req.bot.notify_allowed), ...savedNotify(req.bot), fields: NOTICE_FIELDS, max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, default_text: DEFAULT_TEXT, can_test_me: true, emoji_tokens: true,
     ...(req.bot.notify_allowed ? { recent: await recent('bot_purchase_notices', req.bot.id), last_sale: await lastSale('bot_purchase_notices', req.bot.id) } : { recent: [] }) }));
   router.post('/ctl/notify', async (req, res) => {
     if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
@@ -705,8 +705,9 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const to = alertRecipients(req.bot, cfg);
     if (!to.length) throw new ApiError(400, 'Choose who gets the alerts first');
     const failed = [];
+    const sample = sampleAlert(await alertDesign(pool));   // the purchase alert as the admin designed it
     for (const id of to) {
-      try { await tgPremium(pool, fetcher, cfg.token, 'sendMessage', alertMessage(id, `🧪 TEST\n${sampleAlert()}`)); }
+      try { await tgPremium(pool, fetcher, cfg.token, 'sendMessage', alertMessage(id, `🧪 TEST\n${sample}`)); }
       catch (error) {
         failed.push({ id, reason: !(error instanceof TelegramError) || !error.status ? 'Telegram could not be reached' : error.status === 401 || error.status === 404 ? 'Telegram rejected the alert bot token'
           : `Telegram answered: ${error.description.replace(/\s+/g, ' ').slice(0, 120)}` });
@@ -720,7 +721,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
 
   // ---- Broadcast ----
   const lastBroadcast = async id => (await pool.query('SELECT state,total,sent,failed,blocked FROM bot_broadcasts WHERE bot_id=$1 ORDER BY created_at DESC,id LIMIT 1', [id])).rows[0];
-  router.get('/broadcast', async (req, res) => res.json({ ...((await lastBroadcast(req.bot.id)) ?? { state: 'idle', total: 0, sent: 0, failed: 0, blocked: 0 }), max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, can_test: true }));
+  router.get('/broadcast', async (req, res) => res.json({ ...((await lastBroadcast(req.bot.id)) ?? { state: 'idle', total: 0, sent: 0, failed: 0, blocked: 0 }), max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, can_test: true, emoji_tokens: true }));
   const broadcastSchema = z.object({ text: z.string().trim().min(1).max(3500), buttons: z.array(z.unknown()).optional() }).strict();
   // Sends the typed message to the bot admin alone, as a trial; nothing is queued and no customer gets it.
   router.post('/broadcast/test', async (req, res) => {

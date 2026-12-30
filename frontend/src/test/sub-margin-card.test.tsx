@@ -9,15 +9,17 @@ vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/lib/admin-auth.functions", () => ({ adminApi: mocks.api, portalApi: mocks.api }));
 import { AdminProvider } from "@/components/admin/core";
 import { SubMarginCard } from "@/components/user-sub-margin";
+import { isRecord } from "@/lib/json";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+const ROLE = "user";
 function show(margin: unknown) {
   let saved = margin;
   mocks.api.mockImplementation(async ({ data }) => {
-    if (data.method === "PUT") saved = (data.body as { margin: unknown }).margin;
+    if (data.method === "PUT" && isRecord(data.body)) saved = data.body["margin"];
     return { ok: true as const, json: JSON.stringify({ margin: saved }) };
   });
-  render(<QueryClientProvider client={new QueryClient()}><AdminProvider portal connected role="user" go={vi.fn()}><SubMarginCard /></AdminProvider></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient()}><AdminProvider portal connected role={ROLE} go={vi.fn()}><SubMarginCard /></AdminProvider></QueryClientProvider>);
 }
 const writes = () => mocks.api.mock.calls.map(([sent]) => sent.data).filter((data) => data.method !== "GET");
 

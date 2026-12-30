@@ -386,3 +386,30 @@ test('a normal emoji shows as the premium one the main admin chose, in every mes
   await s.say(555000111, { text: '/start' });
   assert.equal(s.fetcher.of('sendMessage').at(-1).body.text, '🔥 Hot keys 🎁');
 });
+
+// Owner's rule (2026-12-30): a bot owner uses the saved premium emojis in his own messages, and the main admin designs each alert.
+test("a saved premium emoji in the owner's broadcast shows as premium, as the normal emoji for a bot Telegram refuses, and the main admin's alert design is saved for every bot", async () => {
+  const s = await shop();
+  await s.say(ADMIN, emojiMessage('111'));
+  const n = (await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body.emojis.find(e => e.id === '111').n;
+  assert.equal((await s.as.get(`${s.base}/broadcast`).expect(200)).body.emoji_tokens, true);
+  await s.as.post(`${s.base}/broadcast/test`, { text: `{e${n}} Sale <today>` }).expect(200);
+  assert.deepEqual(s.fetcher.of('sendMessage').at(-1).body, { chat_id: ADMIN, parse_mode: 'HTML', text: '<tg-emoji emoji-id="111">🔥</tg-emoji> Sale &lt;today&gt;', link_preview_options: { is_disabled: true } });
+  s.fetcher.refuse = body => /tg-emoji/.test(String(body?.text));
+  await s.as.post(`${s.base}/broadcast/test`, { text: `{e${n}} Sale <today>` }).expect(200);
+  assert.deepEqual(s.fetcher.of('sendMessage').at(-1).body, { chat_id: ADMIN, text: '🔥 Sale <today>', link_preview_options: { is_disabled: true } });
+  s.fetcher.refuse = null;
+
+  const DESIGN = '/api/admin/hosted-bots/default-design/ctl/alerts/design';
+  const before = (await s.agent.get(DESIGN).expect(200)).body;
+  assert.equal(before.kinds.length, 9); assert.ok(before.kinds.every(k => !k.custom && k.text === k.default_text));
+  const mine = `{e${n}} NEW USER\n👤 {name} ({user_id})\nTotal: {total}`;
+  const saved = (await write(s.agent, 'post', DESIGN, { kind: 'new_user', text: mine }).expect(200)).body;
+  assert.equal(saved.kinds.find(k => k.id === 'new_user').text, mine);
+  const { alertDesign, alertText } = await import('../src/bot/alerts.js');
+  const design = await alertDesign(s.pool);
+  assert.deepEqual(design, { new_user: mine });
+  assert.equal(alertText('new_user', { tg_user_id: 5, name: 'Tom' }, { total: 3 }, new Date(), design), `{e${n}} NEW USER\n👤 Tom (5)\nTotal: 3`);
+  await write(s.agent, 'post', DESIGN, { kind: 'new_user', text: null }).expect(200);
+  assert.deepEqual(await alertDesign(s.pool), {});
+});

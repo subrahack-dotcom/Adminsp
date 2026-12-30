@@ -86,3 +86,53 @@ test("a design's premium emojis are the ones its texts and its buttons name", ()
   assert.deepEqual([...designNumbers({})], []);
   assert.deepEqual([...designNumbers(null)], []);
 });
+
+// Owner's rule (2026-12-30): the main admin designs each alert's message; an alert he did not design goes out exactly as before.
+test('the standard text of every alert, as the admin edits it, makes the very message the alert had before', async () => {
+  const { ALERT_KINDS, alertText, alertValues, renderAlert, standardAlertText } = await import('../src/bot/alerts.js');
+  const user = { tg_user_id: 5400113187, username: 'buyer', name: 'Asha' }; const at = new Date('2026-12-15T11:54:53Z');
+  const order = { item: 'Drip — 1 Day', price_paise: 2300, paid_by: 'upi', id: '4d5c5a39-1c90-d9d5-aaaa-000000000000' };
+  const events = { deposit: [{ amount_paise: 9600, reference: 'ord_T1' }, { amount_paise: 9600, note: 'WINDOWS KEY (1 Day)' }], topup: [{ amount_paise: 9600, reference: 'ord_T1' }], deposit_expired: [{ amount_paise: 9600, reference: 'ord_T1' }],
+    pay_error: [{ amount_paise: 5000, problem: 'Rejected', detail: 'answered 401' }, { amount_paise: 5000, reference: 'ord_T1', stopped: true }, { amount_paise: 5000, reference: 'ord_T1' }], new_user: [{ total: 118 }],
+    payment: [order, { ...order, note: 'Wallet' }], purchase: [{ ...order, key: 'K-1', order_no: 7 }, { ...order, guild_id: '99' }, { ...order, item: 'No plan', key: 'K-2' }],
+    refund: [{ ...order, reason: 'No key' }, order], pending: [order, { ...order, guild_id: '99', reason: 'Waiting' }] };
+  for (const { id } of ALERT_KINDS) for (const d of events[id]) for (const who of [user, { tg_user_id: 1 }])
+    assert.equal(renderAlert(standardAlertText(id), alertValues(id, who, d, at)), alertText(id, who, d, at), `${id} ${JSON.stringify(d)}`);
+});
+test("an alert the admin designed carries his words, emojis and saved premium emojis; a line whose value this event does not have is left out", async () => {
+  const { alertDesignView, alertText, withAlertDesign } = await import('../src/bot/alerts.js');
+  const user = { tg_user_id: 9, username: 'a', name: 'Tom' }; const at = new Date('2026-12-15T11:54:53Z');
+  const mine = '{e100002} SOLD\n💎 {name} bought {product}\n🛡 Guild: {guild_id}\n🔑 {key}\n{shop} {e7}';
+  const { design } = withAlertDesign({}, { kind: 'purchase', text: `  ${mine}\r\n` });
+  assert.deepEqual(design, { purchase: mine });
+  assert.equal(alertText('purchase', user, { item: 'Drip — 1 Day', price_paise: 2300, id: 'abc', key: 'K-1' }, at, design), '{e100002} SOLD\n💎 Tom bought DRIP\n🔑 K-1\n{shop} {e7}');
+  assert.equal(alertText('purchase', user, { item: 'Drip — 1 Day', price_paise: 2300, id: 'abc', guild_id: '55' }, at, design), '{e100002} SOLD\n💎 Tom bought DRIP\n🛡 Guild: 55\n{shop} {e7}');
+  // Another alert keeps its standard message, and the page shows which one is the admin's own.
+  assert.match(alertText('new_user', user, { total: 3 }, at, design), /^🚨 NEW USER ALERT\n/);
+  const view = alertDesignView(design);
+  assert.deepEqual(view.kinds.map(k => k.custom), view.kinds.map(k => k.id === 'purchase'));
+  assert.equal(view.kinds.find(k => k.id === 'purchase').text, mine);
+  // The standard text typed back, or null, puts the standard alert back; an empty or overlong text is refused.
+  const standard = view.kinds.find(k => k.id === 'purchase').default_text;
+  assert.deepEqual(withAlertDesign(design, { kind: 'purchase', text: standard }).design, {});
+  assert.deepEqual(withAlertDesign(design, { kind: 'purchase', text: null }).design, {});
+  assert.throws(() => withAlertDesign({}, { kind: 'purchase', text: '   ' }), /Write the alert message first/);
+  assert.throws(() => withAlertDesign({}, { kind: 'purchase', text: 'x'.repeat(1501) }), /at most 1500/);
+  assert.throws(() => withAlertDesign({}, { kind: 'nope', text: 'x' }));
+});
+test('a saved premium emoji written as {e<n>} in a plain message shows as that emoji, and as its normal emoji for a bot Telegram refuses', async () => {
+  const { tokenBodies, tokenNumbers } = await import('../src/bot/auto-emojis.js');
+  const saved = new Map([[100002, { id: '777', fallback: '💎' }]]);
+  const body = { chat_id: 1, text: '{e100002} Sale <today> & {e5} more {e100002}' };
+  assert.deepEqual(tokenNumbers(body, 'sendMessage'), [5, 100002]);
+  const { rich, plain } = tokenBodies(body, saved);
+  assert.deepEqual(rich, { chat_id: 1, parse_mode: 'HTML', text: `${P('777', '💎')} Sale &lt;today&gt; &amp;  more ${P('777', '💎')}` });
+  assert.deepEqual(plain, { chat_id: 1, text: '💎 Sale <today> &  more 💎' });
+  // The admin's own choice for a normal emoji is still put in afterwards, and never inside the emoji just placed.
+  assert.equal(premiumEverywhere(rich, new Map([['💎', '111']]), { method: 'sendMessage' }), rich);
+  // A message that is formatted already, or of a method that shows no formatting, is left as it is.
+  assert.deepEqual(tokenNumbers({ text: '{e1}', parse_mode: 'HTML' }, 'sendMessage'), []);
+  assert.deepEqual(tokenNumbers({ text: '{e1}', entities: [] }, 'sendMessage'), []);
+  assert.deepEqual(tokenNumbers({ text: '{e1}' }, 'answerCallbackQuery'), []);
+  assert.deepEqual(tokenNumbers({ caption: 'Photo {e3}' }, 'sendPhoto'), [3]);
+});

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Ic } from "@/components/icon";
 import { EmojisCard, type EmojiRemoval } from "@/components/hosting/bot-emojis";
 import { Busy, useShopAction } from "@/components/hosting/shared";
+import { AlertDesign } from "./alert-design";
 import { EmojiDesign } from "./emoji-design";
 import { Ei, SaveSwitches, useAdmin, useAdminQuery, useSwitches } from "./core";
 
@@ -112,6 +113,7 @@ export function PremiumEmojis() {
       </div> : null}
     </div> : null}
     <EmojiDesign />
+    <AlertDesign />
     <button type="button" className="ib" aria-expanded={open} style={{ marginBottom: 10 }} onClick={() => setOpen(!open)}>{open ? "Hide saved emojis" : "Show saved emojis"}</button>
     {open ? <EmojisCard base={BASE} adminOnly {...(role === "admin" ? { removal } : {})} /> : null}
     <SaveSwitches switches={marks} />

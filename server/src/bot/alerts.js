@@ -78,7 +78,9 @@ export const PENDING_REASON = 'Supplier delayed / manual review required';
  * The text of one alert. `d` holds what happened:
  * deposit/topup/deposit_expired { amount_paise, reference, note } · pay_error { amount_paise, problem, detail, reference, note } · new_user { total } · payment/purchase/refund/pending { item, price_paise, paid_by, id, order_no (delivered only), key, guild_id } · refund/pending also { reason } · payment also { note } for a payment that is not a plan.
  */
-export function alertText(kind, user, d = {}, at = new Date()) {
+export function alertText(kind, user, d = {}, at = new Date(), design = null) {
+  const own = design?.[kind];
+  if (typeof own === 'string' && own.trim()) return renderAlert(own, alertValues(kind, user, d, at));
   const who = [`👤 User Id: ${user?.tg_user_id ?? '-'}`, `👤 User Name: ${user?.username ? `@${user.username}` : '-'}`, `👤 Name: ${String(user?.name || '-').slice(0, 80)}`];
   const item = String(d.item ?? ''); const cut = item.lastIndexOf(' — ');
   const product = (cut < 0 ? item : item.slice(0, cut)).slice(0, 200); const plan = cut < 0 ? '' : item.slice(cut + 3).slice(0, 80);
@@ -104,6 +106,98 @@ export function alertText(kind, user, d = {}, at = new Date()) {
     default: return '';
   }
 }
+
+// Owner's rule (2026-12-30): the main admin designs each alert's message himself (Admin → Telegram bots → Alert design): the words,
+// the emojis and, as {e<n>}, the saved premium emoji he wants at a place. An alert he did not design goes out exactly as written above.
+const DESIGN_KEY = 'alert_design';
+export const MAX_ALERT_TEXT = 1500;
+const UPI_KINDS = ['deposit', 'topup', 'deposit_expired'];
+const WHO = ['user_id', 'username', 'name'];
+const ORDER = ['product', 'validity', 'amount', 'paid_by'];
+/** The {words} the admin may write in each alert; each is replaced with the real value when the alert is made. */
+export const ALERT_FIELDS = {
+  deposit: [...WHO, 'amount', 'reference', 'for', 'time'], topup: [...WHO, 'amount', 'reference', 'for', 'time'], deposit_expired: [...WHO, 'amount', 'reference', 'for', 'time'],
+  pay_error: [...WHO, 'amount', 'reference', 'for', 'problem', 'details', 'status', 'time'], new_user: [...WHO, 'total', 'time'],
+  payment: [...WHO, 'amount', 'paid_by', 'reference', 'for', 'time'], purchase: [...WHO, ...ORDER, 'key', 'guild_id', 'order_no', 'order_id', 'time'],
+  refund: [...WHO, 'product', 'validity', 'amount', 'order_id', 'reason', 'time'], pending: [...WHO, ...ORDER, 'guild_id', 'order_id', 'reason', 'time'],
+};
+export const ALERT_FIELD_HELP = { user_id: "the customer's Telegram ID", username: "the customer's @username", name: "the customer's name", amount: 'the amount of money', reference: 'the payment reference',
+  for: 'what the payment is for', problem: 'what went wrong', details: 'what the gateway answered', status: 'what happens with the payment now', total: 'how many users the bot has', paid_by: 'Wallet or UPI',
+  product: 'the product', validity: 'the plan', key: 'the key that was delivered', guild_id: 'the Guild ID of a guild order', order_no: 'the order number', order_id: 'the order ID', reason: 'why it is waiting or was refunded', time: 'date and time' };
+/** The real values of one alert. A value that does not apply is '', and a line that names it is left out. */
+export function alertValues(kind, user, d = {}, at = new Date()) {
+  const item = String(d.item ?? ''); const cut = item.lastIndexOf(' — ');
+  const upi = UPI_KINDS.includes(kind);
+  return {
+    user_id: String(user?.tg_user_id ?? '-'), username: user?.username ? `@${user.username}` : '-', name: String(user?.name || '-').slice(0, 80),
+    amount: rupees(upi || kind === 'pay_error' ? d.amount_paise : d.price_paise), paid_by: upi ? 'UPI' : PAID_BY[d.paid_by] ?? 'Wallet',
+    reference: kind === 'payment' ? orderRef(d.id) : kind === 'pay_error' ? String(d.reference || '') : String(d.reference ?? '-'),
+    for: kind === 'payment' ? String(d.note || '').slice(0, 80) : String(d.note || 'Wallet top-up').slice(0, 120),
+    problem: String(d.problem || 'The payment could not be started').slice(0, 300), details: String(d.detail || '').slice(0, 300),
+    status: d.stopped ? 'Automatic checking stopped, settle by hand' : d.reference ? 'Payment still open, could not be checked' : 'Payment not started',
+    total: String(Number(d.total ?? 0)), product: (cut < 0 ? item : item.slice(0, cut)).slice(0, 200).toUpperCase(), validity: cut < 0 ? '' : item.slice(cut + 3).slice(0, 80),
+    key: d.guild_id ? '' : String(d.key ?? '').slice(0, 600), guild_id: String(d.guild_id || ''), order_no: d.order_no ? `#${d.order_no}` : '', order_id: orderRef(d.id),
+    reason: String(d.reason || (kind === 'pending' ? PENDING_REASON : '')).slice(0, 200), time: istStamp(at),
+  };
+}
+/** The admin's text with the real values in it. A line that names a value this event does not have is left out; another {word} stays as typed. */
+export function renderAlert(template, values) {
+  return String(template).split('\n').flatMap(line => {
+    let empty = false;
+    const filled = line.replace(/\{(\w+)\}/g, (all, key) => { if (!Object.hasOwn(values, key)) return all; if (values[key] === '') empty = true; return values[key]; });
+    return empty ? [] : [filled];
+  }).join('\n').slice(0, 2500);
+}
+const HEAD = ['👤 User Id: {user_id}', '👤 User Name: {username}', '👤 Name: {name}'];
+const page = (title, lines) => [title, ALERT_LINE, ...HEAD, ...lines, '🕒 {time}', ALERT_LINE].join('\n');
+const UPI_LINES = ['💰 Amount: {amount}', '🚫 Paid by: UPI', '🆔 Reference: {reference}', '📝 For: {for}'];
+const STANDARD = {
+  deposit: page('🚨 NEW DEPOSIT ALERT', [...UPI_LINES, '⏳ Status: Awaiting payment verification']),
+  topup: page('🚨 NEW WALLET TOP-UP SUCCESS ALERT', [...UPI_LINES, '🎉 Status: Payment Verified']),
+  deposit_expired: page('⌛ PAYMENT EXPIRED ALERT', [...UPI_LINES, '❌ Status: Not paid in time, nothing was charged']),
+  pay_error: page('⚠️ PAYMENT PROBLEM ALERT', ['💰 Amount: {amount}', '🆔 Reference: {reference}', '📝 For: {for}', '❌ Problem: {problem}', '🔎 Details: {details}', '⏳ Status: {status}']),
+  new_user: page('🚨 NEW USER ALERT', ['', '✏️ Total Bot Users: {total}']),
+  payment: page('🚨 NEW PAYMENT SUCCESS ALERT', ['💰 Amount: {amount}', '🚫 Paid by: {paid_by}', '🆔 Reference: {reference}', '📝 For: {for}', '🎉 Status: Payment Verified']),
+  purchase: page('✉️ NEW PURCHASE SUCCESS ALERT', ['✅ Product: {product}', '⏱ Validity: {validity}', '💰 Paid: {amount}', '🚫 Paid by: {paid_by}', '🛡 Guild ID: {guild_id}', '🔑 Key Issued: {key}', '🔢 Order No: {order_no}', '🆔 Order ID: {order_id}']),
+  refund: page('⚠️ ORDER REFUNDED ALERT', ['❌ Product: {product}', '⏱ Validity: {validity}', '💰 Refunded: {amount}', '↩️ Returned to: Wallet', '🆔 Order ID: {order_id}', '📝 Reason: {reason}']),
+  pending: page('⏳ ORDER PENDING ALERT', ['📦 Product: {product}', '⏱ Validity: {validity}', '💰 Paid: {amount}', '🚫 Paid by: {paid_by}', '🛡 Guild ID: {guild_id}', '🆔 Order ID: {order_id}', '⚠️ Pending Reason: {reason}']),
+};
+/** The standard message of one alert, written the way the admin edits it. */
+export const standardAlertText = kind => STANDARD[kind] ?? '';
+// A made-up event of each kind, for the preview on the website.
+const SAMPLE_USER = { tg_user_id: 5400113187, username: 'sample_user', name: 'Sample Buyer' };
+const SAMPLE_ORDER = { item: 'Sample Product — 1 Day', price_paise: 2300, paid_by: 'wallet', id: '4d5c5a39-1c90-d9d5-0000-000000000000' };
+const SAMPLE_PAY = { amount_paise: 9600, reference: 'ord_SAMPLE1', note: 'Wallet top-up' };
+const SAMPLES = { deposit: SAMPLE_PAY, topup: SAMPLE_PAY, deposit_expired: SAMPLE_PAY, pay_error: { ...SAMPLE_PAY, problem: 'The gateway did not answer', detail: 'timeout' }, new_user: { total: 128 },
+  payment: { ...SAMPLE_ORDER, paid_by: 'upi', note: 'Sample Product — 1 Day' }, purchase: { ...SAMPLE_ORDER, key: 'SAMPLE-KEY-1234', order_no: 57 }, refund: { ...SAMPLE_ORDER, reason: 'Supplier had no key' }, pending: SAMPLE_ORDER };
+
+/** The alerts the main admin designed: { <kind>: text }. Empty when none, and when it cannot be read: an alert must still go out. */
+export async function alertDesign(db) {
+  try {
+    const row = (await db.query('SELECT value FROM settings WHERE key=$1', [DESIGN_KEY])).rows[0];
+    const saved = (typeof row?.value === 'string' ? JSON.parse(row.value) : row?.value)?.v;
+    return saved && typeof saved === 'object' ? Object.fromEntries(KIND_IDS.filter(id => typeof saved[id] === 'string' && saved[id].trim()).map(id => [id, saved[id]])) : {};
+  } catch { return {}; }
+}
+/** Everything the Alert design page shows: each alert as it is sent now, its standard text, its {words} and a made-up value for each. */
+export function alertDesignView(design) {
+  return { max_text: MAX_ALERT_TEXT, emoji_tokens: true, kinds: ALERT_KINDS.map(k => {
+    const sample = alertValues(k.id, SAMPLE_USER, SAMPLES[k.id]);
+    return { id: k.id, label: k.label, text: design[k.id] ?? STANDARD[k.id], custom: Boolean(design[k.id]), default_text: STANDARD[k.id],
+      fields: ALERT_FIELDS[k.id].map(key => ({ key, help: ALERT_FIELD_HELP[key], sample: sample[key] })) };
+  }) };
+}
+/** Checks one alert the admin wrote and returns the whole design with it in; `text` null puts the standard alert back. */
+export function withAlertDesign(design, input) {
+  const { kind, text } = z.object({ kind: z.enum(KIND_IDS), text: z.string().max(MAX_ALERT_TEXT * 2).nullable() }).strict().parse(input);
+  const next = { ...design }; delete next[kind];
+  const clean = String(text ?? '').replace(/\r\n?/g, '\n').trim();
+  if (text === null || clean === STANDARD[kind]) return { kind, design: next };
+  if (!clean) throw new ApiError(400, 'Write the alert message first, or press Back to standard');
+  if (clean.length > MAX_ALERT_TEXT) throw new ApiError(400, `An alert can have at most ${MAX_ALERT_TEXT} characters`);
+  return { kind, design: { ...next, [kind]: clean } };
+}
+export const ALERT_DESIGN_KEY = DESIGN_KEY;
 /**
  * Why real events are not reported with these saved settings, in the owner's words, or '' when they are.
  * The Send test button works with the token alone, so a test that arrives does not show that alerts are switched on.
@@ -115,8 +209,8 @@ export function alertsOffReason(bot, cfg = savedAlerts(bot)) {
   return '';
 }
 /** A made-up alert for the Send test button. */
-export const sampleAlert = () => alertText('purchase', { tg_user_id: 5400113187, username: 'sample_user', name: 'Sample Buyer' },
-  { item: 'Sample Product — 1 Day', price_paise: 2300, paid_by: 'wallet', id: '4d5c5a39-1c90-d9d5-0000-000000000000', key: 'SAMPLE-KEY-1234' });
+export const sampleAlert = (design = null) => alertText('purchase', { tg_user_id: 5400113187, username: 'sample_user', name: 'Sample Buyer' },
+  { item: 'Sample Product — 1 Day', price_paise: 2300, paid_by: 'wallet', id: '4d5c5a39-1c90-d9d5-0000-000000000000', key: 'SAMPLE-KEY-1234' }, new Date(), design);
 
 /** Every kind of alert written out once, so the emojis alerts use can be read from the real texts. */
 export const alertEmojis = () => KIND_IDS.flatMap(kind => [{}, { guild_id: '1' }].map(more => alertText(kind, { tg_user_id: 1, username: 'u', name: 'n' },
@@ -142,7 +236,7 @@ export async function queueAlert(db, botId, kind, ref, tgUserId, data = {}) {
     if (!cfg.on || !cfg.token || !cfg.events[kind] || !alertRecipients(bot, cfg).length) return 0;
     const user = (await db.query('SELECT tg_user_id,name,username FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, tgUserId])).rows[0] ?? { tg_user_id: tgUserId };
     if (kind === 'new_user') data = { ...data, total: Number((await db.query('SELECT count(*) AS n FROM bot_users WHERE bot_id=$1', [bot.id])).rows[0].n) };
-    const body = alertText(kind, user, data);
+    const body = alertText(kind, user, data, new Date(), await alertDesign(db));
     if (!body) return 0;
     const added = (await db.query('INSERT INTO bot_admin_alerts(id,bot_id,kind,ref,body) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(bot_id,kind,ref) DO NOTHING', [randomUUID(), bot.id, kind, String(ref), body])).rowCount;
     if (added) fresh = true;

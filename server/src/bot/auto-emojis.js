@@ -110,17 +110,56 @@ export function premiumEverywhere(body, book, { icons = true, method = '' } = {}
   return out;
 }
 
+// Owner's rule (2026-12-30): a bot owner may put any saved premium emoji into a message he writes himself (a broadcast, the purchase
+// message), and the main admin into an alert he designs. It is written as {e<n>}, the emoji's short number, exactly as in a design.
+// Such a message is plain text, so it is escaped first and reads the same; without Telegram Premium the normal emoji shows instead.
+const TOKEN = /\{e(\d{1,6})\}/g;
+const tokenBooks = new Map();   // "<bot id>:<numbers>" -> { at, book }
+/** The saved emojis a text names, by short number: the shared list, and this bot's own older numbers. Map<n, { id, fallback }>. */
+export async function tokenBook(pool, botId, numbers) {
+  const at = `${botId ?? ''}:${numbers.join(',')}`;
+  const have = tokenBooks.get(at);
+  if (have && have.pool === pool && Date.now() - have.at < TTL_MS) return have.book;
+  const rows = (await pool.query('SELECT n,emoji_id,fallback FROM shared_emojis WHERE n=ANY($2::int[]) UNION ALL SELECT n,emoji_id,fallback FROM bot_emojis WHERE bot_id=$1 AND n=ANY($2::int[])', [botId, numbers])).rows;
+  const book = new Map(rows.map(r => [Number(r.n), { id: r.emoji_id, fallback: r.fallback || '⭐' }]));
+  if (tokenBooks.size > 200) tokenBooks.clear();
+  tokenBooks.set(at, { pool, at: Date.now(), book });
+  return book;
+}
+const typedFields = body => [['text', 'entities'], ['caption', 'caption_entities']].filter(([field]) => typeof body?.[field] === 'string');
+/** The short numbers a plain-text message names as {e<n>}; none for a message that is formatted already, or of a method that takes no formatting. */
+export function tokenNumbers(body, method) {
+  if (!FORMATTED.has(method) || body?.parse_mode || typedFields(body).some(([, marks]) => body[marks])) return [];
+  return [...new Set(typedFields(body).flatMap(([field]) => [...body[field].matchAll(TOKEN)].map(m => Number(m[1]))))].sort((a, b) => a - b);
+}
+/**
+ * A plain-text message that names saved emojis, twice: `rich` shows each as the premium emoji (as HTML, everything else escaped),
+ * `plain` shows the normal emoji that stands in for it, for a bot Telegram refuses. A number that is not saved shows nothing.
+ */
+export function tokenBodies(body, book) {
+  const rich = { ...body, parse_mode: 'HTML' }; const plain = { ...body };
+  for (const [field] of typedFields(body)) {
+    rich[field] = escapeHtml(body[field]).replace(TOKEN, (all, n) => { const e = book.get(Number(n)); return e ? `<tg-emoji emoji-id="${e.id}">${escapeHtml(e.fallback)}</tg-emoji>` : ''; });
+    plain[field] = body[field].replace(TOKEN, (all, n) => book.get(Number(n))?.fallback ?? '');
+  }
+  return { rich, plain };
+}
+
 /**
  * Sends one Bot API request with premium emojis put in, and the untouched request as the fallback when Telegram refuses it.
  * Every message a bot sends goes through here: the shop bot's own (runtime.js `call`), an admin alert through the owner's alert
- * bot, and a trial message from the website. `botId` remembers a bot Telegram refused premium button icons for.
+ * bot, and a trial message from the website. `botId` remembers a bot Telegram refused premium button icons for, and names the bot
+ * whose own older emoji numbers a {e<n>} may mean.
  */
 export async function tgPremium(pool, fetcher, token, method, body, { botId = null } = {}) {
   const has = typeof body?.text === 'string' || typeof body?.caption === 'string' || Array.isArray(body?.reply_markup?.inline_keyboard);
   if (!has) return tg(fetcher, token, method, body);
-  // The emoji list not being readable must never stop a message.
+  // The emojis its writer named as {e<n>} first. The emoji list not being readable must never stop a message.
+  const numbers = tokenNumbers(body, method);
+  const named = numbers.length ? tokenBodies(body, await tokenBook(pool, botId, numbers).catch(() => new Map())) : null;
+  const safe = named?.plain ?? body;
   const book = await premiumBook(pool).catch(() => null);
-  const rich = premiumEverywhere(body, book, { icons: botId === null || !iconsBlocked(botId), method });
-  if (rich === body) return tg(fetcher, token, method, body);
-  return tg(fetcher, token, method, rich, { fallback: body, onFallback: () => { if (botId !== null) blockIcons(botId); } });
+  const rich = premiumEverywhere(named?.rich ?? body, book, { icons: botId === null || !iconsBlocked(botId), method });
+  if (rich === safe) return tg(fetcher, token, method, safe);
+  return tg(fetcher, token, method, rich, { fallback: safe, onFallback: () => { if (botId !== null) blockIcons(botId); } });
 }

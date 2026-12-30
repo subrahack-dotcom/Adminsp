@@ -170,7 +170,9 @@ async function broadcastTyped(ctx, text) {
   return send(ctx, [header('📣', 'CONFIRM BROADCAST'), `👥 Goes to <b>${await audience(ctx)}</b> customers.`, '', escapeHtml(preview)].join('\n'), CONFIRM_KEYS);
 }
 /** Whether a message the admin sent while the bot waits for a broadcast is something to copy to every customer (anything but typed text). */
-export const isBroadcastMedia = (waiting, msg) => waiting === 'adm_bc' && !msg?.text && Number.isInteger(msg?.message_id);
+// A typed text that carries premium emojis is copied too (owner's rule, 2026-12-30): typed text is kept as plain letters, which would lose them.
+const hasPremium = msg => Array.isArray(msg?.entities) && msg.entities.some(e => e?.type === 'custom_emoji');
+export const isBroadcastMedia = (waiting, msg) => waiting === 'adm_bc' && (!msg?.text || hasPremium(msg)) && Number.isInteger(msg?.message_id);
 // A photo, video, file or forwarded message: customers get a copy of this very message, caption included, without a "forwarded from" line.
 export async function broadcastMedia(ctx, msg) {
   await savePending(ctx, { adm_broadcast_copy: { chat: ctx.chatId, message: msg.message_id } });
