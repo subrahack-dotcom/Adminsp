@@ -7,7 +7,11 @@ export type OwnPlan = { id: string; label: string; price: number; stock: number;
 export type OwnProduct = { id: string; name: string; hidden?: boolean; plans: OwnPlan[] };
 // bulk and dup_alert come from a server that knows "Add many plans" and the Duplicate alert switch; key_history from one that knows
 // "Your stock" (View keys with the sold keys, and keys of your own on a plan from the shop). An older server sends none of them.
-export type OwnData = { limits?: OwnLimits; bulk?: boolean; dup_alert?: boolean; key_history?: boolean; products: OwnProduct[] };
+/** Saved keys whose plan is not on the bot's list now (deleted, switched off or loaded again in the shop). label is empty when only the product name is known. */
+export type StrayStock = { id: string; product: string; label: string; stock: number };
+export const strayTitle = (s: Pick<StrayStock, "product" | "label">): string => (s.label ? `${s.product} — ${s.label}` : s.product);
+// stray comes from a server that finds such keys; an older server sends none.
+export type OwnData = { stray?: StrayStock[]; limits?: OwnLimits; bulk?: boolean; dup_alert?: boolean; key_history?: boolean; products: OwnProduct[] };
 /** A key the Duplicate alert stopped: kind "stock" = the bot already holds it (sold or unsold), "list" = typed more than once. */
 export type Duplicate = { key: string; kind: "stock" | "list"; where: string };
 export type NewPlan = { label: string; price: number; reseller_price: number };

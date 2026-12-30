@@ -38,12 +38,15 @@ try {
   const sweepBots = async () => {
     if (sweeping && Date.now() - sweeping < 120000) return;
     const mine = sweeping = Date.now();
-    try { await bots.sweep(); } catch (error) { console.error(`Bot check failed (${describeDbError(error)})`); } finally { if (sweeping === mine) sweeping = 0; }
+    try { await bots.sweep({ waitBroadcasts: false }); } catch (error) { console.error(`Bot check failed (${describeDbError(error)})`); } finally { if (sweeping === mine) sweeping = 0; }
   };
   if (!bots.enabled) console.error('Hosted bots cannot start: set PUBLIC_URL to this server\'s https address');
   void sweepBots();
   const botTimer = setInterval(sweepBots, 20000);
   botTimer.unref();
+  // A broadcast starts within a few seconds of being queued and runs beside everything else; one already going out is left alone.
+  const broadcastTimer = setInterval(() => { if (bots.enabled) bots.broadcasts().catch(error => console.error(`Broadcast check failed (${describeDbError(error)})`)); }, 3000);
+  broadcastTimer.unref();
   // Waiting QR payments are checked every second, so a customer gets the key right after paying. Only the checks are waited for:
   // a key that takes long to arrive never delays the next round.
   let paying = 0;
@@ -97,7 +100,7 @@ try {
   pushTimer.unref();
   let stopping = false;
   const shutdown = () => {
-    if (stopping) return; stopping = true; clearInterval(cleanup); clearInterval(botTimer); clearInterval(payTimer); clearInterval(webPayTimer); clearInterval(loadTimer); clearInterval(newsTimer); clearInterval(pushTimer);
+    if (stopping) return; stopping = true; clearInterval(cleanup); clearInterval(botTimer); clearInterval(broadcastTimer); clearInterval(payTimer); clearInterval(webPayTimer); clearInterval(loadTimer); clearInterval(newsTimer); clearInterval(pushTimer);
     const timeout = setTimeout(() => process.exit(1), 10000); timeout.unref();
     server.close(async () => { await pool.end(); clearTimeout(timeout); process.exit(0); });
   };

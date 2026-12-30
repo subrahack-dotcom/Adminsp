@@ -8,8 +8,8 @@ import { pricing } from '../pricing.js';
 import { publicSettings } from '../settings.js';
 import { audit, idSchema, one } from '../validation.js';
 import { ALERT_KINDS, MAX_ALERT_IDS, alertDesign, alertEmojis, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
-import { SCREENS, cleanDesign, defaultDesign, designView } from '../bot/design.js';
-import { botCatalog, productLabel, productRows } from '../bot/catalog.js';
+import { DESIGN_COLORS, MAX_LABEL, SCREENS, cleanDesign, defaultDesign, designView } from '../bot/design.js';
+import { botCatalog, productLabel, productRows, shownColor, shownName } from '../bot/catalog.js';
 import { PRODUCT_LAYOUTS } from '../bot/layout.js';
 import { BUTTON_FONTS, BUTTON_FONT_IDS } from '../bot/fonts.js';
 import { emojiView } from '../bot/emojis.js';
@@ -166,7 +166,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     // Your stock: the unsold keys the bot owner uploaded for a plan from the shop (an own plan already carries its count).
     const mine = new Map((await pool.query('SELECT plan_id,count(*) AS n FROM bot_own_keys WHERE bot_id=$1 AND purchase_id IS NULL GROUP BY plan_id', [bot.id])).rows.map(r => [r.plan_id, Number(r.n)]));
     const move = pl => (pl.own ? '' : priceMove(paiseOf(pl), prices.get(pl.id)?.loaded_cost_paise));
-    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: p.name, own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden), fresh: Boolean(f?.is_new),
+    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: shownName(f, p), shop_name: p.name, color: shownColor(f), own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden), fresh: Boolean(f?.is_new),
       plans: p.plans.map(pl => { const set = livePrices(prices.get(pl.id), floorPaise(pl, settings.inr_per_usd)); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price, change: move(pl),
         // The owner's margins; their own uploaded products have no cost and send none (a plain price is typed for them).
         ...(pl.own ? {} : { margin: set?.margin ?? null, reseller_margin: set?.reseller_margin ?? null }),
@@ -275,7 +275,8 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
 
   // ---- Products ----
   // key_history: this server has "Your stock" on every plan that delivers a key (own-stock.js).
-  router.get('/ctl/products', async (req, res) => res.json({ key_history: true, products: await shop(req.bot) }));
+  // product_look: this server lets a bot owner rename and recolour a product in their own bot (the look route below).
+  router.get('/ctl/products', async (req, res) => res.json({ key_history: true, product_look: { max_name: MAX_LABEL, colors: DESIGN_COLORS }, products: await shop(req.bot) }));
   // Load products: every plan not on sale yet goes on sale at the default bot price of the API in use.
   // Owner's rule 2026-12-25: a plan already on sale keeps the bot owner's own user and reseller price (only lifted to their cost when it fell below it).
   // Per-customer prices are the bot owner's own and stay.
@@ -368,6 +369,19 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     await pool.query(`INSERT INTO bot_products(bot_id,product_id,emoji_id) VALUES ($1,$2,$3)
       ON CONFLICT(bot_id,product_id) DO UPDATE SET emoji_id=EXCLUDED.emoji_id`, [req.bot.id, pid, storedEmoji(emoji_id)]);
     res.json({ ok: true });
+  });
+  // The bot owner's own name and button colour for a product, in this bot only. Nothing of the shop's product is written: it is still
+  // found by its id, so a Load, an auto load, the margins and every order work the same. An empty name (or the shop's own) puts the shop's name back.
+  router.post('/ctl/products/:pid/look', async (req, res) => {
+    const pid = idSchema.parse(req.params.pid);
+    const input = z.object({ name: z.string().trim().max(MAX_LABEL).regex(/^[^\r\n]*$/, 'A name is one line').optional(), color: z.enum(DESIGN_COLORS).optional() }).strict().parse(req.body);
+    const product = (await shopCatalog(pool, req.bot)).find(p => p.id === pid);
+    if (!product) throw new ApiError(404, 'This product is not in your shop');
+    const name = input.name === undefined ? null : (input.name === product.name ? '' : input.name);
+    await pool.query(`INSERT INTO bot_products(bot_id,product_id,display_name,color) VALUES ($1,$2,COALESCE($3,''),COALESCE($4,''))
+      ON CONFLICT(bot_id,product_id) DO UPDATE SET display_name=COALESCE($3,bot_products.display_name),color=COALESCE($4,bot_products.color)`,
+      [req.bot.id, pid, name, input.color ?? null]);
+    res.json({ ok: true, name: name || product.name, shop_name: product.name });
   });
   router.post('/ctl/products/:pid/flags', async (req, res) => {
     const pid = idSchema.parse(req.params.pid);

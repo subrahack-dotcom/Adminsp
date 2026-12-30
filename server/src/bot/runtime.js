@@ -21,9 +21,14 @@ export function publicUrl(env) {
 const safeEqual = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const CHECKS_AT_ONCE = 10;   // payments asked about at the same time
+// A broadcast goes out this many messages at the same time, once a second: Telegram lets one bot send about 30 messages a second,
+// and the rest is left for the bot's own answers to customers. Each bot has this speed for itself.
+const BROADCAST_AT_ONCE = 25;
+const BROADCAST_TRIES = 4;   // a message Telegram put off ("too many requests") is sent again after the rest it asked for
+const restSeconds = error => { const m = /retry after (\d+)/i.exec(error.description); return m ? Math.min(Number(m[1]), 60) : 1; };
 const NO_ADDRESS = 'The server has no public address yet; ask the admin';
 
-export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pause = 1100 }) {
+export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pause = 1000 }) {
   const spinDelay = Number(env.SPIN_DELAY_MS ?? 2000) || 0;   // how long "Spinning...." stays on screen
   const base = publicUrl(env);
   const urlFor = bot => (base ? `${base}/api/telegram/${bot.id}` : '');
@@ -107,23 +112,34 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       const bot = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1 AND running=true', [job.bot_id])).rows[0];
       if (!bot) return;
       let cursor = job.cursor_id;
-      for (;;) {
-        const users = (await pool.query('SELECT tg_user_id FROM bot_users WHERE bot_id=$1 AND is_banned=false AND tg_user_id>$2 ORDER BY tg_user_id LIMIT 25', [bot.id, cursor])).rows;
-        if (!users.length) break;
-        let sent = 0; let failed = 0; let blocked = 0;
-        for (const u of users) {
+      // Telegram said "too many requests": every message of this broadcast rests until then, and the one it refused is sent again.
+      let hold = 0;
+      const sendTo = async u => {
+        for (let tries = 1; ; tries++) {
+          if (hold > Date.now()) await wait(hold - Date.now());
           try {
             // A photo, video or file broadcast is a copy of the message the bot admin sent; a text broadcast is sent as text.
             if (job.copy_message_id) await call(bot, 'copyMessage', { chat_id: Number(u.tg_user_id), from_chat_id: Number(job.copy_chat_id), message_id: Number(job.copy_message_id) });
             else await call(bot, 'sendMessage', { chat_id: Number(u.tg_user_id), text: job.body, ...(job.buttons?.length ? { reply_markup: { inline_keyboard: [job.buttons] } } : {}) });
-            sent += 1;
+            return 'sent';
+          } catch (error) {
+            if (error instanceof TelegramError && error.status === 403) return 'blocked';
+            if (!(error instanceof TelegramError && error.status === 429) || tries >= BROADCAST_TRIES) return 'failed';
+            hold = Math.max(hold, Date.now() + restSeconds(error) * 1000);
           }
-          catch (error) { if (error instanceof TelegramError && error.status === 403) blocked += 1; else failed += 1; }
         }
+      };
+      for (;;) {
+        const started = Date.now();
+        const users = (await pool.query('SELECT tg_user_id FROM bot_users WHERE bot_id=$1 AND is_banned=false AND tg_user_id>$2 ORDER BY tg_user_id LIMIT $3', [bot.id, cursor, BROADCAST_AT_ONCE])).rows;
+        if (!users.length) break;
+        // The whole group goes out together instead of one after another: that is what makes a big list take minutes, not half an hour.
+        const done = await Promise.all(users.map(sendTo));
+        const count = what => done.filter(d => d === what).length;
         cursor = users.at(-1).tg_user_id;
-        await pool.query('UPDATE bot_broadcasts SET sent=sent+$2,failed=failed+$3,blocked=blocked+$4,cursor_id=$5 WHERE id=$1', [job.id, sent, failed, blocked, cursor]);
-        if (users.length < 25) break;
-        await wait(pause);   // stay under Telegram's sending limit
+        await pool.query('UPDATE bot_broadcasts SET sent=sent+$2,failed=failed+$3,blocked=blocked+$4,cursor_id=$5 WHERE id=$1', [job.id, count('sent'), count('failed'), count('blocked'), cursor]);
+        if (users.length < BROADCAST_AT_ONCE) break;
+        await wait(Math.max(0, pause - (Date.now() - started)));   // one group a second: stays under Telegram's sending limit
       }
       await pool.query("UPDATE bot_broadcasts SET state='done' WHERE id=$1", [job.id]);
       await logEvent(pool, bot.id, 'Broadcast finished');
@@ -323,14 +339,22 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   // The same round, and the keys it started as well: for the sweep and for tests.
   const payments = async () => { await paymentChecks(); while (delivering.size) await Promise.allSettled([...delivering]); };
 
+  // Every waiting broadcast, each bot's own at the same time: one bot's long list never holds another bot's message back.
+  // A broadcast that is already going out is left alone, so this is safe to call every few seconds.
+  async function broadcasts() {
+    const jobs = await pool.query("SELECT * FROM bot_broadcasts WHERE state='running' ORDER BY created_at LIMIT 50");
+    await Promise.all(jobs.rows.map(job => broadcast(job).catch(error => console.error(`bot_broadcast_failed ${job.id} ${error.message}`))));
+  }
+
   // Runs at startup and every few seconds: starts, restarts and stops bots, then sends waiting broadcasts.
-  async function sweep() {
+  // The running server does not wait for the broadcasts (waitBroadcasts: false), so a long one never delays the next check.
+  async function sweep({ waitBroadcasts = true } = {}) {
     const due = await pool.query(`SELECT id FROM hosted_bots WHERE
       ((running OR webhook_url<>'') AND (stopped OR expires_at<=now()))
       OR (NOT stopped AND expires_at>now() AND NOT token_problem AND (NOT running OR restart_requested_at IS NOT NULL OR webhook_url<>$1 || id::text))`, [base ? `${base}/api/telegram/` : '']);
     for (const row of due.rows) await once(row.id).catch(error => console.error(`bot_sync_failed ${row.id} ${error.message}`));
-    const jobs = await pool.query("SELECT * FROM bot_broadcasts WHERE state='running' ORDER BY created_at LIMIT 20");
-    for (const job of jobs.rows) await broadcast(job).catch(error => console.error(`bot_broadcast_failed ${job.id} ${error.message}`));
+    const out = broadcasts().catch(error => console.error(`bot_broadcasts_failed ${error.message}`));
+    if (waitBroadcasts) await out;
     await payments().catch(error => console.error(`bot_deposits_failed ${error.message}`));
     await purchases().catch(error => console.error(`bot_purchases_failed ${error.message}`));
     await pool.query("DELETE FROM bot_updates WHERE created_at<now()-interval '2 days'");
@@ -370,5 +394,5 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     if (takeFresh()) kickNotices();
     if (takeFreshAlert()) kickAlerts();
   };
-  return { sync: refresh, stop, sweep, payments, paymentChecks, payHook, webhook, tellPurchase, notices, alerts, enabled: Boolean(base) };
+  return { sync: refresh, stop, sweep, broadcasts, payments, paymentChecks, payHook, webhook, tellPurchase, notices, alerts, enabled: Boolean(base) };
 }

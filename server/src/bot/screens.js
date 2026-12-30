@@ -16,6 +16,7 @@ import { latestOpenTicket, openTicket, ticketMessage } from './tickets.js';
 import { BACK_MENU, blue, green, isAdmin, message, red, send, show } from './ui.js';
 import { isOwner } from './owners.js';
 import { screenKeyboard, screenLook, screenText, shopName } from './design.js';
+import { buttonLook } from './notify.js';
 import { emojiBook, emojisInMessage, keepEmojis, repeatsInMessage, usesEmojis } from './emojis.js';
 
 
@@ -78,10 +79,10 @@ async function shopScreen(ctx, categoryId = '') {
     list = group.products; title = `\n📁 <b>${escapeHtml(group.name.toUpperCase())}</b>`; back = 'shop';
   }
   // Each product keeps its place in the list and its own width (half or full line). A product under maintenance is red;
-  // pressing it only shows a popup and never opens the product.
+  // pressing it only shows a popup and never opens the product. Every other product has the colour its bot owner chose (blue by itself).
   const button = p => p.maintenance
     ? red(productLabel(p), `pm:${p.id}`)
-    : blue(productLabel(p), `prod:${p.id}`, emojiIcon(p.emoji));
+    : { ...buttonLook(productLabel(p), p.color === 'none' ? '' : p.color), callback_data: `prod:${p.id}`, ...emojiIcon(p.emoji) };
   const keyboard = productRows(list).map(row => row.map(p => button(p)));
   return shopList(ctx, `${title}${list.length ? '' : '\n\n<i>No products here yet.</i>'}`, keyboard, back);
 }

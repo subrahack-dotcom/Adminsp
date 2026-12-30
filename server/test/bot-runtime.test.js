@@ -63,6 +63,9 @@ function telegram() {
     if (String(url).startsWith('https://provider.example/') && f.provider) return f.provider(String(url), init);   // stands in for the real shop's API
     const method = String(url).split('/').pop();
     calls.push({ method, token: String(url).split('/bot')[1].split('/')[0], body: init?.body instanceof FormData ? Object.fromEntries([...init.body].map(([k, v]) => [k, k === 'reply_markup' ? JSON.parse(v) : v])) : init?.body ? JSON.parse(init.body) : null });
+    // f.refuse answers one call the way Telegram refuses it ({ error_code, description }); nothing set = every call goes through.
+    const refused = f.refuse?.(method, calls.at(-1).body);
+    if (refused) return { ok: false, status: refused.error_code, json: async () => ({ ok: false, ...refused }) };
     return { ok: true, status: 200, json: async () => ({ ok: true, result: method === 'getMe' ? { is_bot: true, username: 'my_shop_bot' } : true }) };
   };
   f.calls = calls; f.of = method => calls.filter(c => c.method === method); f.gateway = gateway; f.fam = fam;
@@ -2234,4 +2237,89 @@ test('each bot numbers its own orders in turn, and a reseller upgrade takes no n
   await order(id(1)); await order(id(2), 'Reseller upgrade'); await order(id(1)); await order(id(3));
   const got = (await t.pool.query('SELECT order_no FROM bot_orders WHERE bot_id=$1 ORDER BY id', [t.bot.id])).rows.map(r => r.order_no);
   assert.deepEqual(got, [1, null, 2]);
+});
+
+test("a bot owner's own product name and button colour show in their bot only; the shop's product, its prices and a new Load stay as they were", async () => {
+  const t = await hostedBot();
+  const ctl = `/api/me/hosting/bots/${t.bot.id}/ctl`;
+  const listed = async () => (await t.as.get(`${ctl}/products`).expect(200)).body;
+  const mine = async () => (await listed()).products.find(p => p.pid === t.product.id);
+  const shopRow = async () => (await t.pool.query('SELECT name,sku,source,source_ref FROM products WHERE id=$1', [t.product.id])).rows[0];
+  const button = async () => { await t.update(t.press('shop')).expect(200); return t.fetcher.of('editMessageText').at(-1).body.reply_markup.inline_keyboard[0][0]; };
+  await t.update(t.text('/start')).expect(200);
+  assert.deepEqual((await listed()).product_look, { max_name: 40, colors: ['none', 'red', 'green', 'blue', 'yellow'] });
+  const before = await mine(); const shopBefore = await shopRow();
+  assert.deepEqual([before.name, before.shop_name, before.color], ['Windows Key', 'Windows Key', 'blue']);
+  assert.deepEqual(await button(), { text: 'WINDOWS KEY', callback_data: `prod:${t.product.id}`, style: 'primary' });
+
+  // Renamed and recoloured: the bot shows the owner's name on the button and on the product's own screen.
+  assert.deepEqual((await t.as.post(`${ctl}/products/${t.product.id}/look`, { name: '  Drip Nonroot ', color: 'green' }).expect(200)).body, { ok: true, name: 'Drip Nonroot', shop_name: 'Windows Key' });
+  const after = await mine();
+  assert.deepEqual([after.name, after.shop_name, after.color], ['Drip Nonroot', 'Windows Key', 'green']);
+  assert.deepEqual(after.plans, before.plans);   // the same plans, ids, prices and margins
+  assert.deepEqual(await shopRow(), shopBefore);   // nothing of the shop's product was written
+  assert.deepEqual(await button(), { text: 'DRIP NONROOT', callback_data: `prod:${t.product.id}`, style: 'success' });
+  await t.update(t.press(`prod:${t.product.id}`)).expect(200);
+  const screen = t.fetcher.of('editMessageText').at(-1).body.text;
+  assert.match(screen, /DRIP NONROOT/i); assert.doesNotMatch(screen, /WINDOWS KEY/i);
+  assert.equal((await t.as.get(`${ctl}/categories`).expect(200)).body.products.find(p => p.pid === t.product.id).name, 'Drip Nonroot');
+
+  // A Load from the shop finds the product by its id: the owner's name, colour and prices are all still there.
+  await t.as.post(`${ctl}/products/load`).expect(200);
+  const loaded = await mine();
+  assert.deepEqual([loaded.name, loaded.shop_name, loaded.color], ['Drip Nonroot', 'Windows Key', 'green']);
+  assert.deepEqual(loaded.plans.map(pl => [pl.id, pl.price]), before.plans.map(pl => [pl.id, pl.price]));
+
+  // Only the colour: the name stays. Yellow is a dot before the name, "none" is a button with no colour.
+  await t.as.post(`${ctl}/products/${t.product.id}/look`, { color: 'yellow' }).expect(200);
+  assert.deepEqual(await button(), { text: '🟡 DRIP NONROOT', callback_data: `prod:${t.product.id}` });
+  await t.as.post(`${ctl}/products/${t.product.id}/look`, { color: 'none' }).expect(200);
+  assert.deepEqual(await button(), { text: 'DRIP NONROOT', callback_data: `prod:${t.product.id}` });
+  // Under maintenance the button is red whatever colour was chosen, with the owner's name.
+  await t.as.post(`${ctl}/products/${t.product.id}/look`, { color: 'green' }).expect(200);
+  await t.as.post(`${ctl}/products/${t.product.id}/flags`, { maintenance: true }).expect(200);
+  assert.deepEqual(await button(), { text: '🛠️ DRIP NONROOT', callback_data: `pm:${t.product.id}`, style: 'danger' });
+  await t.as.post(`${ctl}/products/${t.product.id}/flags`, { maintenance: false }).expect(200);
+
+  // What cannot be a name or a colour is refused and changes nothing.
+  await t.as.post(`${ctl}/products/${t.product.id}/look`, { name: 'x'.repeat(41) }).expect(400);
+  await t.as.post(`${ctl}/products/${t.product.id}/look`, { name: 'two\nlines' }).expect(400);
+  await t.as.post(`${ctl}/products/${t.product.id}/look`, { color: 'pink' }).expect(400);
+  await t.as.post(`${ctl}/products/00000000-0000-4000-8000-000000000009/look`, { name: 'Other' }).expect(404);
+  assert.equal((await mine()).name, 'Drip Nonroot');
+  // An empty name puts the shop's name back; the colour stays.
+  await t.as.post(`${ctl}/products/${t.product.id}/look`, { name: '' }).expect(200);
+  assert.deepEqual(await button(), { text: 'WINDOWS KEY', callback_data: `prod:${t.product.id}`, style: 'success' });
+  assert.deepEqual(await shopRow(), shopBefore);
+});
+
+test('a broadcast goes out in groups sent together; a message Telegram puts off is sent again and a customer who blocked the bot is counted', async () => {
+  const t = await hostedBot();
+  await t.update(t.text('/start')).expect(200);
+  // 30 customers in all: more than one group of 25.
+  for (let i = 1; i < 30; i++) await t.pool.query('INSERT INTO bot_users(bot_id,tg_user_id,name,username) VALUES ($1,$2,$3,$4)', [t.bot.id, 700000000 + i, `User ${i}`, '']);
+  const late = 700000003, gone = 700000005; let putOff = 0;
+  t.fetcher.refuse = (method, body) => {
+    if (method !== 'sendMessage' || body.text !== 'Big sale') return null;
+    if (body.chat_id === gone) return { error_code: 403, description: 'Forbidden: bot was blocked by the user' };
+    if (body.chat_id === late && putOff++ < 2) return { error_code: 429, description: 'Too Many Requests: retry after 0' };
+    return null;
+  };
+  await t.as.post(`/api/me/hosting/bots/${t.bot.id}/broadcast`, { text: 'Big sale' }).expect(201);
+  const runtime = t.app.locals.botRuntime;
+  const started = Date.now();
+  // Asked for twice at the same moment (the timer and the check): the broadcast still goes out once.
+  await Promise.all([runtime.broadcasts(), runtime.broadcasts()]);
+  const took = Date.now() - started;
+  const sale = t.fetcher.of('sendMessage').filter(c => c.body.text === 'Big sale');
+  const perChat = id => sale.filter(c => c.body.chat_id === id).length;
+  assert.equal(perChat(late), 3);   // put off twice, then delivered
+  assert.equal(perChat(gone), 1);
+  assert.equal(new Set(sale.map(c => c.body.chat_id)).size, 30);
+  assert.equal(sale.length, 32);   // everyone else exactly once
+  const state = (await t.as.get(`/api/me/hosting/bots/${t.bot.id}/broadcast`).expect(200)).body;
+  assert.deepEqual([state.state, state.total, state.sent, state.failed, state.blocked], ['done', 30, 29, 0, 1]);
+  assert.ok(took >= 900 && took < 4000, `two groups, one second apart (took ${took} ms)`);
+  await runtime.broadcasts();   // finished: nothing is sent again
+  assert.equal(t.fetcher.of('sendMessage').filter(c => c.body.text === 'Big sale').length, 32);
 });

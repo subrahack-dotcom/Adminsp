@@ -11,7 +11,7 @@ vi.mock("@/components/admin/core", () => ({
   Pager: ({ page, total, limit, onPage }: { page: number; total: number; limit: number; onPage: (page: number) => void }) => (total > limit ? <button onClick={() => onPage(page + 1)}>Next page</button> : null),
   Toggle: ({ on, onChange, label }: { on: boolean; onChange: (next: boolean) => void; label: string }) => <button role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)} />,
 }));
-import { AddKeysBox, BulkPlansBox, KeysBox, OwnStock, StockKeys, YourStockBox } from "@/components/hosting/bot-own-stock";
+import { AddKeysBox, BulkPlansBox, KeysBox, MoveKeysBox, OwnStock, StockKeys, YourStockBox } from "@/components/hosting/bot-own-stock";
 import { PricePresets } from "@/components/hosting/bot-price-presets";
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); mocks.data = {}; });
@@ -95,6 +95,26 @@ describe("Manage My Shop → Products → My own products", () => {
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("DELETE", `${base}/ctl/own/plans/pl1`));
     fireEvent.click(screen.getByRole("button", { name: "Delete product" }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("DELETE", `${base}/ctl/own/p1`));
+  });
+  it("shows saved keys whose plan left the bot, and moves them to the plan with the same names or the one picked", async () => {
+    const stray = { id: "old1", product: "Drip Client", label: "7 Days", stock: 3 };
+    mocks.data[`${base}/ctl/own`] = { limits: OWN_LIMITS, products: [], stray: [stray] };
+    mocks.data[`${base}/ctl/products`] = { products: [{ pid: "p1", name: "My Drip", shop_name: "Drip Client", plans: [{ id: "a", duration: "1 Day", stock: 0 }, { id: "b", duration: "7 days", stock: 0 }] }, { pid: "g", name: "Glory", plans: [{ id: "c", duration: "1 Day" }] }] };
+    mocks.call.mockResolvedValue({ moved: 3 });
+    show(<OwnStock base={base} />);
+    expect(screen.getByText("3 saved")).toBeTruthy();
+    cleanup();
+    show(<MoveKeysBox base={base} from={stray} />);
+    expect(screen.queryByRole("option", { name: /Glory/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Move keys" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenLastCalledWith("POST", `${base}/ctl/own/plans/old1/move`, { body: { to: "b" } }));
+    cleanup();
+    show(<MoveKeysBox base={base} from={{ ...stray, label: "" }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Move keys" }));
+    expect(mocks.toast).toHaveBeenLastCalledWith("Choose the plan these keys are for", "bad");
+    fireEvent.change(screen.getByLabelText("Move keys to"), { target: { value: "a" } });
+    fireEvent.click(screen.getByRole("button", { name: "Move keys" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenLastCalledWith("POST", `${base}/ctl/own/plans/old1/move`, { body: { to: "a" } }));
   });
   it("hides an own product with one tap, shows it again with the same button, and offers no button on an older server", async () => {
     mocks.call.mockResolvedValue({ ok: true });

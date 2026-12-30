@@ -10,15 +10,19 @@ import { LoadBox } from "./bot-load";
 import { UserDetailsPage } from "./bot-user-details";
 import { boxForPrice, boxForTypedPrice, marginBox, planPrice, priceBox, priceBoxValue, readBox, type PlanBox } from "@/lib/bot-margins";
 import type { Margin } from "@/lib/margins";
+import { DESIGN_COLORS } from "@/lib/bot-design";
 
 // margin / reseller_margin come from a server that prices a bot by margin, for every plan with a cost; an older server sends none and the margin is worked out from the price.
 type ShopPlan = { id: string; duration: string; price: number; reseller_price: number; visible: boolean; cost: number; sold: number; stock?: number; default_reseller?: number; change?: string; margin?: Margin | null; reseller_margin?: Margin | null };
 type PlanDraft = [PlanBox, PlanBox];
 type Drafts = Record<string, PlanDraft>;
 // fresh: new from the shop, put into the bot hidden until its owner shows it.
-type ShopProduct = { pid: string; name: string; own?: boolean; fresh?: boolean; change?: string; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; hidden?: boolean; plans: ShopPlan[] };
+// name is what the bot shows; shop_name is the shop's own name and color the button color (both from a server that knows product_look).
+type ShopProduct = { pid: string; name: string; shop_name?: string; color?: string; own?: boolean; fresh?: boolean; change?: string; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; hidden?: boolean; plans: ShopPlan[] };
 // key_history comes from a server that knows "Your stock"; an older server sends none and the button stays away.
-type Products = { key_history?: boolean; products: ShopProduct[] };
+// product_look comes from a server that lets the owner rename and recolor a product in their bot; an older server sends none and the boxes stay away.
+type ProductLook = { max_name: number; colors: string[] };
+type Products = { key_history?: boolean; product_look?: ProductLook; products: ShopProduct[] };
 type Category = { id: string; name: string; emoji_id: string; pids: string[]; count: number };
 type Categories = { mode: boolean; max: number; other: { name: string; emoji_id: string }; products: { pid: string; name: string; visible: boolean }[]; categories: Category[] };
 type BotUser = { user_id: string; name: string; username: string; wallet_inr: number; is_reseller: boolean; is_banned: boolean; phone?: string };
@@ -74,10 +78,35 @@ function MarginCell({ title, label, cost, box, empty, onChange }: { title: strin
 }
 type CardProps = {
   base: string; product: ShopProduct; open: boolean; onToggle: (pid: string, open: boolean) => void; stockOn: boolean;
-  draft: Drafts; setDraft: Dispatch<SetStateAction<Drafts>>;
+  draft: Drafts; setDraft: Dispatch<SetStateAction<Drafts>>; look?: ProductLook | undefined;
 };
 /** The inside of an open product: built only while the product is open, so a long list stays light. */
-function ProductBody({ base, product: p, draft, setDraft, stockOn }: Pick<CardProps, "base" | "product" | "draft" | "setDraft" | "stockOn">) {
+/** The owner's own name and button color for a product, in their bot only. The shop's product is not changed, so loading products,
+ *  margins and orders work the same under any name. An empty name puts the shop's name back. */
+function ProductLookBox({ base, product: p, look }: { base: string; product: ShopProduct; look: ProductLook }) {
+  const { call } = useAdmin();
+  const { act, busy } = useShopAction();
+  const shopName = p.shop_name ?? p.name, renamed = p.name !== shopName, color = p.color ?? "blue";
+  const [name, setName] = useState(renamed ? p.name : "");
+  const send = (key: string, body: object, done: string) => act(key, () => call("POST", `${base}/ctl/products/${p.pid}/look`, { body }), done);
+  return <div data-testid="product-look" style={{ paddingTop: 14, borderTop: "1px solid var(--line)" }}>
+    <span className="lbl" style={{ marginTop: 0 }}>Name in your bot</span>
+    <div className="pemoji" style={{ gridTemplateColumns: "minmax(0, 1fr) auto", paddingTop: 0, borderTop: 0 }}>
+      <input className="tx" maxLength={look.max_name} placeholder={shopName} aria-label={`Name of ${shopName} in your bot`} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
+      <button className="ib" disabled={busy !== null} onClick={() => void send("name", { name: name.trim() }, name.trim() ? "Name saved" : "Shop name is back")}><Busy on={busy === "name"}>Save name</Busy></button></div>
+    <div className="note" style={{ marginTop: 6 }}>{renamed ? <>The shop calls this product <b>{shopName}</b>. </> : null}Only the name your customers see changes. Prices, margins, loading from the shop and orders work as before. Leave it empty to use the shop's name.</div>
+    <span className="lbl">Button color</span>
+    <div role="group" aria-label={`Button color of ${p.name}`} style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{DESIGN_COLORS.filter((c) => look.colors.includes(c.id)).map((c) => {
+      const picked = color === c.id;
+      return <button type="button" key={c.id} className="chip" aria-pressed={picked} disabled={busy !== null} onClick={() => { if (!picked) void send("color", { color: c.id }, "Color saved"); }}
+        style={{ textTransform: "none", padding: "8px 12px", display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800,
+          ...(picked ? { background: c.shade, borderColor: "var(--card)", color: c.id === "yellow" ? "#1a1205" : "#fff", boxShadow: "0 0 0 2px var(--txt)" } : { opacity: 0.65 }) }}>
+        {picked ? <Ei of="✓" plain /> : <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, background: c.shade, flex: "none" }} />}{c.label}</button>;
+    })}</div>
+    <div className="note" style={{ marginTop: 6 }}>{color === "yellow" ? "Telegram has no yellow button, so a yellow dot is shown before the name. " : ""}A product under maintenance is always red.</div>
+  </div>;
+}
+function ProductBody({ base, product: p, draft, setDraft, stockOn, look }: Pick<CardProps, "base" | "product" | "draft" | "setDraft" | "stockOn" | "look">) {
   const { call, toast, openModal } = useAdmin();
   const { act, busy } = useShopAction();
   const [emoji, setEmoji] = useState(showEmoji(p.emoji_id));
@@ -124,21 +153,22 @@ function ProductBody({ base, product: p, draft, setDraft, stockOn }: Pick<CardPr
         onClick={() => openModal(<YourStockBox base={base} product={{ id: p.pid, name: p.name, plans: [] }} plan={{ id: x.id, label: x.duration, price: x.price, stock: x.stock ?? 0, sold: x.sold }} own={Boolean(p.own)} />)}>{em("📦")} Your stock · {x.stock}</button> : null}
     </div>; })}</div>
     <button className="btn" style={{ marginTop: 4 }} disabled={busy !== null} onClick={() => void savePrices()}><Busy on={busy === "prices"}>{em("💾")} {margins ? "Save margins" : "Save prices"}{dirty ? <> <b>•</b></> : null}</Busy></button>
+    {look ? <ProductLookBox base={base} product={p} look={look} /> : null}
     <div className="pemoji"><input className="tx" placeholder="An emoji, or tap the star" aria-label={`Emoji for ${p.name}`} value={emoji} autoComplete="off" onChange={(e) => setEmoji(e.target.value)} />
       <EmojiPickButton base={base} onPick={(e) => setEmoji(e.id)} />
       <button className="ib" disabled={busy !== null} onClick={() => void act("emoji", () => call("POST", `${base}/ctl/products/${p.pid}/emoji`, { body: { emoji_id: emoji.trim() } }), "Emoji saved")}><Busy on={busy === "emoji"}>Save emoji</Busy></button></div>
   </div>;
 }
 // A card is drawn again only when its own product, its open state or one of its own typed boxes changed: typing in one product leaves the rest alone.
-const ProductCard = memo(function ProductCard({ base, product: p, open: shown, onToggle, draft, setDraft, stockOn }: CardProps) {
+const ProductCard = memo(function ProductCard({ base, product: p, open: shown, onToggle, draft, setDraft, stockOn, look }: CardProps) {
   const live = p.plans.filter((x) => x.visible).length, hidden = p.plans.length - live;
   return <details className="card pcard" style={{ padding: 0 }} open={shown}>
     <summary aria-expanded={shown} onClick={(e) => { e.preventDefault(); onToggle(p.pid, !shown); }}>
-      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b>{p.fresh ? <> <span className="tag g">New</span></> : null}{p.own ? <> <span className="tag p">My own</span></> : null}{p.change ? <> <PriceMoveTag change={p.change} /></> : null}<span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.hidden ? em(" · 🙈 hidden from bot") : ""}{p.maintenance ? em(" · 🛠 maintenance") : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}</span></span>
+      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b>{p.fresh ? <> <span className="tag g">New</span></> : null}{p.own ? <> <span className="tag p">My own</span></> : null}{p.change ? <> <PriceMoveTag change={p.change} /></> : null}<span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.hidden ? em(" · 🙈 hidden from bot") : ""}{p.maintenance ? em(" · 🛠 maintenance") : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}{p.shop_name && p.shop_name !== p.name ? ` · shop name ${p.shop_name}` : ""}</span></span>
       <span className="note">▾</span></summary>
-    {shown ? <ProductBody base={base} product={p} draft={draft} setDraft={setDraft} stockOn={stockOn} /> : null}
+    {shown ? <ProductBody base={base} product={p} draft={draft} setDraft={setDraft} stockOn={stockOn} look={look} /> : null}
   </details>;
-}, (a, b) => a.base === b.base && a.product === b.product && a.open === b.open && a.stockOn === b.stockOn && a.onToggle === b.onToggle
+}, (a, b) => a.base === b.base && a.product === b.product && a.open === b.open && a.stockOn === b.stockOn && a.look === b.look && a.onToggle === b.onToggle
   && a.product.plans.every((x) => a.draft[x.id] === b.draft[x.id]));
 export function ProductsTab({ base }: { base: string }) {
   const q = useAdminQuery<Products>(`${base}/ctl/products`);
@@ -155,7 +185,7 @@ export function ProductsTab({ base }: { base: string }) {
   const all = q.data?.products;
   // Products new from the shop come first, so the owner sees what waits for a margin.
   const rows = useMemo(() => {
-    const found = term ? (all ?? []).filter((p) => norm(p.name).includes(term) || p.plans.some((x) => norm(x.duration).includes(term))) : all ?? [];
+    const found = term ? (all ?? []).filter((p) => norm(p.name).includes(term) || norm(p.shop_name ?? "").includes(term) || p.plans.some((x) => norm(x.duration).includes(term))) : all ?? [];
     return found.toSorted((a, b) => Number(b.fresh === true) - Number(a.fresh === true));
   }, [all, term]);
   if (!q.data || !all) return q.error ? <LoadError error={q.error} /> : <Loading />;
@@ -185,7 +215,7 @@ export function ProductsTab({ base }: { base: string }) {
     <OwnStock base={base} />
     <div className="sec">All products in your bot</div>
     <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search product or plan…" aria-label="Search product or plan" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
-    <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} stockOn={q.data?.key_history === true} open={open.has(p.pid)} draft={draft} setDraft={setDraft} onToggle={onToggle} />)
+    <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} stockOn={q.data?.key_history === true} look={q.data?.product_look} open={open.has(p.pid)} draft={draft} setDraft={setDraft} onToggle={onToggle} />)
       : all.length ? <EmptyBox title="No product found">Try a different word.</EmptyBox> : <EmptyBox title="No products yet">The shop has no products for you right now.</EmptyBox>}</div>
   </>;
 }

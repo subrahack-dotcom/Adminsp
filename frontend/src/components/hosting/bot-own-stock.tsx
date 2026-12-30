@@ -1,7 +1,7 @@
 import { Ic } from "@/components/icon";
 import { useState } from "react";
 import { Pager, Toggle, useAdmin, useAdminQuery } from "@/components/admin/core";
-import { HISTORY_PAGE, OWN_LIMITS, addPlanProblem, buyerText, keysProblem, parsePlanLines, productProblem, rawKeys, repeatCount, tidyKeys, typedPrice, withoutDuplicates, type Duplicate, type OwnData, type OwnKey, type OwnLimits, type OwnPlan, type OwnProduct, type StockHistory } from "@/lib/own-stock";
+import { HISTORY_PAGE, OWN_LIMITS, addPlanProblem, buyerText, keysProblem, parsePlanLines, productProblem, rawKeys, repeatCount, strayTitle, tidyKeys, typedPrice, withoutDuplicates, type Duplicate, type OwnData, type OwnKey, type OwnLimits, type OwnPlan, type OwnProduct, type StockHistory, type StrayStock } from "@/lib/own-stock";
 import { istTime } from "./bot-user-details";
 import { em } from "./emoji";
 import { Busy, LoadError, Loading, rupee, useShopAction } from "./shared";
@@ -177,6 +177,52 @@ function OwnProductCard({ base, product, limits, bulk, dupAlert, history }: { ba
   </details>;
 }
 
+const low = (text: string) => text.trim().toLowerCase();
+type SellPlan = { id: string; product: string; label: string };
+/** Moves the saved keys of a plan that left the shop to a plan the bot sells now. A plan with the same names is picked beforehand. */
+export function MoveKeysBox({ base, from }: { base: string; from: StrayStock }) {
+  const { call, closeModal, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  // A plan that takes no key (a Guild Glory plan) comes without a stock count.
+  const q = useAdminQuery<{ products: { pid: string; name: string; shop_name?: string; plans: { id: string; duration: string; stock?: number }[] }[] }>(`${base}/ctl/products`);
+  const [picked, setPicked] = useState<string | null>(null);
+  const products = q.data?.products ?? [];
+  const plans: SellPlan[] = products.flatMap((p) => p.plans.filter((x) => typeof x.stock === "number").map((x) => ({ id: x.id, product: p.name, label: x.duration })));
+  const same = from.label ? products.filter((p) => low(p.shop_name ?? p.name) === low(from.product)).flatMap((p) => p.plans).find((x) => typeof x.stock === "number" && low(x.duration) === low(from.label))?.id : undefined;
+  const to = picked ?? same ?? "", target = plans.find((x) => x.id === to);
+  async function move() {
+    if (!target) return toast("Choose the plan these keys are for", "bad");
+    if (await act("move", () => call("POST", `${base}/ctl/own/plans/${from.id}/move`, { body: { to: target.id } }), `Keys moved to ${target.product} — ${target.label}`)) closeModal();
+  }
+  return <>
+    <h3><Ic n="key" /> Move keys</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{strayTitle(from)} · {from.stock} key{from.stock === 1 ? "" : "s"}</div>
+    {!q.data ? (q.error ? <LoadError error={q.error} /> : <Loading />) : <>
+      <span className="lbl">Move to</span>
+      <select className="sel" aria-label="Move keys to" value={to} onChange={(e) => setPicked(e.target.value)}><option value="">Choose a plan</option>{plans.map((x) => <option key={x.id} value={x.id}>{x.product} — {x.label}</option>)}</select>
+      <div className="note" style={{ marginTop: 6 }}>Choose the plan these keys really belong to: customers who buy it get these keys.</div></>}
+    <div className="row" style={{ marginTop: 12 }}><button className="btn ghost" style={{ margin: 0 }} onClick={closeModal}>Cancel</button>
+      <button className="btn" style={{ margin: 0 }} disabled={busy !== null || !q.data} onClick={() => void move()}><Busy on={busy === "move"} text="Moving">Move keys</Busy></button></div>
+  </>;
+}
+function StrayKeysBox({ base, from }: { base: string; from: StrayStock }) {
+  const { closeModal } = useAdmin();
+  return <><h3><Ic n="box" /> Saved keys</h3><div className="note" style={{ overflowWrap: "anywhere" }}>{strayTitle(from)}</div>
+    <StockKeys base={base} plan={{ id: from.id, label: from.label, price: 0, stock: from.stock, sold: 0 }} /><button className="btn" style={{ margin: "10px 0 0" }} onClick={closeModal}>Done</button></>;
+}
+/** Keys that are saved but whose plan is not in the bot now, so no product below shows them. */
+function StrayStockCard({ base, stray }: { base: string; stray: StrayStock[] }) {
+  const { openModal } = useAdmin();
+  const total = stray.reduce((sum, s) => sum + s.stock, 0);
+  return <div className="card" style={{ marginBottom: 12 }} data-testid="stray-stock"><h3><Ic n="key" /> Saved keys without a plan</h3>
+    <div className="note" style={{ marginBottom: 8 }}>{total} key{total === 1 ? " of yours is" : "s of yours are"} saved, but the plan {total === 1 ? "it was" : "they were"} added to is not in your bot now, so {total === 1 ? "it is" : "they are"} not being sold. Move them to a plan you sell.</div>
+    {stray.map((s) => <div key={s.id} style={{ borderTop: "1px solid var(--line)", padding: "10px 0" }}>
+      <b style={{ fontSize: 13, overflowWrap: "anywhere" }}>{strayTitle(s)}</b> <span className="tag g">{s.stock} saved</span>
+      <div className="row" style={{ marginTop: 6, gap: 6 }}>
+        <button className="ib g" style={{ height: 34 }} aria-label={`Move keys of ${strayTitle(s)}`} onClick={() => openModal(<MoveKeysBox base={base} from={s} />)}>Move keys</button>
+        <button className="ib" style={{ height: 34 }} aria-label={`View saved keys of ${strayTitle(s)}`} onClick={() => openModal(<StrayKeysBox base={base} from={s} />)}>View keys</button></div></div>)}
+  </div>;
+}
+
 /** Manage My Shop → Products → My own products: the bot owner's own products, their plans and the keys they uploaded. */
 export function OwnStock({ base }: { base: string }) {
   const { call, toast } = useAdmin();
@@ -190,6 +236,7 @@ export function OwnStock({ base }: { base: string }) {
     if (await act("add", () => call("POST", `${base}/ctl/own`, { body: { name: f.name.trim(), label: f.label.trim(), price: typedPrice(f.price), reseller_price: typedPrice(f.reseller) } }), "Product added. Now add its keys.")) setF({ name: "", label: "", price: "", reseller: "" });
   }
   return <div style={{ marginBottom: 14 }}>
+    {q.data?.stray?.length ? <StrayStockCard base={base} stray={q.data.stray} /> : null}
     <div className="sec">My own products</div>
     <div className="note" style={{ marginBottom: 10 }}>Sell products of your own with keys you upload. A sale gives the customer one of your keys at once, and nothing is taken from your shop wallet. Prices can be changed in the product list below.</div>
     {!q.data ? (q.error ? <LoadError error={q.error} /> : <Loading />) : products.map((p) => <OwnProductCard key={p.id} base={base} product={p} limits={limits} bulk={q.data?.bulk === true} dupAlert={q.data?.dup_alert} history={q.data?.key_history === true} />)}

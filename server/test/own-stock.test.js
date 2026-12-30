@@ -135,6 +135,38 @@ test('with Duplicate alert on, a key typed twice or already in the bot (any plan
   assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_own_keys WHERE bot_id=$1', [t.bot.id])).rows[0].n), 7);
 });
 
+test('keys saved on a shop plan that is switched off, hidden or deleted stay visible to their owner, and move to a plan the bot sells', async () => {
+  const t = await shop();
+  const product = (await t.pool.query("SELECT p.id,pl.id AS plan_id FROM products p JOIN product_plans pl ON pl.product_id=p.id WHERE p.name='Windows Key'")).rows[0];
+  const at = id => `${t.base}/ctl/own/plans/${id}`;
+  await t.as.post(`${at(product.plan_id)}/keys`, { keys: ['WK-1', 'WK-2', 'WK-3'], dup_alert: true }).expect(201);
+  assert.deepEqual((await own(t)).stray, []);   // the plan is listed: its keys show there
+  const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: 199 }).expect(201)).body;
+  await t.as.post(`${at(product.plan_id)}/move`, { to: made.plan_id }).expect(409);   // still on sale: nothing to rescue
+  const kept = label => [{ id: product.plan_id, product: label ? 'Windows Key' : 'Removed product', label, stock: 3 }];
+  // Taken off the shop: nothing on the product list shows these keys, so they are named here. Put back, they are on their plan again.
+  await t.pool.query('UPDATE products SET active=false WHERE id=$1', [product.id]);
+  assert.ok(!(await t.as.get(`${t.base}/ctl/products`).expect(200)).body.products.some(p => p.pid === product.id));
+  assert.deepEqual((await own(t)).stray, kept('1 Day'));
+  await t.pool.query('UPDATE products SET active=true WHERE id=$1', [product.id]);
+  assert.deepEqual((await own(t)).stray, []);
+  // Deleted for good.
+  await t.pool.query('DELETE FROM products WHERE id=$1', [product.id]);
+  assert.deepEqual((await own(t)).stray, kept(''));
+  assert.deepEqual((await t.as.get(`${at(product.plan_id)}/history`).expect(200)).body.keys.map(k => k.key), ['WK-1', 'WK-2', 'WK-3']);
+  await t.as.post(`${at(product.plan_id)}/keys`, { keys: ['WK-4'], dup_alert: true }).expect(404);   // no more keys on a plan that is gone
+  // Nobody else reaches them, and they cannot go to a plan outside this bot.
+  await t.other.post(`${at(product.plan_id)}/move`, { to: made.plan_id }).expect(404);
+  await t.as.post(`${at(product.plan_id)}/move`, { to: product.plan_id }).expect(404);
+  // A key that was sold stays with its sale; the others move and are for sale on the chosen plan.
+  await t.pool.query("UPDATE bot_own_keys SET purchase_id=gen_random_uuid(),sold_at=now() WHERE bot_id=$1 AND key_text='WK-1'", [t.bot.id]);
+  assert.deepEqual((await t.as.post(`${at(product.plan_id)}/move`, { to: made.plan_id }).expect(200)).body, { moved: 2 });
+  const now = await own(t);
+  assert.deepEqual(now.stray, []); assert.equal(now.products[0].plans[0].stock, 2);
+  assert.deepEqual((await t.as.get(`${at(made.plan_id)}/keys`).expect(200)).body.keys.map(k => k.key), ['WK-2', 'WK-3']);
+  await t.as.post(`${at(product.plan_id)}/move`, { to: made.plan_id }).expect(409);
+});
+
 test('many plans are added to an own product in one go, in the typed order, all or none', async () => {
   const t = await shop();
   const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Day', price: 100 }).expect(201)).body;
