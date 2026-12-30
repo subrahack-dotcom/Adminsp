@@ -210,6 +210,23 @@ test('the main admin removes many emojis in one save: they leave every shop, the
   assert.equal((await write(s.agent, 'post', `${PATH}/remove`, { numbers: [100001, 100002] }).expect(200)).body.removed, 1);
 });
 
+// Owner's rule (2026-12-30): the admin sees which emojis a bot uses, so the others can be removed without touching them.
+test("the main admin's list says which emojis a bot is using: in its design (by shared or own older number), a category or a product", async () => {
+  const s = await shop();
+  const PATH = '/api/admin/hosted-bots/default-design/ctl/emojis';
+  await s.pool.query("INSERT INTO shared_emojis(n,emoji_id,fallback) SELECT 100000+i,(8000+i)::text,'🔥' FROM generate_series(1,6) i");
+  await s.pool.query("INSERT INTO bot_emojis(bot_id,n,emoji_id,fallback) VALUES ($1,7,'8003','🔥')", [s.bot.id]);
+  await s.as.post(`${s.base}/ctl/design`, { screens: { menu: { text: '{e100001}{e7} Hi', rows: [[{ id: 'shop', label: 'Shop Now', color: 'green', icon: 100002 }]] } } }).expect(200);
+  await s.pool.query("INSERT INTO bot_categories(id,bot_id,name,emoji_id) VALUES (gen_random_uuid(),$1,'Games','8004'),(gen_random_uuid(),$1,'Other','unicode:🔥')", [s.bot.id]);
+  await s.pool.query("UPDATE hosted_bots SET other_emoji='8005' WHERE id=$1", [s.bot.id]);
+  const view = (await s.agent.get(PATH).expect(200)).body;
+  assert.equal(view.counts_use, true);
+  assert.deepEqual(view.emojis.map(e => [e.id, e.used ?? 0]), [['8001', 1], ['8002', 1], ['8003', 1], ['8004', 1], ['8005', 1], ['8006', 0]]);
+  // A bot owner is not told who uses what.
+  const mine = (await s.as.get(`${s.base}/ctl/emojis`).expect(200)).body;
+  assert.equal(mine.counts_use, undefined); assert.ok(mine.emojis.every(e => e.used === undefined));
+});
+
 test('a picture Telegram is too busy to give is asked for again, and saved emojis without a picture get theirs when the main admin fetches missing pictures', async () => {
   const s = await shop();
   const PATH = '/api/admin/hosted-bots/default-design/ctl/emojis';
@@ -226,7 +243,7 @@ test('a picture Telegram is too busy to give is asked for again, and saved emoji
   // Three emojis were saved earlier without a picture: two have one in Telegram, one is animated with no still picture, one Telegram no longer knows.
   await s.pool.query("INSERT INTO shared_emojis(n,emoji_id,fallback) SELECT nextval('shared_emoji_seq'),id,'🛒' FROM unnest(ARRAY['501','502','503','504']) AS id");
   s.fetcher.sticker = id => id === '503' ? { custom_emoji_id: id, emoji: '🛒', is_animated: true, file_id: 'tgs' } : id === '504' ? {} : null;
-  assert.deepEqual((await s.agent.get(`${PATH}/pictures`).expect(200)).body, { missing: 4, total: 34, max: 500, max_low: 10, max_high: 2000 });
+  assert.deepEqual((await s.agent.get(`${PATH}/pictures`).expect(200)).body, { missing: 4, total: 34, max: 500, max_low: 0, max_high: null });
   await s.as.post(`${PATH}/pictures`, { after: 0 }).expect(r => assert.ok([401, 403].includes(r.status)));
   const done = (await write(s.agent, 'post', `${PATH}/pictures`, { after: 0 }).expect(200)).body;
   assert.deepEqual([done.fixed, done.none, done.failed, done.next, done.missing, done.total], [2, 2, 0, null, 2, 34]);
@@ -280,7 +297,10 @@ test('the main admin makes the emoji list larger or smaller: a larger limit lets
   assert.deepEqual([cut.added, cut.full, cut.total, cut.max], [200, 100, 500, 500]);
   // Only the main admin, and only inside the range.
   await s.as.post(`${PATH}/limit`, { max: 600 }).expect(r => assert.ok([401, 403].includes(r.status)));
-  await limit(9).expect(400); await limit(2001).expect(400); await limit(600.5).expect(400); await limit('600').expect(400);
+  await limit(-1).expect(400); await limit(600.5).expect(400); await limit('600').expect(400);
+  // Owner's rule (2026-12-30): any whole number from 0 up, with no upper end; lowering it deletes nothing.
+  assert.deepEqual((({ max, total }) => [max, total])((await limit(0).expect(200)).body), [0, 500]);
+  assert.equal((await limit(1000000).expect(200)).body.max, 1000000);
   // Larger: the rest of the pack now fits, and nothing is saved twice.
   assert.deepEqual((({ max, total }) => [max, total])((await limit(600).expect(200)).body), [600, 500]);
   const rest = await load('B');
@@ -328,11 +348,25 @@ test('fetching missing pictures says why each one is still missing, and takes th
   assert.deepEqual(busy.problems.filter(p => p.again).map(p => p.why), ['Telegram asked to wait (too many requests)']);
 });
 
-// Owner's rule (2026-12-30): every emoji that has a premium one shows as premium everywhere in a bot, without the owner writing its number.
-test('a normal emoji with a saved premium one shows as premium in every message and before a button name; a bot Telegram refuses keeps its normal emojis', async () => {
+// Owner's rule (2026-12-30): a normal emoji shows as premium only where the main admin chose its premium one; nothing is picked by itself.
+test('a normal emoji shows as the premium one the main admin chose, in every message and before a button name; unchosen ones and a bot Telegram refuses stay normal', async () => {
   const s = await shop();
   await s.say(ADMIN, emojiMessage('111'));   // saved with 🔥 as its normal emoji
-  await s.as.post(`${s.base}/ctl/design`, { screens: { menu: { text: '🔥 Hot keys 🎁', rows: [[{ id: 'shop', label: '🔥 Shop Now', color: 'green' }], [{ id: 'support', label: '🎁 Help', color: 'none' }]] } } }).expect(200);
+  const CHOICES = '/api/admin/hosted-bots/default-design/ctl/emojis/choices';
+  const menu = { screens: { menu: { text: '🔥 Hot keys 🎁', rows: [[{ id: 'shop', label: '🔥 Shop Now', color: 'green' }], [{ id: 'support', label: '🎁 Help', color: 'none' }]] } } };
+  await s.as.post(`${s.base}/ctl/design`, menu).expect(200);
+  // Saved, but not chosen: the emoji stays normal everywhere.
+  await s.say(555000111, { text: '/start' });
+  assert.equal(s.fetcher.of('sendMessage').at(-1).body.text, '🔥 Hot keys 🎁');
+  const n = (await s.agent.get('/api/admin/hosted-bots/default-design/ctl/emojis').expect(200)).body.emojis.find(e => e.id === '111').n;
+  const before0 = (await s.agent.get(CHOICES).expect(200)).body;
+  assert.deepEqual(before0.choices, []); assert.ok(before0.suggested.includes('✅'));
+  await write(s.agent, 'post', CHOICES, { normal: '🔥🔥', n }).expect(400);
+  await write(s.agent, 'post', CHOICES, { normal: '🔥', n: 999998 }).expect(404);
+  const set = (await write(s.agent, 'post', CHOICES, { normal: '🔥', n }).expect(200)).body;
+  assert.deepEqual(set.choices, [{ normal: '🔥', n }]);
+  // A chosen emoji counts as in use, so "Unselect used" keeps it.
+  assert.equal((await s.agent.get('/api/admin/hosted-bots/default-design/ctl/emojis').expect(200)).body.emojis.find(e => e.id === '111').used, 1);
   await s.say(555000111, { text: '/start' });
   const start = s.fetcher.of('sendMessage').at(-1).body;
   assert.equal(start.text, '<tg-emoji emoji-id="111">🔥</tg-emoji> Hot keys 🎁');
@@ -346,4 +380,9 @@ test('a normal emoji with a saved premium one shows as premium in every message 
   await s.say(555000111, { text: '/start' });
   assert.equal(s.fetcher.of('sendMessage').length, before + 1);
   assert.equal(s.fetcher.of('sendMessage').at(-1).body.text, '<tg-emoji emoji-id="111">🔥</tg-emoji> Hot keys 🎁');
+
+  // The admin takes the choice back: the normal emoji returns.
+  assert.deepEqual((await write(s.agent, 'post', CHOICES, { normal: '🔥', n: null }).expect(200)).body.choices, []);
+  await s.say(555000111, { text: '/start' });
+  assert.equal(s.fetcher.of('sendMessage').at(-1).body.text, '🔥 Hot keys 🎁');
 });

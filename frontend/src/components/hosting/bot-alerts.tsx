@@ -85,8 +85,8 @@ function AlertsFormView({ base, data }: { base: string; data: AlertsData }) {
       <div className="note" style={{ marginTop: 6 }}>{!saved ? "Save first, then you can send a test." : !hasToken ? "Save the alert bot token first." : "Sends a sample alert to every receiver now."}</div>
       {warning ? <div className="note" role="alert" style={{ color: "var(--bad)", marginTop: 6 }}>{warning}</div> : null}
       {premium ? <div className="note" style={{ marginTop: 8, overflowWrap: "anywhere" }}><b>Premium emojis in alerts</b>
-        <div>{premium.used.length ? `Sent as premium (${premium.used.length}): ${premium.used.join(" ")}` : "No alert emoji has a premium one saved yet, so every alert emoji stays normal."}</div>
-        {premium.missing.length ? <div>No premium one saved, so these stay normal ({premium.missing.length}): {premium.missing.join(" ")}. Save a premium emoji that stands for each of them in your premium emojis and it changes by itself.</div> : null}
+        <div>{premium.used.length ? `Sent as premium (${premium.used.length}): ${premium.used.join(" ")}` : "No premium emoji is chosen for an alert emoji yet, so every alert emoji stays normal."}</div>
+        {premium.missing.length ? <div>No premium emoji chosen, so these stay normal ({premium.missing.length}): {premium.missing.join(" ")}. The main admin chooses the premium emoji for each one (Telegram bots → Emoji design).</div> : null}
         {premium.used.length ? <div>If the ones sent as premium still look normal in Telegram, the account that made the alert bot in @BotFather has no Telegram Premium. Telegram decides this by the bot's maker, not by who reads the alert.</div> : null}
       </div> : null}
       {missed.map((m) => <div className="note" key={m.id} style={{ color: "var(--bad)", marginTop: 4, overflowWrap: "anywhere" }}>{m.id}: {m.reason}. This account must open the alert bot and press Start.</div>)}

@@ -8,19 +8,20 @@ import { escapeHtml } from './format.js';
 import { writeSetting } from '../settings.js';
 import { TelegramError, tg } from './telegram.js';
 import { BACK_MENU, blue, red, send, show } from './ui.js';
-import { forgetPremiumBook } from './auto-emojis.js';
+import { emojiKey, forgetPremiumBook, isOneEmoji } from './auto-emojis.js';
 
 // Owner's rule (2026-12-28): the main admin sets how many emojis the shared list holds, up or down. Lowering it removes nothing: the
 // emojis already saved stay, and no new one is saved until the list is below the limit again.
+// Owner's rule (2026-12-30): the limit is any whole number from 0 up, with no upper end, so the admin alone decides it.
 export const DEFAULT_MAX_EMOJIS = 500;
-export const EMOJI_LIMIT_LOW = 10;
-export const EMOJI_LIMIT_HIGH = 2000;   // the website reads the whole list with its pictures in one answer, so it cannot grow without end
+export const EMOJI_LIMIT_LOW = 0;
+export const EMOJI_LIMIT_HIGH = null;   // null: no upper end
 const LIMIT_KEY = 'emoji_max';
 /** How many emojis the shared list may hold now. */
 export async function emojiMax(db) {
   const row = (await db.query('SELECT value FROM settings WHERE key=$1', [LIMIT_KEY])).rows[0];
-  const n = Number((typeof row?.value === 'string' ? JSON.parse(row.value) : row?.value)?.v);
-  return Number.isInteger(n) && n >= EMOJI_LIMIT_LOW && n <= EMOJI_LIMIT_HIGH ? n : DEFAULT_MAX_EMOJIS;
+  const n = (typeof row?.value === 'string' ? JSON.parse(row.value) : row?.value)?.v;
+  return Number.isSafeInteger(n) && n >= EMOJI_LIMIT_LOW ? n : DEFAULT_MAX_EMOJIS;
 }
 /** The main admin's new limit. */
 export async function setEmojiMax(db, max) { await writeSetting(db, LIMIT_KEY, max); return max; }
@@ -276,15 +277,42 @@ export function emojiHtml(html, book) {
 /** The premium emoji shown before a button's name, when the bot still has it. */
 export const emojiIcon = (n, book) => { const e = n ? book?.get(Number(n)) : null; return e ? { icon_custom_emoji_id: e.id } : {}; };
 
+// Owner's rule (2026-12-30): before removing, the main admin sees which emojis a bot is using, so only the unused ones need to go.
+/** The short numbers a bot's saved design names: {e<n>} in a text and a button's "icon". */
+export function designNumbers(design) {
+  const out = new Set();
+  for (const m of JSON.stringify(design ?? {}).matchAll(/\{e(\d{1,6})\}|"icon":(\d{1,6})(?!\d)/g)) out.add(Number(m[1] ?? m[2]));
+  return out;
+}
+/** Which emojis the bots use now, by Telegram ID, and in how many bots: in a design, or as a category's or product's emoji. Map<emoji_id, count>. */
+export async function emojiUse(pool) {
+  const shared = new Map((await pool.query('SELECT n,emoji_id FROM shared_emojis')).rows.map(r => [Number(r.n), r.emoji_id]));
+  const own = new Map();
+  for (const r of (await pool.query('SELECT bot_id,n,emoji_id FROM bot_emojis')).rows) (own.get(r.bot_id) ?? own.set(r.bot_id, new Map()).get(r.bot_id)).set(Number(r.n), r.emoji_id);
+  const bots = new Map();
+  const add = (id, bot) => { if (/^\d+$/.test(String(id ?? ''))) (bots.get(String(id)) ?? bots.set(String(id), new Set()).get(String(id))).add(bot); };
+  for (const b of (await pool.query('SELECT id,design,other_emoji FROM hosted_bots')).rows) {
+    for (const n of designNumbers(typeof b.design === 'string' ? JSON.parse(b.design) : b.design)) add(own.get(b.id)?.get(n) ?? shared.get(n), b.id);
+    add(b.other_emoji, b.id);
+  }
+  const picked = await pool.query("SELECT bot_id,emoji_id FROM bot_categories WHERE emoji_id<>'' UNION ALL SELECT bot_id,emoji_id FROM bot_products WHERE emoji_id<>''");
+  for (const r of picked.rows) add(r.emoji_id, r.bot_id);
+  return new Map([...bots].map(([id, set]) => [id, set.size]));
+}
+
 // The shared list as one bot sees it: an emoji this bot had before the list was shared keeps the bot's own older number.
 // Without a bot (the main admin's view) every emoji shows under its shared number.
 const VIEW = `SELECT COALESCE(b.n,s.n) AS n,s.emoji_id,s.fallback,s.image,s.image_type
   FROM shared_emojis s LEFT JOIN bot_emojis b ON b.bot_id=$1 AND b.emoji_id=s.emoji_id ORDER BY s.n`;
-/** The list as the website shows it, pictures included. `bot` is null for the main admin, the only one who may remove an emoji (`mine`). */
+/** The list as the website shows it, pictures included. `bot` is null for the main admin, the only one who may remove an emoji (`mine`);
+ * that view also says in how many bots each emoji is in use (`used`, with `counts_use` so the website knows the count is there). */
 export async function emojiView(pool, bot) {
   const rows = (await pool.query(VIEW, [bot?.id ?? null])).rows;
-  return { max: await emojiMax(pool), shared: true, admin: !bot, bot_username: bot?.bot_username ?? '', admin_tg_id: String(bot?.admin_telegram_id ?? ''),
-    emojis: rows.map(r => ({ n: Number(r.n), id: r.emoji_id, fallback: r.fallback || '⭐', mine: !bot, image: r.image && r.image_type ? `data:${r.image_type};base64,${Buffer.from(r.image).toString('base64')}` : '' })) };
+  const use = bot ? null : await emojiUse(pool);
+  // An emoji the admin chose to stand for a normal one shows in every bot, so it counts as in use too.
+  if (use) for (const r of (await pool.query('SELECT emoji_id FROM emoji_choices')).rows) use.set(r.emoji_id, (use.get(r.emoji_id) ?? 0) + 1);
+  return { max: await emojiMax(pool), shared: true, admin: !bot, ...(use ? { counts_use: true } : {}), bot_username: bot?.bot_username ?? '', admin_tg_id: String(bot?.admin_telegram_id ?? ''),
+    emojis: rows.map(r => ({ n: Number(r.n), id: r.emoji_id, fallback: r.fallback || '⭐', mine: !bot, ...(use?.get(r.emoji_id) ? { used: use.get(r.emoji_id) } : {}), image: r.image && r.image_type ? `data:${r.image_type};base64,${Buffer.from(r.image).toString('base64')}` : '' })) };
 }
 /** The main admin removes emojis (by their shared numbers) from the list for every shop, all or none. Returns how many were there. */
 export async function removeEmojis(pool, numbers) {
@@ -293,4 +321,23 @@ export async function removeEmojis(pool, numbers) {
     if (ids.length) await client.query('DELETE FROM bot_emojis WHERE emoji_id=ANY($1)', [ids]);
     return ids.length;
   }).then(n => { forgetPremiumBook(pool); return n; });
+}
+
+// Owner's rule (2026-12-30): the main admin decides which saved premium emoji stands for a normal emoji; nothing is picked by itself.
+/** The choices as the website shows them: the normal emoji and the shared number of its premium one. */
+export async function emojiChoices(pool) {
+  const rows = (await pool.query('SELECT c.shown,s.n FROM emoji_choices c JOIN shared_emojis s ON s.emoji_id=c.emoji_id ORDER BY c.updated_at,c.normal')).rows;
+  return rows.map(r => ({ normal: r.shown, n: Number(r.n) }));
+}
+/** Sets the premium emoji (by its shared number) that stands for one normal emoji in every bot; `n` null puts the normal emoji back. */
+export async function setEmojiChoice(pool, normal, n) {
+  if (!isOneEmoji(normal)) throw new ApiError(400, 'Give exactly one normal emoji');
+  const k = emojiKey(normal);
+  if (n === null) await pool.query('DELETE FROM emoji_choices WHERE normal=$1', [k]);
+  else {
+    const put = await pool.query(`INSERT INTO emoji_choices(normal,shown,emoji_id) SELECT $1,$2,emoji_id FROM shared_emojis WHERE n=$3
+      ON CONFLICT (normal) DO UPDATE SET shown=EXCLUDED.shown,emoji_id=EXCLUDED.emoji_id,updated_at=now()`, [k, normal, n]);
+    if (!put.rowCount) throw new ApiError(404, 'This emoji is not in the list any more');
+  }
+  forgetPremiumBook(pool);
 }

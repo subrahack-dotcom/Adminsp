@@ -2,13 +2,14 @@ import { useState } from "react";
 import { Ic } from "@/components/icon";
 import { EmojisCard, type EmojiRemoval } from "@/components/hosting/bot-emojis";
 import { Busy, useShopAction } from "@/components/hosting/shared";
+import { EmojiDesign } from "./emoji-design";
 import { Ei, SaveSwitches, useAdmin, useAdminQuery, useSwitches } from "./core";
 
 const BASE = "/hosted-bots/default-design";
 /** What the server did with a pack (`loadEmojiPack` in server/src/bot/emojis.js). */
 type PackResult = { title: string; found: number; added: number; already: number; full: number; total: number; max: number; /** emojis of this pack still without a picture; missing on an older server */ missing?: number };
 /** How many saved emojis have no picture, and the list's limit with its range (`pictureCount`). The limit is missing on an older server. */
-type PictureCount = { missing: number; total: number; max?: number; max_low?: number; max_high?: number };
+type PictureCount = { missing: number; total: number; max?: number; max_low?: number; /** null: no upper end */ max_high?: number | null };
 /** An emoji still without a picture, and why; `again` means a later try can get it. */
 type Problem = { n: number; fallback: string; again: boolean; why: string };
 /** One step of fetching the pictures (`fetchMissingPictures`); an older server names no problems. */
@@ -25,7 +26,11 @@ export function PremiumEmojis() {
   const [result, setResult] = useState<PackResult | null>(null);
   const [open, setOpen] = useState(false);   // the list carries hundreds of pictures, so it is read only when asked for
   // Owner's rule: an emoji is first marked, and only Save changes removes it. Kept here, so hiding the list does not lose the marks.
-  const marks = useSwitches((changes) => call("POST", `${BASE}/ctl/emojis/remove`, { body: { numbers: changes.map(([n]) => Number(n)) } }), "Emojis removed");
+  const marks = useSwitches(async (changes) => {
+    // "Select all" can mark a very long list, so it goes in parts a server of any age accepts.
+    const numbers = changes.map(([n]) => Number(n));
+    for (let at = 0; at < numbers.length; at += 1000) await call("POST", `${BASE}/ctl/emojis/remove`, { body: { numbers: numbers.slice(at, at + 1000) } });
+  }, "Emojis removed");
   const removal: EmojiRemoval = { marked: (n) => marks.bind(String(n), false).on, mark: (n, on) => marks.bind(String(n), false).onChange(on), count: marks.count, busy: marks.busy };
   // A picture Telegram did not give in time leaves the normal emoji on the website. The count is missing on a server without this feature.
   const count = useAdminQuery<PictureCount>(`${BASE}/ctl/emojis/pictures`, undefined, role === "admin");
@@ -49,9 +54,9 @@ export function PremiumEmojis() {
       setFetched(sum);
     });
   }
-  async function saveLimit(from: number, to: number, text: string) {
+  async function saveLimit(from: number, to: number | null, text: string) {
     const value = Number(text);
-    if (!/^\d+$/.test(text) || value < from || value > to) return toast(`Enter a whole number from ${from} to ${to}`, "bad");
+    if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < from || (to !== null && value > to)) return toast(to === null ? `Enter a whole number, ${from} or more` : `Enter a whole number from ${from} to ${to}`, "bad");
     const done = await act("limit", () => call("POST", `${BASE}/ctl/emojis/limit`, { body: { max: value } }), "Emoji limit saved");
     if (done) setLimit(null);
   }
@@ -81,9 +86,9 @@ export function PremiumEmojis() {
     </div> : null}
     {role === "admin" && max !== undefined && low !== undefined && high !== undefined ? <div className="card" data-testid="emoji-limit">
       <h3><Ic n="sliders" /> Emoji limit</h3>
-      <div className="note" style={{ marginBottom: 8 }}><b>{total} of {max}</b> saved. Choose a limit from {low} to {high}. Lowering it deletes no emoji: the saved ones stay, and new ones are added only while the total is below the limit.</div>
+      <div className="note" style={{ marginBottom: 8 }}><b>{total} of {max}</b> saved. {high === null ? `Choose any limit from ${low} up; there is no upper limit.` : `Choose a limit from ${low} to ${high}.`} Lowering it deletes no emoji: the saved ones stay, and new ones are added only while the total is below the limit.</div>
       <form noValidate onSubmit={(e) => { e.preventDefault(); void saveLimit(low, high, (limit ?? String(max)).trim()); }}>
-        <input className="tx" type="number" inputMode="numeric" aria-label="Emoji limit" min={low} max={high} step={1} value={limit ?? String(max)} onChange={(e) => setLimit(e.target.value)} />
+        <input className="tx" type="number" inputMode="numeric" aria-label="Emoji limit" min={low} {...(high === null ? {} : { max: high })} step={1} value={limit ?? String(max)} onChange={(e) => setLimit(e.target.value)} />
         <button type="submit" className="btn" disabled={busy !== null}><Busy on={busy === "limit"} text="Saving…">Save limit</Busy></button>
       </form>
     </div> : null}
@@ -106,6 +111,7 @@ export function PremiumEmojis() {
         {unnamed ? <div style={{ marginTop: 6 }}>{unnamed} more without a picture are not listed here.</div> : null}
       </div> : null}
     </div> : null}
+    <EmojiDesign />
     <button type="button" className="ib" aria-expanded={open} style={{ marginBottom: 10 }} onClick={() => setOpen(!open)}>{open ? "Hide saved emojis" : "Show saved emojis"}</button>
     {open ? <EmojisCard base={BASE} adminOnly {...(role === "admin" ? { removal } : {})} /> : null}
     <SaveSwitches switches={marks} />

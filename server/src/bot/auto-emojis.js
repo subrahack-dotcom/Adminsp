@@ -1,7 +1,9 @@
-// Owner's rule (2026-12-30): every normal emoji a bot shows becomes its premium (Telegram custom) emoji wherever the shared list
-// (shared_emojis) has one saved for it; an emoji with no premium one stays normal. It is done here, at the one place every message
-// of a hosted bot passes (runtime.js `call`), so no screen has to ask for it. In a text the normal emoji stays inside the premium
-// one as its stand-in, so a bot Telegram does not let use premium emojis shows exactly what it showed before.
+// Owner's rule (2026-12-30): a normal emoji a bot shows becomes a premium (Telegram custom) emoji only where the main admin chose
+// which saved premium emoji stands for it (emoji_choices, Admin → Telegram bots → Emoji design); every other emoji stays normal.
+// Nothing is picked by itself: the first saved emoji Telegram tied to a normal one used to be taken, which put logos into alerts.
+// It is done here, at the one place every message of a hosted bot passes (runtime.js `call`), so no screen has to ask for it. In a
+// text the normal emoji stays inside the premium one as its stand-in, so a bot whose maker has no Telegram Premium shows exactly
+// the normal emojis, with the rest of the message the same.
 import { tg } from './telegram.js';
 
 const TTL_MS = 30000;        // how long the list is trusted before it is read again
@@ -15,19 +17,25 @@ const PART = '\\p{Extended_Pictographic}(?:\\uFE0F|\\p{Emoji_Modifier})?';
 const EMOJI = `(?:\\p{Regional_Indicator}{2}|[0-9#*]\\uFE0F?\\u20E3|${PART}(?:\\u200D${PART})*)`;
 const EVERY = new RegExp(EMOJI, 'gu');
 const FIRST = new RegExp(`^(\\s*)(${EMOJI})\\s*`, 'u');
+const ONE = new RegExp(`^${EMOJI}$`, 'u');
 const key = emoji => String(emoji).replace(/\uFE0F/g, '');
+/** One emoji as it is compared: without its invisible "picture" mark. */
+export const emojiKey = key;
+/** True when the text is exactly one emoji. */
+export const isOneEmoji = text => ONE.test(String(text));
+/** Every different emoji of a text, in the order they first appear. */
+export const emojisIn = text => { const seen = new Map(); for (const found of String(text).match(EVERY) ?? []) if (!seen.has(key(found))) seen.set(key(found), found); return [...seen.values()]; };
 
-/** The premium emoji that stands for each normal emoji: Map<normal emoji, Telegram emoji ID>. Of several saved for one normal emoji, the first saved one. */
+/** The premium emoji the main admin chose for each normal emoji: Map<normal emoji, Telegram emoji ID>. */
 export async function premiumBook(pool) {
   const have = books.get(pool);
   if (have && Date.now() - have.at < TTL_MS) return have.book;
-  const rows = (await pool.query("SELECT emoji_id,fallback FROM shared_emojis WHERE fallback<>'' ORDER BY n")).rows;
-  const book = new Map();
-  for (const r of rows) { const k = key(r.fallback); if (k && !book.has(k)) book.set(k, r.emoji_id); }
+  const rows = (await pool.query('SELECT normal,emoji_id FROM emoji_choices')).rows;
+  const book = new Map(rows.map(r => [key(r.normal), r.emoji_id]));
   books.set(pool, { at: Date.now(), book });
   return book;
 }
-/** The shared list changed: read it again for the next message. */
+/** The choices or the shared list changed: read them again for the next message. */
 export const forgetPremiumBook = pool => { books.delete(pool); };
 
 /** Telegram refused this bot's premium button icons: leave them out for a while instead of sending every message twice. */

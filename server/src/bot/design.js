@@ -7,7 +7,9 @@ import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { DIVIDER, escapeHtml } from './format.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
-import { emojiHtml, emojiIcon, emojiView, EMOJI_LIMIT_HIGH, EMOJI_LIMIT_LOW, fetchMissingPictures, loadEmojiPack, pictureCount, removeEmojis, setEmojiMax } from './emojis.js';
+import { emojiChoices, emojiHtml, emojiIcon, emojiView, EMOJI_LIMIT_LOW, fetchMissingPictures, loadEmojiPack, pictureCount, removeEmojis, setEmojiChoice, setEmojiMax } from './emojis.js';
+import { emojisIn } from './auto-emojis.js';
+import { alertEmojis } from './alerts.js';
 import { readSettings, writeSetting } from '../settings.js';
 import { BUTTON_FONT_IDS } from './fonts.js';
 import { productsLayout } from './layout.js';
@@ -223,6 +225,17 @@ export function defaultDesignRoutes(router, pool, audit, fetcher = fetch) {
   });
   // The shared emoji list: every admin account sees it here, and only the main admin adds a pack or removes emojis, for every shop at once.
   router.get('/default-design/ctl/emojis', async (req, res) => res.json(await emojiView(pool, null)));
+  // Owner's rule (2026-12-30): which premium emoji stands for a normal emoji in every bot is the main admin's choice, one by one.
+  // `suggested` names the normal emojis the admin alerts use, so the admin sees what there is to choose for.
+  const choices = async () => ({ choices: await emojiChoices(pool), suggested: emojisIn(`🧪${alertEmojis()}`) });
+  router.get('/default-design/ctl/emojis/choices', async (req, res) => res.json(await choices()));
+  router.post('/default-design/ctl/emojis/choices', async (req, res) => {
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can choose which premium emoji is shown');
+    const { normal, n } = z.object({ normal: z.string().trim().min(1).max(32), n: z.number().int().min(1).max(999999).nullable() }).strict().parse(req.body);
+    await setEmojiChoice(pool, normal, n);
+    await audit(pool, req, 'shared_emoji_choice', 'setting', 'emoji_choices', { normal, n });
+    res.json({ ok: true, ...(await choices()) });
+  });
   router.post('/default-design/ctl/emojis/pack', async (req, res) => {
     if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can load an emoji pack');
     const { link } = z.object({ link: z.string().trim().min(1, 'Paste the pack link').max(300) }).strict().parse(req.body);
@@ -239,9 +252,10 @@ export function defaultDesignRoutes(router, pool, audit, fetcher = fetch) {
     res.json({ ok: true, ...(await fetchMissingPictures(pool, fetcher, after)) });
   });
   // Owner's rule (2026-12-28): the main admin makes the shared list larger or smaller. A smaller limit removes no emoji.
+  // Since 2026-12-30 any whole number from 0 up is allowed; 0 lets no new emoji in.
   router.post('/default-design/ctl/emojis/limit', async (req, res) => {
     if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can change the emoji limit');
-    const { max } = z.object({ max: z.number().int().min(EMOJI_LIMIT_LOW, `The limit cannot be below ${EMOJI_LIMIT_LOW}`).max(EMOJI_LIMIT_HIGH, `The limit cannot be above ${EMOJI_LIMIT_HIGH}`) }).strict().parse(req.body);
+    const { max } = z.object({ max: z.number().int().min(EMOJI_LIMIT_LOW, `The limit cannot be below ${EMOJI_LIMIT_LOW}`).max(Number.MAX_SAFE_INTEGER, 'That number is too large') }).strict().parse(req.body);
     await setEmojiMax(pool, max);
     await audit(pool, req, 'shared_emoji_limit', 'setting', 'shared_emojis', { max });
     res.json({ ok: true, ...(await pictureCount(pool)) });
@@ -249,7 +263,7 @@ export function defaultDesignRoutes(router, pool, audit, fetcher = fetch) {
   // Every emoji marked on the page goes in one save; one that is already gone is no error, as the result is what was asked for.
   router.post('/default-design/ctl/emojis/remove', async (req, res) => {
     if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can remove an emoji');
-    const { numbers } = z.object({ numbers: z.array(z.number().int().min(1).max(999999)).min(1).max(EMOJI_LIMIT_HIGH) }).strict().parse(req.body);
+    const { numbers } = z.object({ numbers: z.array(z.number().int().min(1).max(999999)).min(1).max(100000) }).strict().parse(req.body);
     const removed = await removeEmojis(pool, numbers);
     await audit(pool, req, 'shared_emoji_remove', 'setting', 'shared_emojis', { numbers, removed });
     res.json({ ok: true, removed });

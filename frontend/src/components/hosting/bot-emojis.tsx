@@ -36,6 +36,7 @@ function usePages(emojis: BotEmoji[], start = 1) {
   return { shown, pager };
 }
 
+const pick: CSSProperties = { height: 32, padding: "0 10px" };
 const cell: CSSProperties = { height: 40, width: 40, padding: 0, flex: "none", display: "inline-flex", alignItems: "center", justifyContent: "center" };
 /** The owner's emojis as tap targets. `picked` marks the one in use. */
 export function EmojiGrid({ emojis, picked, onPick, label = "Premium emojis" }: { emojis: BotEmoji[]; picked?: number | undefined; onPick: (emoji: BotEmoji) => void; label?: string }) {
@@ -61,19 +62,33 @@ export function EmojisCard({ base, adminOnly = false, removal }: { base: string;
   const { shown, pager } = usePages(emojis);
   if (adminOnly && !data) return error ? <LoadError error={error} /> : <Loading />;
   if (!data) return error ? <div className="card"><h3><Ic n="smile" /> My premium emojis</h3><div className="note">Premium emojis open once the shop's server has received its latest update.</div></div> : null;
+  const marked = removal ? emojis.filter((e) => removal.marked(e.n)) : [];
+  const inUse = emojis.filter((e) => (e.used ?? 0) > 0);
+  const markedInUse = marked.filter((e) => (e.used ?? 0) > 0);
   return <details className="card" data-testid="emoji-library" open={adminOnly || undefined}>
     <summary style={{ cursor: "pointer", listStyle: "none", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
       <h3 style={{ margin: 0 }}><Ic n="smile" /> {data.shared ? "Premium emojis" : "My premium emojis"}</h3><span className="note" style={{ flex: "none" }}>{emojis.length} / {data.max} ▾</span></summary>
     <div style={{ marginTop: 10 }}>
       <EmojiHowTo data={data} />
       {removal && emojis.length ? <div className="note" style={{ marginTop: 8 }}>Tap ✕ on every emoji you want to remove, then press <b>Save changes</b>. Nothing is removed before that.</div> : null}
+      {removal && emojis.length ? <div role="group" aria-label="Select emojis" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+        <button type="button" className="ib" style={pick} disabled={removal.busy || marked.length === emojis.length} onClick={() => emojis.forEach((e) => removal.mark(e.n, true))}>Select all ({emojis.length})</button>
+        {data.counts_use && inUse.length ? <button type="button" className="ib" style={pick} disabled={removal.busy || !markedInUse.length} onClick={() => markedInUse.forEach((e) => removal.mark(e.n, false))}>Unselect used ({inUse.length})</button> : null}
+        <button type="button" className="ib" style={pick} disabled={removal.busy || !marked.length} onClick={() => marked.forEach((e) => removal.mark(e.n, false))}>Unselect all</button>
+      </div> : null}
+      {removal && data.counts_use && emojis.length ? <div className="note" data-testid="emoji-use" style={{ marginTop: 8 }}>{inUse.length
+        ? <><b>{inUse.length === 1 ? "1 emoji is" : `${inUse.length} emojis are`} in use</b> in a bot (its design, a category or a product, or chosen under Emoji design) and carry an <b>In use</b> label. To remove only the others, press <b>Select all</b>, then <b>Unselect used</b>.</>
+        : <>No saved emoji is in use in any bot right now.</>}</div> : null}
       {emojis.length ? <><div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>{shown.map((e) => {
         const gone = removal?.marked(e.n) ?? false;
-        return <div key={e.n} style={{ display: "inline-flex", alignItems: "center", gap: 4, border: `1px ${gone ? "dashed var(--bad)" : "solid var(--line)"}`, borderRadius: 10, padding: removal ? "4px 4px 4px 8px" : "4px 8px" }}>
+        const used = removal ? e.used ?? 0 : 0;
+        return <div key={e.n} title={used ? `In use in ${used === 1 ? "1 bot" : `${used} bots`}` : undefined} style={{ display: "inline-flex", alignItems: "center", gap: 4, border: `1px ${gone ? "dashed var(--bad)" : "solid var(--line)"}`, borderRadius: 10, padding: removal ? "4px 4px 4px 8px" : "4px 8px" }}>
           <span style={{ opacity: gone ? 0.3 : 1 }}><EmojiPic emoji={e} size={24} /></span>
-          {removal ? <button type="button" className={gone ? "ib" : "ib r"} aria-label={`${gone ? "Keep" : "Remove"} premium emoji ${e.n}`} style={{ height: 28, padding: "0 8px", flex: "none" }} disabled={removal.busy}
+          {used ? <span style={{ fontSize: 10, fontWeight: 700, lineHeight: 1, color: gone ? "var(--bad)" : "var(--txt)", whiteSpace: "nowrap" }}>In use</span> : null}
+          {removal ? <button type="button" className={gone ? "ib" : "ib r"} aria-label={`${gone ? "Keep" : "Remove"} premium emoji ${e.n}${used ? " (in use)" : ""}`} style={{ height: 28, padding: "0 8px", flex: "none" }} disabled={removal.busy}
             onClick={() => removal.mark(e.n, !gone)}>{gone ? <Ic n="undo" /> : <Ei of="✕" plain />}</button> : null}</div>; })}</div>{pager}</>
         : <div className="note" style={{ marginTop: 8 }}><b>No emoji saved yet.</b></div>}
+      {markedInUse.length ? <div className="note" role="alert" style={{ marginTop: 10, color: "var(--bad)" }}><b>{markedInUse.length === 1 ? "1 selected emoji is" : `${markedInUse.length} selected emojis are`} in use in a bot.</b> Removing {markedInUse.length === 1 ? "it" : "them"} makes {markedInUse.length === 1 ? "it" : "them"} disappear from that bot. Press <b>Unselect used</b> to keep {markedInUse.length === 1 ? "it" : "them"} and remove only the others.</div> : null}
       {removal?.count ? <div className="note" role="status" style={{ marginTop: 10, color: "var(--bad)" }}>{removal.count === 1 ? "1 emoji" : `${removal.count} emojis`} will be removed for every shop and stop showing in every bot when you press Save changes.</div> : null}
       <div className="note" style={{ marginTop: 10 }}>Telegram shows premium emojis only when the Telegram account that owns your bot has Telegram Premium. Without it your customers see the normal emoji instead, and nothing breaks.</div>
     </div>

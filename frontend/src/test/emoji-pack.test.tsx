@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), toast: vi.fn(), role: "admin", pictures: null as { missing: number; total: number; max?: number; max_low?: number; max_high?: number } | null }));
+const mocks = vi.hoisted(() => ({ call: vi.fn(), toast: vi.fn(), role: "admin", pictures: null as { missing: number; total: number; max?: number; max_low?: number; max_high?: number | null } | null }));
 vi.mock("@/components/admin/core", () => ({
   Ei: () => null,
   SaveSwitches: () => null,
@@ -58,7 +58,7 @@ it("shows no picture section on a server that does not count pictures yet, or to
   expect(screen.queryByTestId("emoji-pictures")).toBeNull();
 });
 
-// Owner's rule: the main admin sets the list's limit, from 10 to 2000, and the counts are read again after it.
+// The main admin sets the list's limit inside the range the server names (an older server: 10 to 2000), and the counts are read again after it.
 it("saves a new emoji limit only inside the range, and reads the counts again", async () => {
   mocks.pictures = { missing: 0, total: 300, max: 500, max_low: 10, max_high: 2000 };
   mocks.call.mockImplementation(async () => { mocks.pictures = { missing: 0, total: 300, max: 600, max_low: 10, max_high: 2000 }; return { ok: true }; });
@@ -80,6 +80,28 @@ it("saves a new emoji limit only inside the range, and reads the counts again", 
   await waitFor(() => expect(card.textContent).toMatch(/300 of 600 saved/));
   expect(mocks.call.mock.calls).toEqual([["POST", "/hosted-bots/default-design/ctl/emojis/limit", { body: { max: 600 } }]]);
   expect(refresh).toHaveBeenCalledWith({ queryKey: ["admin"] });
+});
+
+// Owner's rule (2026-12-30): the limit is any whole number from 0 up, with no upper end.
+it("lets the admin set any emoji limit from 0 up when the server names no upper end", async () => {
+  mocks.pictures = { missing: 0, total: 300, max: 500, max_low: 0, max_high: null };
+  mocks.call.mockResolvedValue({ ok: true });
+  show();
+  const card = screen.getByTestId("emoji-limit");
+  expect(card.textContent).toMatch(/Choose any limit from 0 up; there is no upper limit\./);
+  const input = screen.getByRole("spinbutton", { name: "Emoji limit" });
+  const save = screen.getByRole("button", { name: "Save limit" });
+  for (const wrong of ["-1", "600.5", ""]) {
+    fireEvent.change(input, { target: { value: wrong } });
+    fireEvent.click(save);
+  }
+  expect(mocks.call).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledWith("Enter a whole number, 0 or more", "bad");
+  for (const right of ["0", "1000000"]) {
+    fireEvent.change(input, { target: { value: right } });
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.call).toHaveBeenLastCalledWith("POST", "/hosted-bots/default-design/ctl/emojis/limit", { body: { max: Number(right) } }));
+  }
 });
 
 it("lists why each emoji has no picture, the ones to try again first", async () => {

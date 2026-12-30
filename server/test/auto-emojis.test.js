@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { premiumCheck, premiumEverywhere, premiumHtml } from '../src/bot/auto-emojis.js';
 import { stripIcons, tg } from '../src/bot/telegram.js';
+import { designNumbers } from '../src/bot/emojis.js';
 
 // Owner's rule (2026-12-30): every emoji that has a premium one shows as premium everywhere; one that has none stays normal.
 const book = new Map([['🔥', '111'], ['❤', '222'], ['👍🏽', '333'], ['🇮🇳', '444'], ['1⃣', '555']]);
@@ -75,4 +76,13 @@ test('a plain-text message (an admin alert, a purchase notification) gets premiu
 test('the check names the emojis that have a premium one and the ones that have none, each once', () => {
   assert.deepEqual(premiumCheck('🔥 Hot 🎁 deal 🔥 ❤️ 🎁', book), { used: ['🔥', '❤️'], missing: ['🎁'] });
   assert.deepEqual(premiumCheck('🔥', null), { used: [], missing: ['🔥'] });
+});
+
+// Owner's rule (2026-12-30): an emoji a bot's design uses is named as in use, so the admin can remove only the others.
+test("a design's premium emojis are the ones its texts and its buttons name", () => {
+  const design = { screens: { menu: { text: '{e100001} Hi {shop} {e7}{e100001}', rows: [[{ id: 'shop', label: 'Shop "icon":9', color: 'green', icon: 100002 }, { id: 'x', label: 'No icon', color: 'blue' }]] },
+    keys: { text: 'Plain {name}', rows: [] } } };
+  assert.deepEqual([...designNumbers(design)].sort((a, b) => a - b), [7, 100001, 100002]);
+  assert.deepEqual([...designNumbers({})], []);
+  assert.deepEqual([...designNumbers(null)], []);
 });
