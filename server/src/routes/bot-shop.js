@@ -588,7 +588,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   // The page shows the bot's own products on the Shop preview, laid out exactly as its customers get them.
   const designPage = async bot => {
     const products = productRows(await botCatalog(pool, bot, { tg_user_id: 0 })).slice(0, 30)
-      .map(row => row.map(p => ({ label: productLabel(p, row.length === 1), color: p.maintenance ? 'red' : 'blue', opens: 'product', icon: !p.maintenance && /^\d+$/.test(p.emoji) })));
+      .map(row => row.map(p => ({ label: productLabel(p), color: p.maintenance ? 'red' : 'blue', opens: 'product', icon: !p.maintenance && /^\d+$/.test(p.emoji) })));
     return designView(bot, await defaultDesign(pool), products);
   };
   router.get('/ctl/design', async (req, res) => res.json(await designPage(req.bot)));

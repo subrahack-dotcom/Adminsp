@@ -16,8 +16,9 @@ export function customerPricePaise(set, user, ownPaise) {
 // An own-stock product with no key left in any plan on sale shows as out of stock by itself.
 const soldOut = plans => plans.length > 0 && plans.every(pl => pl.own && pl.stock === 0);
 
-/** The name on a product's button in the Shop. A product under maintenance says so when it has a line of its own. */
-export const productLabel = (p, alone) => (p.maintenance ? `🛠️ ${p.name.toUpperCase()}${alone ? ' • maintenance' : ''}`
+/** The name on a product's button in the Shop. Owner's rule: a product under maintenance shows only the tool emoji and its name
+ *  (the red colour and the popup say the rest), so the button stays short. */
+export const productLabel = p => (p.maintenance ? `🛠️ ${p.name.toUpperCase()}`
   : `${String(p.emoji ?? '').startsWith('unicode:') ? `${p.emoji.slice(8)} ` : ''}${p.name.toUpperCase()}`);
 
 // The bot owner's Design choice, theirs alone: every product on half a line or every product on a full line.

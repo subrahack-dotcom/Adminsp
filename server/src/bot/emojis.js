@@ -331,13 +331,20 @@ export async function emojiChoices(pool) {
 }
 /** Sets the premium emoji (by its shared number) that stands for one normal emoji in every bot; `n` null puts the normal emoji back. */
 export async function setEmojiChoice(pool, normal, n) {
-  if (!isOneEmoji(normal)) throw new ApiError(400, 'Give exactly one normal emoji');
-  const k = emojiKey(normal);
-  if (n === null) await pool.query('DELETE FROM emoji_choices WHERE normal=$1', [k]);
-  else {
-    const put = await pool.query(`INSERT INTO emoji_choices(normal,shown,emoji_id) SELECT $1,$2,emoji_id FROM shared_emojis WHERE n=$3
-      ON CONFLICT (normal) DO UPDATE SET shown=EXCLUDED.shown,emoji_id=EXCLUDED.emoji_id,updated_at=now()`, [k, normal, n]);
-    if (!put.rowCount) throw new ApiError(404, 'This emoji is not in the list any more');
-  }
+  await setEmojiChoices(pool, [{ normal, n }]);
+}
+// Owner's rule (2026-12-30): the admin chooses on the screen first and "Save changes" sends every choice in one go.
+/** Saves several choices together: all of them or, when one is wrong, none. */
+export async function setEmojiChoices(pool, changes) {
+  for (const { normal } of changes) if (!isOneEmoji(normal)) throw new ApiError(400, 'Give exactly one normal emoji');
+  await transaction(pool, async client => {
+    for (const { normal, n } of changes) {
+      const k = emojiKey(normal);
+      if (n === null) { await client.query('DELETE FROM emoji_choices WHERE normal=$1', [k]); continue; }
+      const put = await client.query(`INSERT INTO emoji_choices(normal,shown,emoji_id) SELECT $1,$2,emoji_id FROM shared_emojis WHERE n=$3
+        ON CONFLICT (normal) DO UPDATE SET shown=EXCLUDED.shown,emoji_id=EXCLUDED.emoji_id,updated_at=now()`, [k, normal, n]);
+      if (!put.rowCount) throw new ApiError(404, `The premium emoji chosen for ${normal} is not in the list any more`);
+    }
+  });
   forgetPremiumBook(pool);
 }

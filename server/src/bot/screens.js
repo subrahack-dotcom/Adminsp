@@ -79,10 +79,10 @@ async function shopScreen(ctx, categoryId = '') {
   }
   // Each product keeps its place in the list and its own width (half or full line). A product under maintenance is red;
   // pressing it only shows a popup and never opens the product.
-  const button = (p, alone) => p.maintenance
-    ? red(productLabel(p, alone), `pm:${p.id}`)
-    : blue(productLabel(p, alone), `prod:${p.id}`, emojiIcon(p.emoji));
-  const keyboard = productRows(list).map(row => row.map(p => button(p, row.length === 1)));
+  const button = p => p.maintenance
+    ? red(productLabel(p), `pm:${p.id}`)
+    : blue(productLabel(p), `prod:${p.id}`, emojiIcon(p.emoji));
+  const keyboard = productRows(list).map(row => row.map(p => button(p)));
   return shopList(ctx, `${title}${list.length ? '' : '\n\n<i>No products here yet.</i>'}`, keyboard, back);
 }
 

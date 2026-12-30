@@ -21,6 +21,16 @@ export function EmojiPic({ emoji, size = 20 }: { emoji: BotEmoji; size?: number 
     : <span style={{ fontSize: size * 0.85, lineHeight: 1 }}>{emoji.fallback}</span>;
 }
 
+// A small checkered tile behind an emoji in a list or a picker, mixed from the theme's own text and card colours, so an
+// all-white or all-black emoji still shows in the light theme and in the dark one. Not used inside message text.
+const squares = "color-mix(in oklab, var(--txt) 38%, var(--card))";
+const gaps = "color-mix(in oklab, var(--txt) 14%, var(--card))";
+/** One premium emoji on the checkered tile. */
+export function EmojiTile({ emoji, size = 24, faded = false }: { emoji: BotEmoji; size?: number; faded?: boolean }) {
+  return <span data-testid="emoji-tile" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "none", width: size + 8, height: size + 8, borderRadius: 6, opacity: faded ? 0.3 : 1,
+    background: `repeating-conic-gradient(${squares} 0% 25%, ${gaps} 0% 50%) 50% / 10px 10px` }}><EmojiPic emoji={emoji} size={size} /></span>;
+}
+
 /** How many saved emojis one page shows; a list can hold hundreds. */
 export const EMOJI_PAGE = 48;
 /** One page of a long emoji list, with Previous / Next under it when there is more than one page. */
@@ -44,7 +54,7 @@ export function EmojiGrid({ emojis, picked, onPick, label = "Premium emojis" }: 
   const { shown, pager } = usePages(emojis, at < 0 ? 1 : Math.floor(at / EMOJI_PAGE) + 1);
   return <div><div role="group" aria-label={label} style={{ display: "flex", flexWrap: "wrap", gap: 4, maxHeight: 176, overflowY: "auto" }}>{shown.map((e) =>
     <button type="button" key={e.n} className="ib" aria-label={`Premium emoji ${e.n}`} aria-pressed={picked === e.n} title={emojiToken(e.n)}
-      style={{ ...cell, ...(picked === e.n ? { borderColor: "var(--card)", boxShadow: "0 0 0 2px var(--txt)" } : {}) }} onClick={() => onPick(e)}><EmojiPic emoji={e} size={24} /></button>)}</div>{pager}</div>;
+      style={{ ...cell, ...(picked === e.n ? { borderColor: "var(--card)", boxShadow: "0 0 0 2px var(--txt)" } : {}) }} onClick={() => onPick(e)}><EmojiTile emoji={e} size={24} /></button>)}</div>{pager}</div>;
 }
 
 /** How to save emojis, in the owner's words. */
@@ -82,8 +92,8 @@ export function EmojisCard({ base, adminOnly = false, removal }: { base: string;
       {emojis.length ? <><div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>{shown.map((e) => {
         const gone = removal?.marked(e.n) ?? false;
         const used = removal ? e.used ?? 0 : 0;
-        return <div key={e.n} title={used ? `In use in ${used === 1 ? "1 bot" : `${used} bots`}` : undefined} style={{ display: "inline-flex", alignItems: "center", gap: 4, border: `1px ${gone ? "dashed var(--bad)" : "solid var(--line)"}`, borderRadius: 10, padding: removal ? "4px 4px 4px 8px" : "4px 8px" }}>
-          <span style={{ opacity: gone ? 0.3 : 1 }}><EmojiPic emoji={e} size={24} /></span>
+        return <div key={e.n} title={used ? `In use in ${used === 1 ? "1 bot" : `${used} bots`}` : undefined} style={{ display: "inline-flex", alignItems: "center", gap: 4, border: `1px ${gone ? "dashed var(--bad)" : "solid var(--line)"}`, borderRadius: 10, padding: 4 }}>
+          <EmojiTile emoji={e} size={24} faded={gone} />
           {used ? <span style={{ fontSize: 10, fontWeight: 700, lineHeight: 1, color: gone ? "var(--bad)" : "var(--txt)", whiteSpace: "nowrap" }}>In use</span> : null}
           {removal ? <button type="button" className={gone ? "ib" : "ib r"} aria-label={`${gone ? "Keep" : "Remove"} premium emoji ${e.n}${used ? " (in use)" : ""}`} style={{ height: 28, padding: "0 8px", flex: "none" }} disabled={removal.busy}
             onClick={() => removal.mark(e.n, !gone)}>{gone ? <Ic n="undo" /> : <Ei of="✕" plain />}</button> : null}</div>; })}</div>{pager}</>

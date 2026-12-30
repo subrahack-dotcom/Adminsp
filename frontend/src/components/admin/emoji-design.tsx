@@ -9,7 +9,9 @@ import { Modal, useAdmin, useAdminQuery } from "./core";
 
 const BASE = "/hosted-bots/default-design";
 /** What the server knows (`emojiChoices`): each chosen normal emoji with its premium one's number, and the normal emojis the alerts use. */
-type Choices = { choices: { normal: string; n: number }[]; suggested: string[] };
+type Choices = { choices: { normal: string; n: number }[]; suggested: string[]; batch?: boolean };
+/** A choice made on the screen and not saved yet; `n` null puts the normal emoji back. */
+type Change = { normal: string; n: number | null };
 /** One emoji as it is compared: without its invisible "picture" mark (`emojiKey` on the server). */
 export const emojiKey = (emoji: string): string => emoji.replace(/\uFE0F/g, "");
 
@@ -34,15 +36,35 @@ export function EmojiDesign() {
   const { act, busy } = useShopAction();
   const q = useAdminQuery<Choices>(`${BASE}/ctl/emojis/choices`);
   const [extra, setExtra] = useState("");
+  // Owner's rule (2026-12-30): choosing only changes the screen; "Save changes" sends every choice to the server in one go.
+  const [draft, setDraft] = useState<Map<string, Change>>(new Map());
   // The list of emojis carries their pictures; it is read only once something is chosen, so the page opens fast.
   const chosen = Array.isArray(q.data?.choices) ? q.data.choices : null;
-  const { emojis } = useBotEmojis(BASE, Boolean(chosen?.length));
+  const { emojis } = useBotEmojis(BASE, Boolean(chosen?.length || draft.size));
   if (!chosen || !q.data) return null;
   const main = role === "admin";
-  const byKey = new Map(chosen.map((c) => [emojiKey(c.normal), c]));
-  const rows = [...new Map([...(q.data.suggested ?? []), ...chosen.map((c) => c.normal)].map((e) => [emojiKey(e), e])).values()];
-  const set = (normal: string, n: number | null) => act(`choice ${normal}`, () => call("POST", `${BASE}/ctl/emojis/choices`, { body: { normal, n } }), n === null ? `${normal} is normal again` : `Premium emoji chosen for ${normal}`);
-  const choose = (normal: string) => openModal(<ChooseModal normal={normal} picked={byKey.get(emojiKey(normal))?.n} onPick={(e) => void set(normal, e.n)} />);
+  const saved = new Map(chosen.map((c) => [emojiKey(c.normal), c]));
+  const rows = [...new Map([...(q.data.suggested ?? []), ...chosen.map((c) => c.normal), ...[...draft.values()].map((c) => c.normal)].map((e) => [emojiKey(e), e])).values()];
+  /** The premium emoji's number a normal emoji shows on the screen now: the unsaved choice first, then the saved one. */
+  const now = (normal: string): number | null => { const key = emojiKey(normal); return draft.has(key) ? draft.get(key)?.n ?? null : saved.get(key)?.n ?? null; };
+  const count = rows.filter((normal) => now(normal) !== null).length;
+  function set(normal: string, n: number | null) {
+    const key = emojiKey(normal);
+    setDraft((old) => {
+      const next = new Map(old);
+      // A choice that is the same as the saved one is not a change.
+      if ((saved.get(key)?.n ?? null) === n) next.delete(key); else next.set(key, { normal, n });
+      return next;
+    });
+  }
+  const choose = (normal: string) => openModal(<ChooseModal normal={normal} picked={now(normal) ?? undefined} onPick={(e) => set(normal, e.n)} />);
+  async function save() {
+    const changes = [...draft.values()];
+    // A server from before "Save changes" takes one choice at a time.
+    const send = q.data?.batch ? () => call("POST", `${BASE}/ctl/emojis/choices`, { body: { changes } })
+      : async () => { for (const change of changes) await call("POST", `${BASE}/ctl/emojis/choices`, { body: change }); };
+    if (await act("emoji choices", send, `${changes.length} ${changes.length === 1 ? "change" : "changes"} saved`)) setDraft(new Map());
+  }
   function add() {
     const normal = extra.trim();
     if (!normal) return toast("Type one normal emoji first", "bad");
@@ -52,18 +74,19 @@ export function EmojiDesign() {
   return <div className="card" data-testid="emoji-design">
     <h3><Ic n="smile" /> Emoji design</h3>
     <div className="note" style={{ marginBottom: 8 }}>Choose which premium emoji every bot shows in place of a normal emoji, in alerts, messages and button names. <b>Nothing is chosen by itself:</b> an emoji with no choice stays normal. A bot whose maker has no Telegram Premium shows the normal emoji, and the rest of the message looks the same.</div>
-    <div className="note" style={{ marginBottom: 8 }}><b>{chosen.length} chosen.</b> The emojis below are the ones the admin alerts use{chosen.length ? ", and the ones you chose" : ""}.</div>
+    <div className="note" style={{ marginBottom: 8 }}><b>{count} chosen.</b> The emojis below are the ones the admin alerts use{count ? ", and the ones you chose" : ""}.{main ? <> Your choices are kept on this screen until you tap <b>Save changes</b>.</> : null}</div>
     <ul aria-label="Emoji design" style={{ listStyle: "none", margin: 0, padding: 0 }}>{rows.map((normal) => {
-      const mine = byKey.get(emojiKey(normal));
-      const emoji = mine ? emojis.find((e) => e.n === mine.n) : undefined;
+      const n = now(normal);
+      const emoji = n === null ? undefined : emojis.find((e) => e.n === n);
       return <li key={emojiKey(normal)} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) auto", alignItems: "center", gap: 8, borderTop: "1px solid var(--line)", padding: "6px 0" }}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
           <span style={{ fontSize: 22, lineHeight: 1 }}>{normal}</span><span aria-hidden="true">→</span>
-          {mine ? <>{emoji ? <EmojiPic emoji={emoji} size={26} /> : null}<b>Premium #{mine.n}</b></> : <span className="note">Normal</span>}
+          {n !== null ? <>{emoji ? <EmojiPic emoji={emoji} size={26} /> : null}<b>Premium #{n}</b></> : <span className="note">Normal</span>}
+          {draft.has(emojiKey(normal)) ? <span className="note">Not saved yet</span> : null}
         </span>
         {main ? <span style={{ display: "inline-flex", gap: 6 }}>
-          <button type="button" className="ib" style={{ height: 32, padding: "0 12px" }} aria-label={`${mine ? "Change" : "Choose"} premium emoji for ${normal}`} disabled={busy !== null} onClick={() => choose(normal)}>{mine ? "Change" : "Choose"}</button>
-          {mine ? <button type="button" className="ib r" style={{ height: 32, padding: "0 12px" }} aria-label={`Show ${normal} as normal`} disabled={busy !== null} onClick={() => void set(normal, null)}>Normal</button> : null}
+          <button type="button" className="ib" style={{ height: 32, padding: "0 12px" }} aria-label={`${n !== null ? "Change" : "Choose"} premium emoji for ${normal}`} disabled={busy !== null} onClick={() => choose(normal)}>{n !== null ? "Change" : "Choose"}</button>
+          {n !== null ? <button type="button" className="ib r" style={{ height: 32, padding: "0 12px" }} aria-label={`Show ${normal} as normal`} disabled={busy !== null} onClick={() => set(normal, null)}>Normal</button> : null}
         </span> : null}
       </li>; })}</ul>
     {main ? <form style={{ marginTop: 10 }} onSubmit={(e) => { e.preventDefault(); add(); }}>
@@ -71,5 +94,10 @@ export function EmojiDesign() {
       <input className="tx" type="text" aria-label="Another normal emoji" placeholder="One emoji, for example 🔥" maxLength={32} autoComplete="off" value={extra} onChange={(e) => setExtra(e.target.value)} />
       <button type="submit" className="btn" disabled={busy !== null}>Choose its premium emoji</button>
     </form> : <div className="note" style={{ marginTop: 8 }}>Only the main admin can change these.</div>}
+    {main && draft.size ? <div style={{ marginTop: 10 }}>
+      <div className="note" style={{ marginBottom: 6 }}><b>{draft.size} {draft.size === 1 ? "change is" : "changes are"} not saved yet.</b> The bots keep the old emojis until you save.</div>
+      <button type="button" className="btn" disabled={busy !== null} onClick={() => void save()}>{busy ? "Saving…" : "Save changes"}</button>
+      <button type="button" className="ib" style={{ height: 32, padding: "0 12px", marginTop: 6 }} disabled={busy !== null} onClick={() => setDraft(new Map())}>Discard changes</button>
+    </div> : null}
   </div>;
 }

@@ -365,6 +365,13 @@ test('a normal emoji shows as the premium one the main admin chose, in every mes
   await write(s.agent, 'post', CHOICES, { normal: '🔥', n: 999998 }).expect(404);
   const set = (await write(s.agent, 'post', CHOICES, { normal: '🔥', n }).expect(200)).body;
   assert.deepEqual(set.choices, [{ normal: '🔥', n }]);
+  // "Save changes" sends several choices together: one wrong choice saves none of them, a good list saves all.
+  assert.equal(set.batch, true);
+  await write(s.agent, 'post', CHOICES, { changes: [{ normal: '🎁', n }, { normal: '✅', n: 999998 }] }).expect(404);
+  assert.deepEqual((await s.agent.get(CHOICES).expect(200)).body.choices, [{ normal: '🔥', n }]);
+  const many = (await write(s.agent, 'post', CHOICES, { changes: [{ normal: '🎁', n }, { normal: '✅', n }, { normal: '🔥', n: null }] }).expect(200)).body;
+  assert.deepEqual(many.choices.map(c => c.normal).sort(), ['✅', '🎁'].sort());
+  assert.deepEqual((await write(s.agent, 'post', CHOICES, { changes: [{ normal: '🎁', n: null }, { normal: '✅', n: null }, { normal: '🔥', n }] }).expect(200)).body.choices, [{ normal: '🔥', n }]);
   // A chosen emoji counts as in use, so "Unselect used" keeps it.
   assert.equal((await s.agent.get('/api/admin/hosted-bots/default-design/ctl/emojis').expect(200)).body.emojis.find(e => e.id === '111').used, 1);
   await s.say(555000111, { text: '/start' });

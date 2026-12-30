@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { DIVIDER, escapeHtml } from './format.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
-import { emojiChoices, emojiHtml, emojiIcon, emojiView, EMOJI_LIMIT_LOW, fetchMissingPictures, loadEmojiPack, pictureCount, removeEmojis, setEmojiChoice, setEmojiMax } from './emojis.js';
+import { emojiChoices, emojiHtml, emojiIcon, emojiView, EMOJI_LIMIT_LOW, fetchMissingPictures, loadEmojiPack, pictureCount, removeEmojis, setEmojiChoices, setEmojiMax } from './emojis.js';
 import { emojisIn } from './auto-emojis.js';
 import { ALERT_DESIGN_KEY, alertDesign, alertDesignView, alertEmojis, withAlertDesign } from './alerts.js';
 import { readSettings, writeSetting } from '../settings.js';
@@ -227,13 +227,16 @@ export function defaultDesignRoutes(router, pool, audit, fetcher = fetch) {
   router.get('/default-design/ctl/emojis', async (req, res) => res.json(await emojiView(pool, null)));
   // Owner's rule (2026-12-30): which premium emoji stands for a normal emoji in every bot is the main admin's choice, one by one.
   // `suggested` names the normal emojis the admin alerts use, so the admin sees what there is to choose for.
-  const choices = async () => ({ choices: await emojiChoices(pool), suggested: emojisIn(`🧪${alertEmojis()}`) });
+  // `batch` tells the website that several choices can be saved in one request (`changes`).
+  const choices = async () => ({ choices: await emojiChoices(pool), suggested: emojisIn(`🧪${alertEmojis()}`), batch: true });
   router.get('/default-design/ctl/emojis/choices', async (req, res) => res.json(await choices()));
   router.post('/default-design/ctl/emojis/choices', async (req, res) => {
     if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can choose which premium emoji is shown');
-    const { normal, n } = z.object({ normal: z.string().trim().min(1).max(32), n: z.number().int().min(1).max(999999).nullable() }).strict().parse(req.body);
-    await setEmojiChoice(pool, normal, n);
-    await audit(pool, req, 'shared_emoji_choice', 'setting', 'emoji_choices', { normal, n });
+    const one = z.object({ normal: z.string().trim().min(1).max(32), n: z.number().int().min(1).max(999999).nullable() }).strict();
+    const body = z.union([one, z.object({ changes: z.array(one).min(1).max(500) }).strict()]).parse(req.body);
+    const changes = 'changes' in body ? body.changes : [body];
+    await setEmojiChoices(pool, changes);
+    await audit(pool, req, 'shared_emoji_choice', 'setting', 'emoji_choices', changes.length === 1 ? changes[0] : { changes });
     res.json({ ok: true, ...(await choices()) });
   });
   // Owner's rule (2026-12-30): the main admin designs each alert's message; one design for the alerts of every bot.
