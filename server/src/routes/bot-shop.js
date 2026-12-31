@@ -18,7 +18,7 @@ import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '
 import { keepPlan, keptCatalog } from '../bot/kept-stock.js';
 import { OWN_LIMITS, ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
 import { pricePresetRoutes } from '../bot/price-presets.js';
-import { asMargin, livePrices, marginPrice, planMarginInput, syncPrices } from '../bot/plan-margins.js';
+import { asMargin, livePrices, ownerSave, planMarginInput, syncPrices } from '../bot/plan-margins.js';
 import { resellerEvent, sendRoleBanner } from '../bot/role-banner.js';
 import { MAX_OWNERS, cleanOwners, extraOwners } from '../bot/owners.js';
 import { BUTTON_COLORS, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
@@ -85,7 +85,7 @@ export async function setDefaultPrices(db, bot, plans, inrPerUsd, { reset = fals
   const defaultOf = pl => Number(defaults.get(pl.id)?.bot_price_paise ?? 0);
   const atCost = directOn(bot) && !onlyDefaults;
   // A plan with no default keeps its owner's margins: there is nothing to put in their place.
-  if (reset) await db.query(`UPDATE bot_plan_prices SET price_paise=0,reseller_price_paise=0,margin=NULL,reseller_margin=NULL WHERE bot_id=$1 AND plan_id::text = ANY($2::text[])`,
+  if (reset) await db.query(`UPDATE bot_plan_prices SET price_paise=0,reseller_price_paise=0,margin=NULL,reseller_margin=NULL,min_price_paise=NULL,reseller_min_price_paise=NULL WHERE bot_id=$1 AND plan_id::text = ANY($2::text[])`,
     [bot.id, plans.filter(pl => !pl.own && (atCost || defaultOf(pl) > 0) && toPaise(costRupees(pl.cost_cents, inrPerUsd)) > 0).map(pl => String(pl.id))]);
   for (const pl of plans) {
     const cost = toPaise(costRupees(pl.cost_cents, inrPerUsd));
@@ -377,8 +377,10 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       if (reseller <= 0) continue;
       found++;
       const cost = floorPaise(pl, settings.inr_per_usd);
-      changed += (await pool.query('UPDATE bot_plan_prices SET reseller_price_paise=$3,reseller_margin=$4::jsonb WHERE bot_id=$1 AND plan_id=$2 AND reseller_price_paise IS DISTINCT FROM $3',
-        [req.bot.id, pl.id, reseller, cost > 0 ? JSON.stringify(asMargin(reseller, cost)) : null])).rowCount;
+      // The owner's save: this price is the new reseller minimum, with its margin over today's cost.
+      changed += (await pool.query(`UPDATE bot_plan_prices SET reseller_price_paise=$3,reseller_margin=$4::jsonb,reseller_min_price_paise=$5 WHERE bot_id=$1 AND plan_id=$2
+        AND (reseller_price_paise IS DISTINCT FROM $3 OR reseller_min_price_paise IS DISTINCT FROM $5)`,
+        [req.bot.id, pl.id, reseller, cost > 0 ? JSON.stringify(asMargin(reseller, cost)) : null, cost > 0 ? reseller : null])).rowCount;
     }
     if (changed) await logEvent(pool, req.bot.id, `Default reseller price used: ${changed} plan price(s) set`);
     res.json({ ok: true, plans: found, changed });
@@ -393,20 +395,26 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const input = z.union([z.object({ price: rupeeInput, reseller_price: rupeeInput }).strict(),
       z.object({ margin: planMarginInput.nullable(), reseller_margin: planMarginInput.nullable() }).strict()]).parse(req.body);
     const pl = await planOf(req.bot, planId), cost = floorPaise(pl, (await publicSettings(pool)).inr_per_usd);
-    let saved;
+    let user, reseller;
     if ('margin' in input) {
       if (!(cost > 0)) throw new ApiError(400, 'This plan has no cost, so it takes a price, not a margin');
-      saved = { margin: input.margin, reseller_margin: input.reseller_margin, price: marginPrice(cost, input.margin), reseller: marginPrice(cost, input.reseller_margin) };
+      user = input.margin; reseller = input.reseller_margin;
     } else {
       await notBelowCost(pl, [['The user price', input.price], ['The reseller price', input.reseller_price]]);
-      const price = toPaise(input.price), reseller = toPaise(input.reseller_price);
-      saved = { price, reseller, margin: cost > 0 ? asMargin(price, cost) : null, reseller_margin: cost > 0 ? asMargin(reseller, cost) : null };
+      user = toPaise(input.price); reseller = toPaise(input.reseller_price);
+      if (cost > 0) { user = asMargin(user, cost); reseller = asMargin(reseller, cost); }
     }
+    // The owner's save (plan-margins.js): each price becomes its own new minimum with its margin; a price with no cost stays a plain price.
+    const was = cost > 0 ? livePrices((await pool.query('SELECT * FROM bot_plan_prices WHERE bot_id=$1 AND plan_id=$2', [req.bot.id, planId])).rows[0], cost) : null;
+    const plain = paise => ({ price: paise, margin: null, min: null });
+    const saved = cost > 0 ? [ownerSave(cost, user, was && { price: was.price_paise, margin: was.margin, min: was.min_price_paise }),
+      ownerSave(cost, reseller, was && { price: was.reseller_price_paise, margin: was.reseller_margin, min: was.reseller_min_price_paise })] : [plain(user), plain(reseller)];
     const json = m => (m ? JSON.stringify(m) : null);
-    await pool.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise,margin,reseller_margin) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb)
-      ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise,margin=EXCLUDED.margin,reseller_margin=EXCLUDED.reseller_margin`,
-      [req.bot.id, planId, saved.price, saved.reseller, json(saved.margin), json(saved.reseller_margin)]);
-    res.json({ ok: true, price: toRupees(saved.price), reseller_price: toRupees(saved.reseller) });
+    await pool.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise,margin,reseller_margin,min_price_paise,reseller_min_price_paise) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8)
+      ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise,margin=EXCLUDED.margin,reseller_margin=EXCLUDED.reseller_margin,
+        min_price_paise=EXCLUDED.min_price_paise,reseller_min_price_paise=EXCLUDED.reseller_min_price_paise`,
+      [req.bot.id, planId, saved[0].price, saved[1].price, json(saved[0].margin), json(saved[1].margin), saved[0].min, saved[1].min]);
+    res.json({ ok: true, price: toRupees(saved[0].price), reseller_price: toRupees(saved[1].price) });
   });
   router.post('/ctl/products/:pid/emoji', async (req, res) => {
     const pid = idSchema.parse(req.params.pid);

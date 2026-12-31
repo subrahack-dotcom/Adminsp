@@ -2,6 +2,8 @@
 
 Imported from project-migration-hub-e7ecd111-main.zip on 2026-12-31. Items 1-2 were done in the earlier project; items 3-5 are carried over from it. Migration record: `.lovable/migrate-external-project/ledger.json`. Older notes: `docs/handoff/` and `server/docs/` (unverified).
 
+Imported again from `admin-shops_v6.zip` into a new Lovable project on 2026-12-31: `frontend/` is now the project root, `server/` is unchanged.
+
 - [x] 1. Mobile browser check of the Products screen (2026-12-31): kept stock, own plan on a shop product and saved-keys flow passed; no bugs; website and server tests and oxlint pass.
 - [x] 2. `admin-shops_v3.zip` (`frontend/` + `server/`) verified and saved in Files (2026-12-31): install, build, 334 website and 350 server tests pass from the unzipped copy.
 - [ ] 3. Waiting on owner: BACKEND_URL and GROQ_API_KEY; then check live screens (Admin Alert design, Emoji design Save changes, checkerboard tiles, product name and colour, `{e<n>}` picker and preview, kept stock).
@@ -17,3 +19,10 @@ Imported from project-migration-hub-e7ecd111-main.zip on 2026-12-31. Items 1-2 w
 - [x] 13. Second audit fixes (2026-12-31): one payment added once; Glory bonus in the sub-seller summary; real visitor address in API and admin logs; password reset stops old API keys; at most 20 working API keys.
 - [x] 14. Owner's choice (2026-12-31): a new referral commission goes straight into the customer's bot wallet; referral money from before stays on its own line and the bot owner settles it by hand.
 - [x] 15. Items 13-14 tested (344 website, 375 server tests) and packed as `admin-shops_v6.zip` (replaces v5). Needs a redeploy of `server/` (version payment-once-1, migration 084 runs by itself). Not deployed.
+- [x] 16. `admin-shops_v6.zip` imported into this project (2026-12-31): 344 website tests pass, build OK, sign-in screen opens. Server tests not run here (need a Postgres).
+- [ ] 17. Waiting on owner: answer where data and accounts live (own server is in use), then BACKEND_URL, WEBSITE_KEY and GROQ_API_KEY in this project's secrets; then check sign-in and the live screens.
+- [x] 18. Owner confirmed (2026-12-31): data, accounts and bots stay on the owner's own server.
+- [x] 19. Bot price never falls with the cost (owner's rule 2026-12-31; cost 50 back to 40 gives 60 again): migration 085, server, website and tests (345 website, 377 server tests pass). Packed as `admin-shops_v7.zip` (replaces v6).
+- [ ] 20. Waiting on owner: redeploy `server/` (version bot-min-price-1, migration 085 runs by itself), then the website. Not deployed or published.
+- [x] 21. Database copy (owner's request 2026-12-31): Settings card with two connection strings and one button copies a whole PostgreSQL database into another, by hand only, with progress; never into the shop's own database (`server/src/db-copy.js`, `src/components/admin/database-copy.tsx`). Tested on a local Postgres 18, not on Neon and not in a signed-in browser. Packed as `admin-shops_v8.zip` (replaces v7).
+- [ ] 22. Waiting on owner: redeploy `server/` (version db-copy-1, no new migration), then the website, before the Database copy card works live.

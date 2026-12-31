@@ -70,8 +70,8 @@ export function pricePresetRoutes(router, pool, { logEvent, plans }) {
       const done = await client.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise)
         SELECT $1,x.plan_id,CASE WHEN x.price_paise>0 THEN GREATEST(x.price_paise,f.floor) ELSE 0 END,CASE WHEN x.reseller_price_paise>0 THEN GREATEST(x.reseller_price_paise,f.floor) ELSE 0 END
         FROM bot_price_preset_prices x JOIN unnest($3::uuid[],$4::bigint[]) AS f(plan_id,floor) ON f.plan_id=x.plan_id WHERE x.preset_id=$2
-        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise,margin=NULL,reseller_margin=NULL`, [req.bot.id, preset.id, live, floors]);
-      // Bot prices by margin: the preset's prices replace the margins of its plans, kept from now on as a fixed margin over today's cost.
+        ON CONFLICT(bot_id,plan_id) DO UPDATE SET price_paise=EXCLUDED.price_paise,reseller_price_paise=EXCLUDED.reseller_price_paise,margin=NULL,reseller_margin=NULL,min_price_paise=NULL,reseller_min_price_paise=NULL`, [req.bot.id, preset.id, live, floors]);
+      // Bot prices by margin: the preset's prices replace the margins and minimums of its plans: each is the new minimum, with a fixed margin over today's cost.
       await syncPrices(client, req.bot.id, all.map((pl, i) => [pl.id, floors[i]]));
       await logEvent(client, req.bot.id, `Price preset used: ${preset.name} (${done.rowCount} plan price(s) set)`);
       return { ok: true, set: done.rowCount, missing: total - done.rowCount };

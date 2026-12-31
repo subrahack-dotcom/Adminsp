@@ -99,7 +99,7 @@ test('a bot keeps its own prices; its owner is told about cost changes of the pl
   const told = await mine();
   assert.deepEqual(told.map(n => n.title).sort(), ['New products: My Shop', 'Price update: My Shop']);
   assert.match(told.find(n => n.title.startsWith('Price')).body, /▲ Test Product · 1 Day: ₹50\.00 → ₹75\.00/);
-  assert.match(told.find(n => n.title.startsWith('Price')).body, /moved with it; your margins stayed the same/);
+  assert.match(told.find(n => n.title.startsWith('Price')).body, /A higher cost raised your bot's prices by the same amount; a lower cost left them as they were/);
   assert.match(told.find(n => n.title.startsWith('New')).body, /• Brand New/);
   // The new product is in the bot hidden and marked new, not on sale; the product the bot already had is untouched.
   const list = async () => (await as.get(`${base}/ctl/products`).expect(200)).body.products;
@@ -210,4 +210,39 @@ test('a product the parent shop no longer offers is hidden with its margins kept
   const out = await syncCatalog(pool, await upstreamConfig(pool), fetcher, { mode: 'auto' });
   assert.deepEqual([out.hidden, out.held], [[], 7]);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM products WHERE source='upstream' AND active")).rows[0].n, 9);
+});
+
+test('auto load: a lower cost never lowers a bot price or touches the saved minimum and margin; a higher cost adds the saved margin', async () => {
+  const { fetcher } = world();
+  const { api, agent, pool } = await harness({ fetcher });
+  await createUser(agent, 'shop_one', { startingBalance: '10' });
+  const product = await createProduct(agent, { price: '1.60' });   // costs the bot owner ₹40
+  const plan = (await write(agent, 'post', '/api/admin/hosting-plans', { label: '1 Day', days: 1, price: '1.00' }).expect(201)).body;
+  await write(agent, 'put', '/api/admin/settings', { hosting_enabled: true, hosting_max_bots: 2, inr_per_usd: 25 }).expect(200);
+  const as = await signIn(api, 'shop_one');
+  const made = (await as.post('/api/me/hosting/bots', { planId: plan.id, name: 'My Shop', token: TOKEN, adminId: '8200000001', idempotencyKey: 'auto-load-min' }).expect(201)).body.bot;
+  const base = `/api/me/hosting/bots/${made.id}`, planId = product.plans[0].id;
+  await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
+  await as.post(`${base}/ctl/products/load`, { pids: [product.id] }).expect(200);
+  await as.post(`${base}/ctl/plans/${planId}`, { margin: { kind: 'fixed', value: 20 }, reseller_margin: { kind: 'fixed', value: 10 } }).expect(200);
+  const bot = async () => (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [made.id])).rows[0];
+  const settings = await publicSettings(pool);
+  const saved = async () => { const r = (await pool.query('SELECT * FROM bot_plan_prices WHERE bot_id=$1 AND plan_id=$2', [made.id, planId])).rows[0];
+    return [Number(r.price_paise), Number(r.reseller_price_paise), Number(r.min_price_paise), Number(r.reseller_min_price_paise), r.margin.value, r.reseller_margin.value]; };
+  const costs = async cents => { await pool.query('UPDATE product_plans SET price_cents=$2 WHERE id=$1', [planId, cents]); return refreshBot(pool, fetcher, await bot(), settings); };
+  await refreshBot(pool, fetcher, await bot(), settings);
+  assert.deepEqual(await saved(), [6000, 5000, 6000, 5000, 20, 10]);
+  // ₹40 -> ₹30: told, but nothing the owner saved moves and the prices stay.
+  assert.deepEqual((await costs(120)).changes, [{ name: 'Test Product', label: '1 Day', from: 4000, to: 3000 }]);
+  assert.deepEqual(await saved(), [6000, 5000, 6000, 5000, 20, 10]);
+  // ₹30 -> ₹50: cost + the saved margin.
+  await costs(200);
+  assert.deepEqual(await saved(), [7000, 6000, 6000, 5000, 20, 10]);
+  // Back to ₹40: back to the minimum.
+  await costs(160);
+  assert.deepEqual(await saved(), [6000, 5000, 6000, 5000, 20, 10]);
+  // The owner's own Load changes the cost only.
+  await pool.query('UPDATE product_plans SET price_cents=120 WHERE id=$1', [planId]);
+  await as.post(`${base}/ctl/products/load`, { pids: [product.id] }).expect(200);
+  assert.deepEqual(await saved(), [6000, 5000, 6000, 5000, 20, 10]);
 });

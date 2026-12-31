@@ -55,6 +55,26 @@ describe("Bot prices by margin", () => {
     fireEvent.click(screen.getByRole("button", { name: /Save margins/ }));
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/plans/pl1`, { body: { margin: { kind: "fixed", value: 20 }, reseller_margin: { kind: "fixed", value: 4 } } }));
   });
+  it("after the cost fell the screen shows the real price and today's margin, and an unchanged box goes back as shown so the saved margin stays", async () => {
+    // Saved at cost 40: price 60, margin 20 (reseller 50, margin 10). The cost is 30 now and the prices stayed.
+    expect(marginBox({ kind: "fixed", value: 20 }, 60, 30).value).toBe("30");
+    expect(marginBox({ kind: "pct", value: 50 }, 60, 30).value).toBe("30");
+    expect(marginBox({ kind: "fixed", value: 20 }, 70, 50).value).toBe("20");   // cost 50: cost + the saved margin
+    mocks.call.mockResolvedValue({ ok: true });
+    show({ cost: 30, price: 60, reseller_price: 50, margin: { kind: "fixed", value: 20 }, reseller_margin: { kind: "fixed", value: 10 } });
+    open();
+    expect(screen.getByLabelText("Drip Client 1 Day user margin").getAttribute("value")).toBe("30");
+    expect(screen.getByLabelText("Drip Client 1 Day reseller margin").getAttribute("value")).toBe("20");
+    expect(sells()).toEqual(["Sellsat₹60", "Sellsat₹50"]);
+    // Save without a change sends nothing at all.
+    fireEvent.click(screen.getByRole("button", { name: /Save margins/ }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("No changes to save", "ok"));
+    expect(mocks.call).not.toHaveBeenCalled();
+    // Only the reseller box changed: the user box goes back as shown (30), which the server reads as "unchanged" (ownerSave).
+    fireEvent.change(screen.getByLabelText("Drip Client 1 Day reseller margin"), { target: { value: "15" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save margins/ }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/plans/pl1`, { body: { margin: { kind: "fixed", value: 30 }, reseller_margin: { kind: "fixed", value: 15 } } }));
+  });
   it("a typed selling price becomes the margin: price - cost, and only the margin is saved", async () => {
     expect(boxForTypedPrice("65", 50)).toEqual({ kind: "fixed", value: "15" });
     expect(boxForTypedPrice("62.5", 50).value).toBe("12.5");

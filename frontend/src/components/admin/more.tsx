@@ -8,6 +8,7 @@ import { BotCreditCodes } from "./bot-credit-codes";
 import { DefaultBotDesign } from "./bot-default-design";
 import { PremiumEmojis } from "./premium-emojis";
 import { ImportUsersModal } from "./bot-import-users";
+import { DatabaseCopy } from "./database-copy";
 import { AuthenticatorSetup } from "../authenticator-setup";
 import { OrderHistory } from "../order-history";
 import { PushCard } from "../push-card";
@@ -215,6 +216,7 @@ export function SettingsPage() {
           </div>
         </>
       ) : null}
+      <DatabaseCopy />
       <PushCard />
       <SaveSwitches switches={switches} />
     </>

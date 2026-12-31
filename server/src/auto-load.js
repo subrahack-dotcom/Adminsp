@@ -97,7 +97,8 @@ export async function refreshBot(pool, fetcher, bot, settings) {
       changes.push(change);
       lines.push(changeLines([change], inr)[0]);
     }
-    // Bot prices by margin (owner's rule 2026-12-25): every price of the bot follows its owner's cost, the margins stay.
+    // Bot prices by margin (owner's rule 2026-12-25): a price follows its owner's cost up, the saved margins and minimums stay;
+    // a lower cost never lowers a price (owner's rule 2026-12-31, plan-margins.js).
     await syncPrices(client, bot.id, catalog.flatMap(p => p.plans.map(pl => [pl.id, toPaise(costRupees(pl.cost_cents, settings.inr_per_usd))])));
     // New in the shop (owner's rule 2026-12-26): the product goes into the bot hidden and marked new; its owner sets the margins and
     // shows it. Nothing is put on sale by itself. The first look at a bot just remembers what is there; a product the bot already sells is left alone.
@@ -112,7 +113,7 @@ export async function refreshBot(pool, fetcher, bot, settings) {
     const fresh = added.map(p => p.name);
     if (changes.length) {
       await systemNotice(client, { userId: bot.user_id, title: `Price update: ${bot.name}`.slice(0, NOTICE.titleMax),
-        body: fitBody(`The price you pay changed for ${changes.length} plan(s) your bot sells. Your bot's prices moved with it; your margins stayed the same.`, lines) });
+        body: fitBody(`The price you pay changed for ${changes.length} plan(s) your bot sells. A higher cost raised your bot's prices by the same amount; a lower cost left them as they were, so you earn more.`, lines) });
       await logEvent(client, bot.id, `Automatic load: ${changes.length} plan cost(s) changed, bot prices moved with them`);
     }
     if (fresh.length) await systemNotice(client, { userId: bot.user_id, title: `New products: ${bot.name}`.slice(0, NOTICE.titleMax),

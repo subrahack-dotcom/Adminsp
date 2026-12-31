@@ -1,6 +1,9 @@
 // Bot prices by margin (owner's rule 2026-12-25): the bot owner sets a margin on each plan, one for users and one for resellers,
 // as a percentage or a fixed rupee amount. Selling price = what the owner pays for the plan now (their cost, in paise) + that margin,
 // so a price follows the cost by itself and can never be below it. Margins are per plan only: there is no bot-wide or product margin.
+// Owner's rule 2026-12-31: a price never falls when the cost falls. Each of the two prices has a minimum (`min_price_paise`,
+// `reseller_min_price_paise`): the selling price the owner last saved. Selling price = the higher of that minimum and cost + margin.
+// Only a save by the owner (`ownerSave`, or a plain price that `syncPrices` takes in) writes a minimum or a margin; a cost change never does.
 // The owner's own uploaded products cost nothing here (cost 0) and keep a plain typed price.
 // `planPrice` / `readBox` in src/lib/bot-margins.ts mirror the sum and the limits; change both together.
 import { z } from 'zod';
@@ -17,23 +20,42 @@ export const marginPrice = (costPaise, m) => (m ? withMargin(costPaise, m) : 0);
 export function livePrices(set, costPaise) {
   if (!set || !(costPaise > 0)) return set;
   const margin = set.margin ?? asMargin(set.price_paise, costPaise), reseller = set.reseller_margin ?? asMargin(set.reseller_price_paise, costPaise);
-  return { ...set, margin, reseller_margin: reseller, price_paise: marginPrice(costPaise, margin), reseller_price_paise: marginPrice(costPaise, reseller) };
+  return { ...set, margin, reseller_margin: reseller, price_paise: heldPrice(costPaise, margin, set.min_price_paise), reseller_price_paise: heldPrice(costPaise, reseller, set.reseller_min_price_paise) };
+}
+/** Cost + margin, but never under the minimum the owner saved; 0 (not on sale) without a margin. */
+export const heldPrice = (costPaise, m, minPaise) => (m ? Math.max(marginPrice(costPaise, m), Number(minPaise ?? 0)) : 0);
+/**
+ * One price (user or reseller) as the owner saves it now. `now` is that side today: { price, margin, min } from `livePrices`.
+ * A new margin gives a new selling price, which becomes the minimum. The screen shows today's margin (price - cost), which is larger
+ * than the saved one after the cost fell: when that comes back unchanged (a rupee margin that gives the same selling price), the saved
+ * margin and minimum stay, so pressing Save without a change never raises the margin for good.
+ */
+export function ownerSave(costPaise, m, now) {
+  if (!m) return { price: 0, margin: null, min: null };
+  const price = marginPrice(costPaise, m);
+  if (m.kind === 'fixed' && now?.margin && Number(now.price) === price) return { price, margin: now.margin, min: now.min ?? price };
+  return { price, margin: m, min: price };
 }
 /**
  * Writes down what `livePrices` says for every plan of the bot that has a cost: a price without a margin gets its margin, and the saved
- * prices are brought up to date with today's cost. `costs` is [planId, costPaise] pairs. Gives back how many rows changed.
+ * prices are brought up to date with today's cost (never under the owner's minimum). `costs` is [planId, costPaise] pairs. Gives back how many rows changed.
  */
 export async function syncPrices(db, botId, costs) {
   const cost = new Map(costs);
-  const rows = (await db.query('SELECT plan_id,price_paise,reseller_price_paise,margin,reseller_margin FROM bot_plan_prices WHERE bot_id=$1', [botId])).rows;
-  const json = v => (v ? JSON.stringify(v) : null);
+  const rows = (await db.query('SELECT plan_id,price_paise,reseller_price_paise,margin,reseller_margin,min_price_paise,reseller_min_price_paise FROM bot_plan_prices WHERE bot_id=$1', [botId])).rows;
+  const json = v => (v ? JSON.stringify(v) : null), num = v => (v == null ? null : Number(v));
   let changed = 0;
   for (const row of rows) {
     const now = livePrices(row, Number(cost.get(row.plan_id) ?? 0));
     if (now === row) continue;
-    if (now.price_paise === Number(row.price_paise) && now.reseller_price_paise === Number(row.reseller_price_paise) && Boolean(row.margin) === Boolean(now.margin) && Boolean(row.reseller_margin) === Boolean(now.reseller_margin)) continue;
-    await db.query('UPDATE bot_plan_prices SET price_paise=$3,reseller_price_paise=$4,margin=$5::jsonb,reseller_margin=$6::jsonb WHERE bot_id=$1 AND plan_id=$2',
-      [botId, row.plan_id, now.price_paise, now.reseller_price_paise, json(now.margin), json(now.reseller_margin)]);
+    // A plain price just written (a default, a preset) is the owner's save: it becomes the minimum together with its margin.
+    // A row that already has its margin keeps its minimum whatever the cost does.
+    const min = row.margin ? num(row.min_price_paise) : now.margin ? num(row.min_price_paise) ?? now.price_paise : null;
+    const resellerMin = row.reseller_margin ? num(row.reseller_min_price_paise) : now.reseller_margin ? num(row.reseller_min_price_paise) ?? now.reseller_price_paise : null;
+    if (now.price_paise === Number(row.price_paise) && now.reseller_price_paise === Number(row.reseller_price_paise) && Boolean(row.margin) === Boolean(now.margin) && Boolean(row.reseller_margin) === Boolean(now.reseller_margin)
+      && min === num(row.min_price_paise) && resellerMin === num(row.reseller_min_price_paise)) continue;
+    await db.query('UPDATE bot_plan_prices SET price_paise=$3,reseller_price_paise=$4,margin=$5::jsonb,reseller_margin=$6::jsonb,min_price_paise=$7,reseller_min_price_paise=$8 WHERE bot_id=$1 AND plan_id=$2',
+      [botId, row.plan_id, now.price_paise, now.reseller_price_paise, json(now.margin), json(now.reseller_margin), min, resellerMin]);
     changed++;
   }
   return changed;

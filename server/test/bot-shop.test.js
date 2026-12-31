@@ -128,7 +128,7 @@ test('a bot plan is priced by its owner\'s margin: cost + % or + rupees, and the
   await as.post(`${base}/ctl/plans/${planId}`, { price: 100, reseller_price: 0 }).expect(200);
   assert.deepEqual([(await plan()).margin, (await plan()).price], [{ kind: 'fixed', value: 25 }, 100]);
   // A price saved before margins existed reads as a fixed margin over today's cost, so it does not move on that day.
-  await pool.query('UPDATE bot_plan_prices SET margin=NULL,reseller_margin=NULL,price_paise=9000,reseller_price_paise=8000 WHERE plan_id=$1', [planId]);
+  await pool.query('UPDATE bot_plan_prices SET margin=NULL,reseller_margin=NULL,price_paise=9000,reseller_price_paise=8000,min_price_paise=9000,reseller_min_price_paise=8000 WHERE plan_id=$1', [planId]);   // 085 gave such a row its price as the minimum
   assert.deepEqual([(await plan()).margin, (await plan()).reseller_margin, (await plan()).price], [{ kind: 'fixed', value: 15 }, { kind: 'fixed', value: 5 }, 90]);
 });
 test('a hidden product keeps its prices but is not live, and Hide can be undone', async () => {
@@ -468,4 +468,101 @@ test('a plan the admin set no default price for gets no price on Load, and keeps
   await as.post(`${base}/ctl/plans/${plan}`, { margin: { kind: 'fixed', value: 5 }, reseller_margin: null }).expect(200);
   await as.post(`${base}/ctl/products/load`, { reset: true }).expect(200);
   assert.deepEqual(await read(), [55, { kind: 'fixed', value: 5 }]);
+});
+
+test('a bot price never falls when the cost falls: selling price = the higher of the owner\'s last saved price and cost + the saved margin, for users and resellers', async () => {
+  const { as, base, product, pool, bot } = await shopWithBot();
+  const planId = product.plans[0].id;
+  const plan = async () => (await as.get(`${base}/ctl/products`).expect(200)).body.products[0].plans[0];
+  const row = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [bot.id])).rows[0];
+  const pays = async reseller => (await botCatalog(pool, row, { tg_user_id: 7000000001, is_reseller: reseller }))[0]?.plans[0]?.paise;
+  const cost = rupees => pool.query('UPDATE product_plans SET price_cents=$2 WHERE id=$1', [planId, rupees * 4]);   // ₹25 a dollar
+  const kept = async () => { const r = (await pool.query('SELECT * FROM bot_plan_prices WHERE bot_id=$1 AND plan_id=$2', [bot.id, planId])).rows[0];
+    return [r.margin, Number(r.min_price_paise), r.reseller_margin, Number(r.reseller_min_price_paise)]; };
+  const fixed = value => ({ kind: 'fixed', value });
+  // What every place shows and charges: the price list, and a user and a reseller in the bot.
+  const sells = async () => { const p = await plan(); assert.deepEqual([await pays(false), await pays(true)], [p.price * 100, (p.reseller_price || p.price) * 100]); return [p.price, p.reseller_price]; };
+  const save = (margin, reseller) => as.post(`${base}/ctl/plans/${planId}`, { margin, reseller_margin: reseller }).expect(200);
+
+  // Cost 40, user price 60 (margin 20), reseller price 50 (margin 10).
+  await cost(40);
+  await save(fixed(20), fixed(10));
+  assert.deepEqual(await sells(), [60, 50]);
+  assert.deepEqual(await kept(), [fixed(20), 6000, fixed(10), 5000]);
+  // Cost 30: the prices stay, the margin today is 30 / 20; nothing the owner saved moved.
+  await cost(30);
+  assert.deepEqual(await sells(), [60, 50]);
+  assert.deepEqual(await kept(), [fixed(20), 6000, fixed(10), 5000]);
+  // Save pressed without a change sends today's margins (30 / 20): the saved margins stay 20 / 10.
+  await save(fixed(30), fixed(20));
+  assert.deepEqual(await kept(), [fixed(20), 6000, fixed(10), 5000]);
+  // Cost back to 40.
+  await cost(40);
+  assert.deepEqual(await sells(), [60, 50]);
+  // Cost 50: cost + the saved margin. Save without a change there does not raise the minimum.
+  await cost(50);
+  assert.deepEqual(await sells(), [70, 60]);
+  await save(fixed(20), fixed(10));
+  assert.deepEqual(await kept(), [fixed(20), 6000, fixed(10), 5000]);
+  // Cost from 50 back to 40: 60 again (owner's choice 2026-12-31).
+  await cost(40);
+  assert.deepEqual(await sells(), [60, 50]);
+  // At cost 30 the owner saves 50 for users and 45 for resellers: the new minimums, with margins 20 and 15.
+  await cost(30);
+  await save(fixed(20), fixed(15));
+  assert.deepEqual(await sells(), [50, 45]);
+  assert.deepEqual(await kept(), [fixed(20), 5000, fixed(15), 4500]);
+  await cost(40);
+  assert.deepEqual(await sells(), [60, 55]);
+  await cost(20);
+  assert.deepEqual(await sells(), [50, 45]);
+  // A plain price (an older screen) is the same save: at cost 20, 55 / 50 are the new minimums with margins 35 / 30.
+  await as.post(`${base}/ctl/plans/${planId}`, { price: 55, reseller_price: 50 }).expect(200);
+  assert.deepEqual(await kept(), [fixed(35), 5500, fixed(30), 5000]);
+  // Nothing is saved below the cost.
+  await as.post(`${base}/ctl/plans/${planId}`, { margin: fixed(-1), reseller_margin: null }).expect(400);
+  await as.post(`${base}/ctl/plans/${planId}`, { price: 19, reseller_price: 0 }).expect(400);
+  await as.post(`${base}/ctl/plans/${planId}`, { price: 55, reseller_price: 19 }).expect(400);
+  assert.deepEqual(await kept(), [fixed(35), 5500, fixed(30), 5000]);
+
+  // A percentage margin: 50% at cost 40 = 60, 25% for resellers = 50.
+  await cost(40);
+  await save({ kind: 'pct', value: 50 }, { kind: 'pct', value: 25 });
+  assert.deepEqual(await sells(), [60, 50]);
+  await cost(30);
+  assert.deepEqual(await sells(), [60, 50]);   // 45 / 37.5 would be lower
+  await cost(50);
+  assert.deepEqual(await sells(), [75, 62.5]);
+  await cost(40);
+  assert.deepEqual(await sells(), [60, 50]);
+  // Taking a price off clears its minimum too.
+  await save({ kind: 'pct', value: 50 }, null);
+  assert.deepEqual([(await sells())[1], (await kept())[3]], [0, 0]);
+
+  // A preset: saved at cost 40 with 60 / 50, used at cost 40 after other prices were set.
+  await save(fixed(20), fixed(10));
+  const preset = (await as.post(`${base}/ctl/presets`, { name: 'Usual' }).expect(201)).body;
+  await save(fixed(100), fixed(90));
+  await as.post(`${base}/ctl/presets/${preset.id}/apply`).expect(200);
+  assert.deepEqual(await kept(), [fixed(20), 6000, fixed(10), 5000]);
+  await cost(30);
+  assert.deepEqual(await sells(), [60, 50]);
+  await cost(50);
+  assert.deepEqual(await sells(), [70, 60]);
+
+  // Use default (reseller): the default is the new reseller minimum; the user side is untouched.
+  await pool.query('UPDATE product_plans SET bot_reseller_price_paise=6500 WHERE id=$1', [planId]);
+  await as.post(`${base}/ctl/products/reseller-default`).expect(200);
+  assert.deepEqual(await kept(), [fixed(20), 6000, fixed(15), 6500]);
+  await cost(30);
+  assert.deepEqual(await sells(), [60, 65]);
+
+  // Load changes the cost only; Load with the reset box clears the minimums and prices the plan like a new one (the default, here the cost).
+  await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
+  await pool.query('UPDATE product_plans SET bot_reseller_price_paise=NULL WHERE id=$1', [planId]);
+  await as.post(`${base}/ctl/products/load`, {}).expect(200);
+  assert.deepEqual(await kept(), [fixed(20), 6000, fixed(15), 6500]);
+  await as.post(`${base}/ctl/products/load`, { reset: true }).expect(200);
+  assert.deepEqual(await sells(), [30, 0]);
+  assert.deepEqual(await kept(), [fixed(0), 3000, null, 0]);
 });

@@ -7,12 +7,13 @@ import { readMargin, withMargin, type Margin } from "./margins";
 export type PlanBox = { kind: "fixed" | "price"; value: string };
 const text = (n: number) => String(+n.toFixed(4));
 /**
- * The margin box of a plan, always in rupees: the saved +₹ margin, or else what the price is above the cost now
- * (a margin saved as a percentage, or a server that only knows plain prices). Empty when the plan has no price.
+ * The margin box of a plan, always in rupees: today's margin, which is what the real selling price is above the cost now.
+ * A bot's price never falls when the cost falls (`heldPrice` in server/src/bot/plan-margins.js), so after a cost drop this is more
+ * than the saved margin; sent back unchanged, the server keeps the saved one (`ownerSave`). Without a price yet: the saved +₹ margin, else empty.
  */
 export function marginBox(m: Margin | null | undefined, priceRupees: number, costRupees: number): PlanBox {
-  if (m?.kind === "fixed") return { kind: "fixed", value: text(m.value) };
-  return { kind: "fixed", value: priceRupees > 0 ? text(Math.max(0, priceRupees - costRupees)) : "" };
+  if (priceRupees > 0) return { kind: "fixed", value: text(Math.max(0, priceRupees - costRupees)) };
+  return { kind: "fixed", value: m?.kind === "fixed" ? text(m.value) : "" };
 }
 /** The box for a plain price in rupees; empty for 0. */
 export const priceBox = (rupees: number | null | undefined): PlanBox => ({ kind: "price", value: rupees ? text(rupees) : "" });
