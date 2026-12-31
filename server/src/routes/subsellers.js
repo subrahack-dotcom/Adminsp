@@ -70,10 +70,13 @@ export function subSellersRouter(pool) {
     const count = await pool.query('SELECT count(*) AS total FROM users WHERE parent_id=$1', [me]);
     const result = await pool.query(`SELECT u.id,u.username,u.status,u.ban_reason,u.balance_cents,u.api_enabled,u.can_add_funds,u.use_parent_price,u.created_at,
       u.locked_start_cents,(SELECT count(*) FROM key_sales s WHERE s.user_id=u.id) AS keys,
-      (SELECT COALESCE(sum(s.price_cents),0) FROM key_sales s WHERE s.user_id=u.id) AS spent_cents,
+      (SELECT COALESCE(sum(s.price_cents),0) FROM key_sales s WHERE s.user_id=u.id)
+        +(SELECT COALESCE(sum(o.price_cents),0) FROM purchase_orders o WHERE o.user_id=u.id AND o.guild_id IS NOT NULL AND o.status='completed') AS spent_cents,
       (SELECT count(*) FROM custom_prices c WHERE c.user_id=u.id) AS special_prices
       FROM users u WHERE u.parent_id=$1 ORDER BY u.created_at DESC,u.id LIMIT $2 OFFSET $3`, [me, p.limit, p.offset]);
-    const bonus = await pool.query('SELECT COALESCE(sum(bonus_cents),0) AS earned FROM key_sales WHERE bonus_user_id=$1', [me]);
+    // A Glory order delivers no key, so its bonus is added from the orders (as on the seller's home).
+    const bonus = await pool.query(`SELECT (SELECT COALESCE(sum(bonus_cents),0) FROM key_sales WHERE bonus_user_id=$1)
+      +(SELECT COALESCE(sum(bonus_cents),0) FROM purchase_orders WHERE bonus_user_id=$1 AND guild_id IS NOT NULL AND status='completed') AS earned`, [me]);
     const sold = await pool.query('SELECT count(*) AS total FROM key_sales s JOIN users u ON u.id=s.user_id WHERE u.parent_id=$1', [me]);
     res.json({ ...paged(result.rows.map(row => ({ ...row, keys: Number(row.keys), special_prices: Number(row.special_prices) })), count, p),
       max: MAX_SUB_SELLERS, margin: req.me.sub_margin ?? null, bonus_cents: String(bonus.rows[0].earned), sub_keys: Number(sold.rows[0].total) });
@@ -214,6 +217,8 @@ export function subSellersRouter(pool) {
       const sub = await subOf(client, req, 'FOR UPDATE');
       await client.query('UPDATE users SET password_hash=$2,totp_secret=NULL,totp_enabled=false,updated_at=now() WHERE id=$1', [sub.id, hashPassword(password)]);
       await client.query('DELETE FROM admin_sessions WHERE actor=$1', [`user:${sub.id}`]);
+      // Whoever knew the old password may hold an API key made with it.
+      await client.query('UPDATE api_keys SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [sub.id]);
       await audit(client, req, 'sub_seller_password', 'user', sub.id, { username: sub.username });
     });
     res.json({ ok: true });
@@ -246,8 +251,10 @@ export function subSellersRouter(pool) {
     await transaction(pool, async client => {
       const sub = await subOf(client, req, 'FOR UPDATE');
       const used = await client.query(`SELECT (SELECT count(*) FROM key_sales WHERE user_id=$1)+(SELECT count(*) FROM deposits WHERE user_id=$1)
-        +(SELECT count(*) FROM payment_orders WHERE user_id=$1)+(SELECT count(*) FROM sub_deposits WHERE user_id=$1) AS total`, [sub.id]);
-      if (Number(used.rows[0].total) > 0) throw new ApiError(409, 'This sub-seller has sales or payments; ban them instead to keep the history');
+        +(SELECT count(*) FROM payment_orders WHERE user_id=$1)+(SELECT count(*) FROM sub_deposits WHERE user_id=$1)
+        +(SELECT count(*) FROM purchase_orders WHERE user_id=$1)+(SELECT count(*) FROM hosted_bots WHERE user_id=$1)+(SELECT count(*) FROM hosting_payments WHERE user_id=$1)
+        +(SELECT count(*) FROM bot_credit_transactions WHERE user_id=$1) AS total`, [sub.id]);
+      if (Number(used.rows[0].total) > 0) throw new ApiError(409, 'This sub-seller has orders, payments or a bot; ban them instead to keep the history');
       const left = Number(sub.balance_cents);
       if (left > 0) {
         const me = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [req.me.id]));

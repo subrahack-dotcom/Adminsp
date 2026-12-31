@@ -273,6 +273,11 @@ export async function checkOpenSubDeposits(pool, { fetcher = fetch } = {}) {
     AND (checked_at IS NULL OR checked_at < now() - make_interval(secs => CASE WHEN status='pending' THEN 4 ELSE 20 END))
     ORDER BY checked_at NULLS FIRST LIMIT 20`)).rows;
   let credited = 0;
+  // Already paid, but the seller's wallet was too low then: added as soon as it can cover it, without anyone opening a page.
+  const held = (await pool.query(`SELECT d.id FROM sub_deposits d JOIN users p ON p.id=d.parent_id WHERE d.status='held' AND p.balance_cents>=d.credit_cents ORDER BY d.created_at,d.id LIMIT 20`)).rows;
+  for (const row of held) {
+    try { if ((await settleSubDeposit(pool, row.id)).outcome === 'paid') credited += 1; } catch (error) { console.error(`sub_deposit_held_failed ${row.id} ${error.message}`); }
+  }
   for (let i = 0; i < open.length; i += 5) {
     const round = await Promise.allSettled(open.slice(i, i + 5).map(order => refreshSubDeposit(pool, fetcher, order)));
     credited += round.filter(r => r.status === 'fulfilled' && r.value.status === 'paid').length;

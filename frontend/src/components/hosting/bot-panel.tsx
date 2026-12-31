@@ -103,7 +103,7 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
     <div className="card"><h3><Ic n="switch" /> Switches</h3>{SWITCHES.filter(([k]) => k in data.settings).map(([k, label, hint]) => <div className="sw" key={k}><div style={{ minWidth: 0 }}><b>{label}</b>{hint ? <div className="note">{hint}</div> : null}</div>
       <button className={v[k] === "1" ? "tog on" : "tog"} role="switch" aria-checked={v[k] === "1"} aria-label={label} onClick={() => setV({ ...v, [k]: v[k] === "1" ? "0" : "1" })} /></div>)}{save("switches", SWITCHES.map(([k]) => k).filter((k) => k in data.settings))}</div>
     <div className="card"><h3><Ic n="gift" /> Rewards</h3>
-      {inp("referral_pct", "Referral commission (%)", "1", "What a user earns on each purchase made by people they invited. Empty = 1%.")}
+      {inp("referral_pct", "Referral commission (%)", "1", "What a user earns on each purchase made by people they invited, added to their bot wallet at once. Empty = 1%.")}
       {inp("top_buyer_prize", "Top buyer prize (₹)", "0", "Shown on Top Buyers as the prize for #1. You give this prize yourself after the month ends. Empty = no prize line.")}
       <div className="note" style={{ marginTop: 12 }}>Lucky Spin gives each user one free spin a day. It only works while the <b>Lucky Spin</b> switch above is on. A money prize is added to the user's wallet in your bot.</div>
       {inp("spin_balance_pct", "Chance to win money (%)", "20")}{inp("spin_balance_min", "Money prize from (₹)", "1")}{inp("spin_balance_max", "Money prize up to (₹)", "10")}

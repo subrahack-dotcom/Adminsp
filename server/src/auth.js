@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { ApiError } from './errors.js';
 import { transaction } from './db/pool.js';
 import { audit, passwordSchema } from './validation.js';
+import { addressOf, createGuard, shared } from './guard.js';
 import { hashPassword, newTotpSecret, totpUri, verifyPassword, verifyTotp } from './security.js';
 import { readSettings, writeSetting } from './settings.js';
 
@@ -25,7 +26,7 @@ export const PERMISSIONS = ['dashboard','users','balances','products','sales','d
 export const tokenHash = token => createHash('sha256').update(token).digest('hex');
 export const credentialDigest = password => scryptSync(password, 'adminshops-shared-admin-v1', 32);
 
-export function createAuth(pool, config) {
+export function createAuth(pool, config, guard = createGuard()) {
   const envDigest = credentialDigest(config.adminPassword);
   const cookieOptions = { httpOnly: true, secure: config.production, sameSite: config.production ? config.sameSite : 'lax', path: '/' };
 
@@ -70,9 +71,11 @@ export function createAuth(pool, config) {
     const bearer = header?.startsWith('Bearer ') ? header.slice(7) : undefined;
     const token = bearer ?? req.cookies[COOKIE];
     if (!token || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw new ApiError(401, 'Sign in required');
+    guard.beforeLookUp(req, res, token);
     const session = (await pool.query('SELECT actor,credential_version,via_admin,last_seen_at FROM admin_sessions WHERE token_hash=$1 AND expires_at>now()', [tokenHash(token)])).rows[0];
     const actor = session && await loadSessionActor(pool, session.actor);
-    if (!actor || actor.version !== session.credential_version) throw new ApiError(401, 'Sign in required');
+    if (!actor || actor.version !== session.credential_version) { guard.failed(req); throw new ApiError(401, 'Sign in required'); }
+    guard.remember(token);
     req.admin = { ...actor, tokenHash: tokenHash(token), bearer: Boolean(bearer), viaAdmin: Boolean(session.via_admin) };
     // "Last active" in the devices list: written at most once every few minutes per session.
     if (!session.last_seen_at || Date.now() - new Date(session.last_seen_at).getTime() > SEEN_EVERY_MS) {
@@ -92,8 +95,9 @@ export function createAuth(pool, config) {
 
   const router = Router();
   // Public: the sign-in page shows the maintenance notice from this. Holds no private data.
+  const readStatus = shared(() => readSettings(pool, ['maintenance_on', 'maintenance_message']));
   router.get('/status', async (req, res) => {
-    const st = await readSettings(pool, ['maintenance_on', 'maintenance_message']);
+    const st = await readStatus();
     res.json({ maintenance: Boolean(st.maintenance_on), message: st.maintenance_message || '' });
   });
   router.post('/login', async (req, res) => {
@@ -107,9 +111,14 @@ export function createAuth(pool, config) {
     if (!maintenanceOn && maintenance) throw new ApiError(404, 'Maintenance sign-in is closed');
     // Guessing is limited per account, not only per address: the website's own servers share a few addresses.
     const who = username.trim().toLowerCase();
-    const tries = [await hitLimit(pool, 'login-ip-user', `${req.ip ?? 'unknown'}:${who}`, 10, 15 * 60 * 1000), await hitLimit(pool, 'login-user', who, 60, 15 * 60 * 1000)];
-    const blocked = tries.find(t => t.limited);
-    if (blocked) { res.set('Retry-After', String(blocked.retryAfter)); throw new ApiError(429, 'Too many requests; try again later'); }
+    const here = `${addressOf(req)}:${who}`;
+    let blocked = await hitLimit(pool, 'login-ip-user', here, 10, 15 * 60 * 1000);
+    if (!blocked.limited) {
+      // Strangers guessing at one username must not lock its owner out: an address that signed in to it before keeps its own ten tries.
+      const everybody = await hitLimit(pool, 'login-user', who, 60, 15 * 60 * 1000);
+      if (everybody.limited && !(await signedInFrom(pool, here))) blocked = everybody;
+    }
+    if (blocked.limited) { res.set('Retry-After', String(blocked.retryAfter)); throw new ApiError(429, 'Too many requests; try again later'); }
     const actor = await loadLoginActor(pool, username);
     if (!actor) {
       // A banned user is told so, with the reason, but only after entering the right password: a stranger typing a username learns nothing.
@@ -133,6 +142,7 @@ export function createAuth(pool, config) {
       const device = deviceOf(req, bearerMode);
       await client.query('INSERT INTO admin_sessions(token_hash,credential_version,expires_at,actor,user_agent,ip,city,country,last_seen_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())',
         [tokenHash(token), actor.version, expiresAt, sessionActor, device.userAgent, device.ip, device.city, device.country]);
+      await rememberSignIn(client, here);
       if (actor.role === 'manager') await client.query('UPDATE managers SET last_login_at=now() WHERE id=$1', [actor.id]);
       await audit(client, req, actor.role === 'user' ? 'user_login' : 'admin_login', actor.role === 'user' ? 'user' : 'admin', actor.role === 'user' ? actor.id : actor.username);
     });
@@ -145,7 +155,7 @@ export function createAuth(pool, config) {
   router.post('/access', async (req, res) => {
     if (req.get('X-Session-Mode') !== 'bearer') throw new ApiError(403, 'Untrusted request origin');
     const { token: ticket } = z.object({ token: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(req.body);
-    const tries = await hitLimit(pool, 'access', req.ip ?? 'unknown', 30, 15 * 60 * 1000);
+    const tries = await hitLimit(pool, 'access', addressOf(req), 30, 15 * 60 * 1000);
     if (tries.limited) { res.set('Retry-After', String(tries.retryAfter)); throw new ApiError(429, 'Too many requests; try again later'); }
     const token = randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + ACCESS_SESSION_MS);
@@ -210,18 +220,38 @@ export function createAuth(pool, config) {
   return { router, account, authenticate, allow };
 }
 
+// Address + username pairs that signed in rightly in the last 30 days, kept as a hash beside the limits (and removed with them).
+const signInKey = here => `signed-in:${tokenHash(here)}`;
+const signedInFrom = async (db, here) => (await db.query('SELECT 1 FROM rate_limit_buckets WHERE bucket_key=$1 AND expires_at>now()', [signInKey(here)])).rowCount > 0;
+const rememberSignIn = (db, here) => db.query(`INSERT INTO rate_limit_buckets(bucket_key,count,expires_at) VALUES ($1,1,now()+interval '30 days')
+  ON CONFLICT(bucket_key) DO UPDATE SET expires_at=EXCLUDED.expires_at`, [signInKey(here)]);
+
 // PostgreSQL-backed limits survive process restarts and work across replicas.
+// Once a caller is over a limit, that is remembered until the window ends: a flood of refused calls no longer writes to the database.
+const overLimit = new WeakMap();   // pool -> Map<bucket key, { max, until }>
 export async function hitLimit(pool, namespace, subject, max, windowMs) {
   const now = Date.now();
   const bucket = Math.floor(now / windowMs);
   const expiresAt = new Date((bucket + 1) * windowMs);
+  const key = `${namespace}:${bucket}:${tokenHash(subject)}`;
+  if (!overLimit.has(pool)) overLimit.set(pool, new Map());
+  const over = overLimit.get(pool), seen = over.get(key);
+  const retryAfter = Math.ceil((expiresAt.getTime() - now) / 1000);
+  // A limit the admin raised meanwhile is asked about again.
+  if (seen && seen.max >= max) return { limited: true, retryAfter };
   const result = await pool.query(`INSERT INTO rate_limit_buckets(bucket_key,count,expires_at) VALUES ($1,1,$2)
-    ON CONFLICT(bucket_key) DO UPDATE SET count=rate_limit_buckets.count+1 RETURNING count`, [`${namespace}:${bucket}:${tokenHash(subject)}`, expiresAt]);
-  return { limited: Number(result.rows[0].count) > max, retryAfter: Math.ceil((expiresAt.getTime() - now) / 1000) };
+    ON CONFLICT(bucket_key) DO UPDATE SET count=rate_limit_buckets.count+1 RETURNING count`, [key, expiresAt]);
+  const limited = Number(result.rows[0].count) > max;
+  if (limited) {
+    if (over.size >= 10000) { for (const [k, v] of over) if (v.until <= now) over.delete(k); if (over.size >= 10000) over.clear(); }
+    over.set(key, { max, until: expiresAt.getTime() });
+  }
+  return { limited, retryAfter };
 }
-export function databaseRateLimit(pool, namespace, max, windowMs) {
+/** `visitorMax`: the tighter limit for one visitor whose own address the website vouches for. `subject`: what is counted, the address if not given. */
+export function databaseRateLimit(pool, namespace, max, windowMs, { visitorMax = max, subject = addressOf } = {}) {
   return async (req, res, next) => {
-    const hit = await hitLimit(pool, namespace, req.ip ?? 'unknown', max, windowMs);
+    const hit = await hitLimit(pool, namespace, subject(req), req.visitorIp ? visitorMax : max, windowMs);
     if (hit.limited) { res.set('Retry-After', String(hit.retryAfter)); throw new ApiError(429, 'Too many requests; try again later'); }
     next();
   };

@@ -15,10 +15,15 @@ const signIn = async (api, username) => {
   const auth = r => r.set('Authorization', `Bearer ${token}`);
   return { get: path => auth(api.get(path)), post: (path, body = {}) => auth(api.post(path)).send(body), del: path => auth(api.delete(path)) };
 };
+// The main admin has set a default bot price on every plan made here (the smallest one, so it is lifted to the owner's cost). A plan
+// with no default gets no price at all (owner's rule 2026-12-31); that rule has its own test in bot-shop.test.js.
+const adminSetsBotDefaults = pool => pool.query(`CREATE FUNCTION test_bot_default() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.bot_price_paise := COALESCE(NEW.bot_price_paise,1); RETURN NEW; END';
+  CREATE TRIGGER test_bot_default BEFORE INSERT ON product_plans FOR EACH ROW EXECUTE FUNCTION test_bot_default()`);
 async function shopWithBot() {
   const { api, agent, pool } = await harness({ fetcher: telegram() });
   await createUser(agent, 'shop_one', { startingBalance: '10' });
   await createUser(agent, 'shop_two', { startingBalance: '10' });
+  await adminSetsBotDefaults(pool);
   const product = await createProduct(agent, { price: '2.00' });
   const plan = (await write(agent, 'post', '/api/admin/hosting-plans', { label: '1 Day', days: 1, price: '1.00' }).expect(201)).body;
   await write(agent, 'put', '/api/admin/settings', { hosting_enabled: true, hosting_max_bots: 2, inr_per_usd: 25 }).expect(200);
@@ -449,4 +454,18 @@ test('Load never puts the default price back on a plan whose owner removed the u
   assert.equal((await as.post(`${base}/ctl/products/load`, { pids: [product.id], reset: true }).expect(200)).body.added, 1);
   // The ₹70 reseller default is below the new ₹75 cost, so it is lifted to the cost.
   assert.deepEqual(await read(), [90, 75, { kind: 'fixed', value: 15 }, { kind: 'fixed', value: 0 }]);
+});
+
+// Owner's rule (2026-12-31): a plan's first Load gets the admin's default bot price only where the admin set one.
+test('a plan the admin set no default price for gets no price on Load, and keeps a margin when the reset box is ticked', async () => {
+  const { as, base, pool, product } = await shopWithBot();
+  const plan = product.plans[0].id;
+  await pool.query('UPDATE product_plans SET bot_price_paise=NULL,bot_reseller_price_paise=NULL WHERE id=$1', [plan]);
+  const read = async () => { const p = (await as.get(`${base}/ctl/products`).expect(200)).body.products.find(x => x.pid === product.id).plans[0]; return [p.price, p.margin]; };
+  assert.equal((await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200)).body.priced, 0);
+  assert.equal((await as.post(`${base}/ctl/products/load`).expect(200)).body.added, 0);
+  assert.deepEqual(await read(), [0, null]);
+  await as.post(`${base}/ctl/plans/${plan}`, { margin: { kind: 'fixed', value: 5 }, reseller_margin: null }).expect(200);
+  await as.post(`${base}/ctl/products/load`, { reset: true }).expect(200);
+  assert.deepEqual(await read(), [55, { kind: 'fixed', value: 5 }]);
 });

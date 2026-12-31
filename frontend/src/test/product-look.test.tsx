@@ -57,4 +57,13 @@ describe("Bot products: the owner's own name and button color", () => {
     expect(screen.queryByTestId("product-look")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save name" })).toBeNull();
   });
+  it("one color for all products is saved from the top of the list, offers no red, and replaces the per-product choice", async () => {
+    mocks.call.mockResolvedValue({ ok: true });
+    show({ shop_name: "DRIP ALL", color: "blue" }, { product_look: { ...LOOK, all_colors: ["none", "blue", "green"], all_color: "" } });
+    const colors = screen.getByRole("group", { name: "Color of all product buttons" });
+    expect([...colors.querySelectorAll("button")].map((b) => b.textContent?.replace("✓", "").trim())).toEqual(["Default", "Green", "Blue"]);
+    expect(screen.queryByRole("group", { name: "Button color of DRIP ALL" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Green/ }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", `${base}/ctl/products/color`, { body: { color: "green" } }));
+  });
 });

@@ -55,7 +55,7 @@ function Details({ d }: { d: UserDetails }) {
       <Line label="Invited by">{u.referred_by ? `${u.referred_by.name || (u.referred_by.username ? `@${u.referred_by.username}` : "")} (${u.referred_by.user_id})`.trim() : "Nobody"}</Line>
       <Line label="People invited">{u.referrals}</Line>
       <Line label="Referral earned">{rupee(u.ref_earned_inr)}</Line>
-      <Line label="Referral balance">{rupee(u.ref_balance_inr)}</Line></div>
+      <Line label="Old referral balance (not in wallet)">{rupee(u.ref_balance_inr)}</Line></div>
     <div className="sec">Full history</div>
     <div className="row" style={{ marginBottom: 10, flexWrap: "wrap" }}>{TABS.map(([id, label]) => <button key={id} className={tab === id ? "chip on" : "chip"} style={{ flex: "1 1 40%" }} aria-pressed={tab === id} onClick={() => setTab(id)}>{label} ({counts[id]})</button>)}</div>
     {tab === "orders" ? (d.orders.length ? <><More shown={d.orders.length} total={t.orders} limit={d.limit} />{d.orders.map((o, i) => <div className="sub" key={i}>

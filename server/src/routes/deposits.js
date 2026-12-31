@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { transaction } from '../db/pool.js';
+import { refuseUsed } from '../deposit-refs.js';
 import { ApiError } from '../errors.js';
 import { audit, balanceAfter, creditedCents, idSchema, money, one, paged, pagination, toCents } from '../validation.js';
 
@@ -26,6 +27,7 @@ export function depositsRouter(pool) {
     const id = randomUUID();
     const result = await transaction(pool, async client => {
       const user = one(await client.query('SELECT username FROM users WHERE id=$1', [input.userId]));
+      await refuseUsed(client, input.reference, ['pending', 'approved']);
       const row = one(await client.query('INSERT INTO deposits(id,user_id,amount_cents,reference,note,method) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *', [id, input.userId, amount, input.reference, input.note, input.method]));
       await audit(client, req, 'deposit_create', 'deposit', id, { username: user.username, amountCents: amount }); return row;
     });
@@ -40,6 +42,8 @@ export function depositsRouter(pool) {
       const deposit = one(await client.query('SELECT * FROM deposits WHERE id=$1 FOR UPDATE', [id]));
       if (deposit.status === input.status) return deposit; // An identical review is idempotent.
       if (deposit.status !== 'pending') throw new ApiError(409, 'Deposit has already been reviewed');
+      // Two deposits may name one payment (sent twice before this check existed): only the first one approved adds balance.
+      if (input.status === 'approved') await refuseUsed(client, deposit.reference, ['approved'], id);
       const user = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [deposit.user_id]));
       let credited = null;
       if (input.status === 'approved') {

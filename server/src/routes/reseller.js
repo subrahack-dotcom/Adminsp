@@ -9,12 +9,14 @@ import { pricing } from '../pricing.js';
 import { publicSettings } from '../settings.js';
 import { MAX_SUB_SELLERS } from './subsellers.js';
 import { subStartCents } from '../sub-funds.js';
+import { refuseUsed } from '../deposit-refs.js';
+import { addressOf, createGuard } from '../guard.js';
 import { upstreamCall, upstreamConfig } from '../upstream.js';
 import { orderResult, placeOrder } from '../orders.js';
-import { balanceAfter, idSchema, money, one, paged, pagination, passwordSchema, toCents, usernameSchema } from '../validation.js';
+import { balanceAfter, hiddenFrom, idSchema, money, one, paged, pagination, passwordSchema, toCents, usernameSchema } from '../validation.js';
 
 // Seller operations shared by API tokens and the signed-in user's browser dashboard.
-export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
+export function resellerRouter(pool, { portal = false, fetcher = fetch, guard = createGuard() } = {}) {
   const router = Router();
   router.use(async (req, res, next) => {
     let user;
@@ -26,9 +28,11 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
     } else {
       const token = req.get('Authorization')?.replace(/^Bearer /, '');
       if (!token || !/^ask_[a-f0-9]{64}$/.test(token)) throw new ApiError(401, 'Valid API key required');
+      guard.beforeLookUp(req, res, token);
       user = (await pool.query(`SELECT u.* FROM api_keys k JOIN users u ON u.id=k.user_id
         WHERE k.token_hash=$1 AND k.revoked_at IS NULL AND k.expires_at>now() AND u.status='active'`, [tokenHash(token)])).rows[0];
-      if (!user) throw new ApiError(401, 'Valid API key required');
+      if (!user) { guard.failed(req); throw new ApiError(401, 'Valid API key required'); }
+      guard.remember(token);
       if (!user.api_enabled) throw new ApiError(403, 'API access is switched off for this account');
     }
     const settings = await publicSettings(pool);
@@ -38,7 +42,7 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
       const hit = await hitLimit(pool, 'seller', user.id, user.api_rate_limit ?? settings.api_default_limit, 60000);
       await pool.query(`INSERT INTO api_usage(user_id,day,calls,limited,last_call_at,last_ip) VALUES ($1,current_date,$2,$3,now(),$4)
         ON CONFLICT(user_id,day) DO UPDATE SET calls=api_usage.calls+$2,limited=api_usage.limited+$3,
-        last_call_at=EXCLUDED.last_call_at,last_ip=EXCLUDED.last_ip`, [user.id, hit.limited ? 0 : 1, hit.limited ? 1 : 0, req.ip ?? null]);
+        last_call_at=EXCLUDED.last_call_at,last_ip=EXCLUDED.last_ip`, [user.id, hit.limited ? 0 : 1, hit.limited ? 1 : 0, addressOf(req)]);
       if (hit.limited) { res.set('Retry-After', String(hit.retryAfter)); throw new ApiError(429, 'Too many requests; try again later'); }
     }
     req.user = user; req.settings = settings; next();
@@ -47,7 +51,7 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
   router.get('/balance', (req, res) => res.json({ username: req.user.username, balance_cents: String(req.user.balance_cents) }));
   router.get('/catalog', async (req, res) => {
     const products = await pool.query(`SELECT pr.id,pr.name,pr.badge,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock','bantibhaiya')
-      AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id=$1) ORDER BY pr.created_at DESC,pr.id`, [req.user.id]);
+      AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id IN ${hiddenFrom('$1')}) ORDER BY pr.created_at DESC,pr.id`, [req.user.id]);
     const plans = await pool.query(`SELECT pl.*,(SELECT count(*) FROM stock_keys s WHERE s.plan_id=pl.id AND s.sale_id IS NULL) AS stock
       FROM product_plans pl ORDER BY pl.position,pl.cost_cents,pl.created_at`);
     const { quote } = await pricing(pool, req.user);
@@ -99,10 +103,11 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch } = {}) {
     const input = z.object({ amount: money, method: z.enum(['upi','usdt']), reference: z.string().trim().min(1).max(100) }).strict().parse(req.body);
     const amount = toCents(input.amount); if (!amount) throw new ApiError(400, 'Amount must be greater than zero');
     // One payment is credited once: a reference already used (also by an automatic UPI payment) is refused.
-    const used = await pool.query("SELECT 1 FROM deposits WHERE status<>'rejected' AND upper(reference) IN (upper($1), 'UPI ' || upper($1)) LIMIT 1", [input.reference.replace(/^upi\s+/i, '')]);
-    if (used.rows[0]) throw new ApiError(409, 'This payment reference was already used');
-    const row = one(await pool.query(`INSERT INTO deposits(id,user_id,amount_cents,reference,method) VALUES ($1,$2,$3,$4,$5)
+    const row = await transaction(pool, async client => {
+      await refuseUsed(client, input.reference, ['pending', 'approved']);
+      return one(await client.query(`INSERT INTO deposits(id,user_id,amount_cents,reference,method) VALUES ($1,$2,$3,$4,$5)
       RETURNING id,amount_cents,reference,method,status,created_at`, [randomUUID(), req.user.id, amount, input.reference, input.method]));
+    });
     res.status(201).json(row);
   });
   // A seller creates a sub-seller; the starting balance set by the admin moves from the seller's wallet.

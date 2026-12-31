@@ -9,6 +9,7 @@ import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } f
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
 import { tgPremium } from './auto-emojis.js';
 import { fontButtons } from './fonts.js';
+import { createGuard } from '../guard.js';
 import { wideMessage } from './layout.js';
 import { depositCheckingMessage, depositExpiredMessage, depositPaidText, depositUnconfirmedMessage, handleUpdate, launchStepMessage, paidPlanMessage, purchaseMessage, tellResult } from './screens.js';
 import { tg, TelegramError } from './telegram.js';
@@ -27,8 +28,24 @@ const BROADCAST_AT_ONCE = 25;
 const BROADCAST_TRIES = 4;   // a message Telegram put off ("too many requests") is sent again after the rest it asked for
 const restSeconds = error => { const m = /retry after (\d+)/i.exec(error.description); return m ? Math.min(Number(m[1]), 60) : 1; };
 const NO_ADDRESS = 'The server has no public address yet; ask the admin';
+/** A sender for one long list, used by many messages at once. Telegram saying "too many requests" rests the whole list until then,
+ *  and the message it refused is sent again. Gives back 'sent', 'blocked' (the customer blocked the bot) or 'failed'. */
+function paced(send) {
+  let hold = 0;
+  return async user => {
+    for (let tries = 1; ; tries++) {
+      if (hold > Date.now()) await wait(hold - Date.now());
+      try { await send(user); return 'sent'; }
+      catch (error) {
+        if (error instanceof TelegramError && error.status === 403) return 'blocked';
+        if (!(error instanceof TelegramError && error.status === 429) || tries >= BROADCAST_TRIES) return 'failed';
+        hold = Math.max(hold, Date.now() + restSeconds(error) * 1000);
+      }
+    }
+  };
+}
 
-export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pause = 1000 }) {
+export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pause = 1000, guard = createGuard() }) {
   const spinDelay = Number(env.SPIN_DELAY_MS ?? 2000) || 0;   // how long "Spinning...." stays on screen
   const base = publicUrl(env);
   const urlFor = bot => (base ? `${base}/api/telegram/${bot.id}` : '');
@@ -112,23 +129,10 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       const bot = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1 AND running=true', [job.bot_id])).rows[0];
       if (!bot) return;
       let cursor = job.cursor_id;
-      // Telegram said "too many requests": every message of this broadcast rests until then, and the one it refused is sent again.
-      let hold = 0;
-      const sendTo = async u => {
-        for (let tries = 1; ; tries++) {
-          if (hold > Date.now()) await wait(hold - Date.now());
-          try {
-            // A photo, video or file broadcast is a copy of the message the bot admin sent; a text broadcast is sent as text.
-            if (job.copy_message_id) await call(bot, 'copyMessage', { chat_id: Number(u.tg_user_id), from_chat_id: Number(job.copy_chat_id), message_id: Number(job.copy_message_id) });
-            else await call(bot, 'sendMessage', { chat_id: Number(u.tg_user_id), text: job.body, ...(job.buttons?.length ? { reply_markup: { inline_keyboard: [job.buttons] } } : {}) });
-            return 'sent';
-          } catch (error) {
-            if (error instanceof TelegramError && error.status === 403) return 'blocked';
-            if (!(error instanceof TelegramError && error.status === 429) || tries >= BROADCAST_TRIES) return 'failed';
-            hold = Math.max(hold, Date.now() + restSeconds(error) * 1000);
-          }
-        }
-      };
+      const sendTo = paced(u => (job.copy_message_id
+        // A photo, video or file broadcast is a copy of the message the bot admin sent; a text broadcast is sent as text.
+        ? call(bot, 'copyMessage', { chat_id: Number(u.tg_user_id), from_chat_id: Number(job.copy_chat_id), message_id: Number(job.copy_message_id) })
+        : call(bot, 'sendMessage', { chat_id: Number(u.tg_user_id), text: job.body, ...(job.buttons?.length ? { reply_markup: { inline_keyboard: [job.buttons] } } : {}) })));
       for (;;) {
         const started = Date.now();
         const users = (await pool.query('SELECT tg_user_id FROM bot_users WHERE bot_id=$1 AND is_banned=false AND tg_user_id>$2 ORDER BY tg_user_id LIMIT $3', [bot.id, cursor, BROADCAST_AT_ONCE])).rows;
@@ -148,8 +152,10 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
 
   // famgateway.in's own rule (its documentation): an order is asked about at most every 3 seconds, and faster asking is answered 429.
   // Its payments are asked about every 3 seconds (its own call, payHook, makes a paid one known at once), and after a 429 they rest.
-  let famHold = 0;
+  // Only the bot it answered 429 rests: every bot asks with its owner's own key, and one must not hold up the others.
+  const famHold = new Map();   // bot id -> until when
   const FAM_REST_MS = 5000;
+  const resting = () => { for (const [id, until] of famHold) if (until <= Date.now()) famHold.delete(id); return [...famHold.keys()]; };
   // Asks each bot owner's gateway about payments still open, and tells the customer the moment money is added.
   // A waiting QR is asked about every second for its first two minutes (when nearly everybody pays), then every few seconds; one that ran out is asked about quietly for
   // LATE_MINUTES more (see checkDeposit), so money paid in that QR's last second still reaches the customer. After that nothing is asked and nothing is added.
@@ -159,8 +165,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
         (d.status='pending' AND (d.checked_at IS NULL OR d.checked_at<now()-(CASE WHEN d.created_at>now()-interval '2 minutes' THEN (CASE WHEN d.gateway='famgateway' THEN interval '3 seconds' ELSE interval '900 milliseconds' END) WHEN d.expires_at>now()-interval '1 minute' THEN interval '3 seconds' ELSE interval '30 seconds' END)))
         OR (d.status='expired' AND d.gateway_order_id<>'' AND d.created_at>now()-interval '2 hours' AND d.expires_at>now()-make_interval(mins => $1)
           AND (d.checked_at IS NULL OR d.checked_at<now()-interval '30 seconds')))
-        AND ($2 OR d.gateway<>'famgateway')
-      ORDER BY d.checked_at NULLS FIRST LIMIT 80`, [LATE_MINUTES, Date.now() >= famHold]);
+        AND NOT (d.gateway='famgateway' AND d.bot_id = ANY($2::uuid[]))
+      ORDER BY d.checked_at NULLS FIRST LIMIT 80`, [LATE_MINUTES, resting()]);
     // Owner's report (2026-12-23): a payment took 10-12 seconds to be seen, and some were never told. The payments are asked about
     // several at a time, so one slow gateway or one slow key cannot hold up everybody else's payment.
     const bots = new Map();
@@ -176,7 +182,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   // One payment: the gateway is asked, and the customer is told what changed.
   async function checkOne(bot, d) {
     const seen = await checkDeposit(pool, fetcher, bot, d);
-    if (seen.limited) famHold = Date.now() + FAM_REST_MS;
+    if (seen.limited) famHold.set(bot.id, Date.now() + FAM_REST_MS);
     // The payment was for a plan: it is bought from the wallet and the key sent, without making other payments wait for it.
     if (seen.credited && d.plan_id) deliver(bot, d, seen.wallet);
     else if (seen.credited) await call(bot, 'sendMessage', { chat_id: Number(d.tg_user_id), text: depositPaidText(d.amount_paise, seen.wallet), parse_mode: 'HTML',
@@ -218,14 +224,16 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   }
   // The gateway's own call the moment a payment arrives (famgateway.in, see openDeposit). Its words are never trusted and nothing is read
   // from it: it only makes this server ask the gateway about that one payment now instead of at the next round.
+  // An order asked about less than 3 seconds ago is left to the next round: asking famgateway.in again now would be answered 429 and take longer.
   const hooked = new Set();
   async function payHook(req, res) {
     const id = idSchema.safeParse(req.params.id);
-    if (id.success && !hooked.has(id.data)) {
+    // Anyone can reach this address, so only so many calls a minute look anything up; a real payment that is skipped is found by the ordinary check.
+    if (id.success && !hooked.has(id.data) && !guard.payHook()) {
       hooked.add(id.data);
       try {
         const d = (await pool.query(`SELECT d.* FROM bot_deposits d JOIN hosted_bots b ON b.id=d.bot_id WHERE d.id=$1 AND b.running AND d.status IN ('pending','expired')
-          AND d.created_at>now()-interval '2 hours' AND (d.checked_at IS NULL OR d.checked_at<now()-interval '1 second')`, [id.data])).rows[0];
+          AND d.created_at>now()-interval '2 hours' AND (d.checked_at IS NULL OR d.checked_at<now()-(CASE WHEN d.gateway='famgateway' THEN interval '3 seconds' ELSE interval '1 second' END))`, [id.data])).rows[0];
         if (d) { await checkOne((await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [d.bot_id])).rows[0], d); if (takeFreshAlert()) kickAlerts(); }
       } catch (error) { console.error(`bot_pay_hook_failed ${id.data} ${error.message}`); } finally { hooked.delete(id.data); }
     }
@@ -269,14 +277,17 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       return;
     }
     let cursor = n.cursor_id;
+    // Goes out at a broadcast's speed (owner's rule: never slow).
+    const sendTo = paced(u => call(bot, 'sendMessage', noticeMessage(Number(u.tg_user_id), n.body, n.buttons)));
     for (;;) {
-      const users = (await pool.query('SELECT tg_user_id FROM bot_users WHERE bot_id=$1 AND is_banned=false AND tg_user_id<>$3 AND tg_user_id>$2 ORDER BY tg_user_id LIMIT 25', [bot.id, cursor, n.buyer])).rows;
+      const started = Date.now();
+      const users = (await pool.query('SELECT tg_user_id FROM bot_users WHERE bot_id=$1 AND is_banned=false AND tg_user_id<>$3 AND tg_user_id>$2 ORDER BY tg_user_id LIMIT $4', [bot.id, cursor, n.buyer, BROADCAST_AT_ONCE])).rows;
       if (!users.length) break;
-      for (const u of users) await call(bot, 'sendMessage', noticeMessage(Number(u.tg_user_id), n.body, n.buttons)).catch(() => {});
+      await Promise.all(users.map(sendTo));
       cursor = users.at(-1).tg_user_id;
       await pool.query('UPDATE bot_purchase_notices SET cursor_id=$2 WHERE id=$1', [n.id, cursor]);
-      if (users.length < 25) break;
-      await wait(pause);   // stay under Telegram's sending limit
+      if (users.length < BROADCAST_AT_ONCE) break;
+      await wait(Math.max(0, pause - (Date.now() - started)));   // stay under Telegram's sending limit
     }
     await finish('done');
   }
@@ -367,9 +378,13 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   // Telegram posts every message and button press of a bot here. Only Telegram knows that bot's secret.
   async function webhook(req, res) {
     const id = idSchema.safeParse(req.params.botId);
-    const bot = id.success ? (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [id.data])).rows[0] : null;
     const given = req.get('X-Telegram-Bot-Api-Secret-Token');
-    if (!bot || !bot.webhook_secret || typeof given !== 'string' || !safeEqual(given, bot.webhook_secret)) return res.status(401).json({ error: 'Unauthorized' });
+    // A call that cannot be Telegram's (no bot id or no secret of the kind start() makes) is refused without asking the database.
+    if (!id.success || !/^[0-9a-f]{48}$/.test(given ?? '')) return res.status(401).json({ error: 'Unauthorized' });
+    guard.beforeLookUp(req, res, `${id.data}:${given}`);
+    const bot = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [id.data])).rows[0];
+    if (!bot || !bot.webhook_secret || !safeEqual(given, bot.webhook_secret)) { guard.failed(req); return res.status(401).json({ error: 'Unauthorized' }); }
+    guard.remember(`${id.data}:${given}`);
     if (!bot.stopped && new Date(bot.expires_at) > new Date()) {
       // Answer 200 even on failure: Telegram would otherwise resend the same update for hours.
       try { await handleUpdate(pool, bot, req.body, (method, body) => call(bot, method, body), fetcher, { spinDelay, payBase: base }); }

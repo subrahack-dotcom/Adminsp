@@ -16,6 +16,9 @@ import { subPaymentsRouter, subStartCents } from '../sub-funds.js';
 import { complaintsRouter } from '../complaints.js';
 import { noticesRouter } from '../notices.js';
 
+// The dashboard replaces its key, so a normal account has one or two.
+const MAX_API_KEYS = 20;
+
 // Browser dashboard for one shop user. Every record is scoped to the session's verified user id.
 export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) {
   const router = Router();
@@ -128,7 +131,7 @@ export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) 
   });
   router.get('/keys', async (req, res) => {
     const result = await pool.query(`SELECT id,name,prefix,expires_at,revoked_at,created_at FROM api_keys
-      WHERE user_id=$1 ORDER BY created_at DESC,id LIMIT 100`, [req.admin.id]);
+      WHERE user_id=$1 ORDER BY (revoked_at IS NULL AND expires_at>now()) DESC,created_at DESC,id LIMIT 100`, [req.admin.id]);
     res.json({ data: result.rows });
   });
   router.post('/keys', async (req, res) => {
@@ -139,6 +142,9 @@ export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) 
     const token = `ask_${randomBytes(32).toString('hex')}`;
     const id = randomUUID();
     const row = await transaction(pool, async client => {
+      await client.query('SELECT 1 FROM users WHERE id=$1 FOR UPDATE', [req.admin.id]);
+      const live = one(await client.query('SELECT count(*) AS total FROM api_keys WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>now()', [req.admin.id]));
+      if (Number(live.total) >= MAX_API_KEYS) throw new ApiError(409, `You can have at most ${MAX_API_KEYS} working API keys. Ask the admin to remove old ones.`);
       const made = one(await client.query(`INSERT INTO api_keys(id,user_id,name,token_hash,prefix,expires_at)
         VALUES ($1,$2,'Dashboard token',$3,$4,$5)
         RETURNING id,name,prefix,expires_at,revoked_at,created_at`, [id, req.admin.id, tokenHash(token), token.slice(0, 12), new Date(Date.now() + 90 * 86400000)]));

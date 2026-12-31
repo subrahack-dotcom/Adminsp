@@ -4,6 +4,7 @@ dns.setDefaultResultOrder('ipv4first');
 import { loadConfig } from './config.js';
 import { createPool, describeDbError } from './db/pool.js';
 import { createApp } from './app.js';
+import { createHttpServer } from './http-server.js';
 import { migrate } from './db/migrate.js';
 import { purgeReadNotices } from './notices.js';
 import { autoLoadTick } from './auto-load.js';
@@ -20,9 +21,7 @@ try {
   // Applying pending migrations here keeps deploys working even when the pre-deploy step is not configured.
   await migrate(pool);
   const app = createApp({ pool, config });
-  const server = app.listen(config.port, '0.0.0.0', () => console.log(`Admin Shops API listening on port ${config.port}`));
-  server.requestTimeout = 30000;
-  server.headersTimeout = 35000;
+  const server = createHttpServer(app).listen(config.port, '0.0.0.0', () => console.log(`Admin Shops API listening on port ${config.port}`));
   // Bounded cleanup; no application data is held in memory.
   const cleanup = setInterval(() => {
     pool.query('DELETE FROM rate_limit_buckets WHERE bucket_key IN (SELECT bucket_key FROM rate_limit_buckets WHERE expires_at<now() LIMIT 5000)').catch(error => console.error(`Rate limit cleanup failed (${describeDbError(error)})`));

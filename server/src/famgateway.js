@@ -40,7 +40,9 @@ const DEAD = ['expired', 'cancelled', 'failed'];
 /**
  * Reads the gateway's answer about one order. Its documentation shows the order's fields either at the top of the
  * reply or under `data`, with the status in either place, so both are read. 'paid' needs every status in the reply
- * to say so, a bank reference, and the very order that was asked about; anything unreadable is "not paid".
+ * to say so and the very order that was asked about; anything unreadable is "not paid". Owner's report (2026-12-31): a
+ * payment made from FamPay can have no UTR. A transaction id then stands for it; with neither, the order itself must say
+ * paid (a status beside its order id, not only the reply's own "success").
  * `why` is set only when the gateway says paid and this server still does not accept it, so the owner is told the reason.
  * `amounts` are the amounts the reply names, in paise: the caller compares them with what it asked the customer to pay.
  */
@@ -49,12 +51,15 @@ export function readFamOrder(body, id) {
   const d = top.data && typeof top.data === 'object' ? top.data : {};
   const pick = name => d[name] ?? top[name];
   const statuses = [top.status, d.status, pick('payment_status')].filter(v => typeof v === 'string' && v).map(v => v.toLowerCase());
-  const reference = pick('utr') ?? pick('transaction_id');
+  // An empty "utr" counts as none, so the transaction id beside it is read.
+  const reference = ['utr', 'transaction_id', 'txn_id'].map(name => String(pick(name) ?? '').trim()).find(Boolean) ?? '';
+  const ownStatus = (d.order_id !== undefined ? [d.status, d.payment_status] : [top.status, top.payment_status]).some(v => typeof v === 'string' && v);
   const amounts = [pick('payable_amount'), pick('amount')].map(toPaise).filter(v => v !== null);
-  const paid = statuses.length > 0 && statuses.every(s => PAID.includes(s)) && Boolean(reference) && String(pick('order_id') ?? '') === String(id);
   const saysPaid = statuses.length > 0 && statuses.every(s => PAID.includes(s));
-  const why = !saysPaid || paid ? '' : !reference ? 'the gateway says paid but names no bank reference (UTR)' : 'the gateway says paid, but for another order id';
-  return { state: paid ? 'paid' : statuses.some(s => DEAD.includes(s)) ? 'expired' : 'pending', amounts, utr: reference ? String(reference).slice(0, 100) : '', ...(why ? { why } : {}) };
+  const sameOrder = String(pick('order_id') ?? '') === String(id);
+  const paid = saysPaid && sameOrder && (Boolean(reference) || ownStatus);
+  const why = !saysPaid || paid ? '' : !sameOrder ? 'the gateway says paid, but for another order id' : 'the gateway says success but gives no status for the order and no bank reference (UTR) or transaction id';
+  return { state: paid ? 'paid' : statuses.some(s => DEAD.includes(s)) ? 'expired' : 'pending', amounts, utr: reference.slice(0, 100), ...(why ? { why } : {}) };
 }
 
 export function createFamGateway(key, fetcher) {
@@ -90,7 +95,7 @@ export function createFamGateway(key, fetcher) {
       // `pageUrl` is kept apart from `paymentUrl`: only a hosted bot's Pay by link button uses it (see bot/deposits.js).
       return { orderId: id, amountPaise: paise, paymentUrl: '', pageUrl: famPayPage(body, id), upiLink: upi, note: '', minutes: minutesLeft(d.expires_at_ist) };
     },
-    // 'paid' only when the gateway reports success with a bank reference, for this very order and exactly this amount.
+    // 'paid' only when the gateway reports this very order as paid (readFamOrder) and exactly this amount.
     async check(id, amountPaise) { return (await this.inspect(id, amountPaise)).state; },
     // The same check with the reason: `why` says what stopped a payment the gateway calls paid from being accepted.
     async inspect(id, amountPaise) {

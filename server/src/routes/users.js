@@ -76,6 +76,8 @@ export function usersRouter(pool, allow) {
     const { password } = z.object({ password: passwordSchema }).strict().parse(req.body);
     await transaction(pool, async client => {
       const user = one(await client.query('UPDATE users SET password_hash=$2,totp_secret=NULL,totp_enabled=false,updated_at=now() WHERE id=$1 RETURNING username', [id, hashPassword(password)]));
+      // Whoever knew the old password may hold an API key made with it.
+      await client.query('UPDATE api_keys SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [id]);
       await audit(client, req, 'user_password', 'user', id, { username: user.username });
     });
     res.json({ ok: true });
@@ -86,7 +88,7 @@ export function usersRouter(pool, allow) {
       const row = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [id]));
       if (Number(row.balance_cents) !== 0 || Number(row.bot_credit_cents) !== 0) throw new ApiError(409, 'A user with a balance cannot be deleted; ban them instead');
       const used = await client.query(`SELECT (SELECT count(*) FROM key_sales WHERE user_id=$1)+(SELECT count(*) FROM deposits WHERE user_id=$1)
-        +(SELECT count(*) FROM balance_transactions WHERE user_id=$1)+(SELECT count(*) FROM users WHERE parent_id=$1)+(SELECT count(*) FROM hosting_payments WHERE user_id=$1)+(SELECT count(*) FROM bot_credit_transactions WHERE user_id=$1)+(SELECT count(*) FROM sub_deposits WHERE user_id=$1 OR parent_id=$1) AS total`, [id]);
+        +(SELECT count(*) FROM balance_transactions WHERE user_id=$1)+(SELECT count(*) FROM users WHERE parent_id=$1)+(SELECT count(*) FROM purchase_orders WHERE user_id=$1)+(SELECT count(*) FROM payment_orders WHERE user_id=$1)+(SELECT count(*) FROM hosted_bots WHERE user_id=$1)+(SELECT count(*) FROM hosting_payments WHERE user_id=$1)+(SELECT count(*) FROM bot_credit_transactions WHERE user_id=$1)+(SELECT count(*) FROM sub_deposits WHERE user_id=$1 OR parent_id=$1) AS total`, [id]);
       if (Number(used.rows[0].total) > 0) throw new ApiError(409, 'This user has sales, payments or sub-sellers; ban them instead to keep the history');
       await client.query('DELETE FROM api_keys WHERE user_id=$1', [id]);
       await client.query('DELETE FROM users WHERE id=$1', [id]);

@@ -207,3 +207,19 @@ test("a sub-seller's payment made after the pay screen was closed is still added
   assert.equal(await checkOpenSubDeposits(pool, { fetcher: gw.fetcher }), 0);
   assert.equal(Number(await balance(kid)), before + Number(order.credit_cents));
 });
+
+test("a paid deposit that waited for the seller's wallet is added by itself once the wallet can cover it, exactly once", async () => {
+  const { as, kid, child, gw, pool, agent, parent } = await family({ parentBalance: '22' });
+  await as.patch(`/api/me/sub-sellers/${child.id}`, { canAddFunds: true }).expect(200);
+  await as.put('/api/me/sub-sellers/payment', { apiKey: 'pp-seller-key', rate: '25' }).expect(200);
+  await kid.post('/api/me/sub-payments', { amount: '3' }).expect(201);   // adds $12, all the seller has left
+  await as.post(`/api/me/sub-sellers/${child.id}/balance`, { amount: '5', direction: 'give' }).expect(200);
+  gw.pay(); await waitDue(pool);
+  const round = () => checkOpenSubDeposits(pool, { fetcher: gw.fetcher });
+  await round(); await round();
+  assert.equal((await pool.query('SELECT status FROM sub_deposits')).rows[0].status, 'held');
+  assert.equal(await balance(kid), '1500');
+  await write(agent, 'post', `/api/admin/users/${parent.id}/balance`, { amount: '5', direction: 'credit', note: 'top up', idempotencyKey: 'held-top-up' }).expect(200);
+  assert.equal(await round(), 1); assert.equal(await round(), 0);
+  assert.equal(await balance(kid), '2700'); assert.equal(await balance(as), '0');
+});

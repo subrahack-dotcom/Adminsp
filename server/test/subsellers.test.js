@@ -1,6 +1,8 @@
 import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createProduct, createUser, closeAll, harness, REAL, write, mapUpstream, providerKeys } from './helper.js';
+import { announceShop } from '../src/shop-news.js';
+import { sellerCatalog } from '../src/routes/bot-shop.js';
 
 after(closeAll);
 const test = (name, fn) => nodeTest(name, { skip: !REAL && 'set TEST_DATABASE_URL to a disposable PostgreSQL database' }, fn);
@@ -213,4 +215,52 @@ test('one default margin, a percentage or dollars, prices every product for all 
   assert.equal((await prices())['Second Product'], 200);
   // A sub-seller cannot set one.
   await kid.put('/api/me/sub-sellers/default-margin', { margin: { kind: 'pct', value: 5 } }).expect(403);
+});
+
+test("a product hidden from a seller is hidden from their sub-sellers too: in the shop, in a bot's catalogue and in the news", async () => {
+  const { agent, pool, parent, kid, child, product } = await family();
+  await announceShop(pool);
+  const names = async () => (await kid.get('/api/me/catalog').expect(200)).body.data.map(p => p.name);
+  assert.deepEqual(await names(), ['Test Product']);
+  const secret = await createProduct(agent, { name: 'Secret' });
+  const hide = (id, hidden) => write(agent, 'put', `/api/admin/users/${parent.id}/visibility`, { productId: id, hidden }).expect(200);
+  await hide(product.id, true); await hide(secret.id, true);
+  assert.deepEqual(await names(), []);
+  assert.deepEqual(await sellerCatalog(pool, child.id), []);
+  await announceShop(pool);
+  assert.equal(Number((await pool.query("SELECT count(*) AS n FROM user_notices c JOIN notices x ON x.id=c.notice_id WHERE c.user_id=$1 AND x.body LIKE '%Secret%'", [child.id])).rows[0].n), 0);
+  await hide(product.id, false);
+  assert.deepEqual(await names(), ['Test Product']);
+});
+
+test('a sub-seller whose order still waits cannot be deleted, and nothing is returned to the seller', async () => {
+  const { as, kid, child, plan, pool } = await family(10);
+  await kid.post('/api/me/purchase', { planId: plan.id }).expect(201);
+  // The same account with an order that has not been delivered: no sale is recorded yet.
+  await pool.query('DELETE FROM key_sales'); await pool.query("UPDATE purchase_orders SET status='pending'");
+  const before = await balance(as);
+  const refused = await as.delete(`/api/me/sub-sellers/${child.id}`).expect(409);
+  assert.match(refused.body.error, /orders, payments or a bot/);
+  assert.equal(await balance(as), before);
+});
+
+test('a finished Glory order counts in the seller\'s bonus and the sub-seller\'s spending; a waiting or returned one does not', async () => {
+  const { as, pool, parent, child, plan, product } = await family();
+  for (const [n, status] of ['completed', 'pending', 'refunded'].entries()) {
+    await pool.query(`INSERT INTO purchase_orders(id,user_id,product_id,plan_id,product_name,plan_label,upstream_product_id,guild_id,price_cents,bonus_user_id,bonus_cents,via,idempotency_key,status)
+      VALUES (gen_random_uuid(),$1,$2,$3,'Glory','1 day','62','123456789',650,$4,150,'dashboard',$5,$6)`, [child.id, product.id, plan.id, parent.id, `glory-${n}`, status]);
+  }
+  const list = (await as.get('/api/me/sub-sellers').expect(200)).body;
+  assert.equal(list.bonus_cents, '150');
+  assert.equal(list.data[0].spent_cents, '650');
+  assert.equal(list.bonus_cents, (await as.get('/api/me/stats').expect(200)).body.profitCents);
+});
+
+test('a seller setting a sub-seller\'s password stops that sub-seller\'s old API keys', async () => {
+  const { api, as, kid, child, pool } = await family();
+  await pool.query('UPDATE users SET api_enabled=true WHERE id=$1', [child.id]);
+  const token = (await kid.post('/api/me/keys').expect(201)).body.token;
+  await api.get('/api/v1/balance').set('Authorization', `Bearer ${token}`).expect(200);
+  await as.post(`/api/me/sub-sellers/${child.id}/password`, { password: 'fresh-pass' }).expect(200);
+  await api.get('/api/v1/balance').set('Authorization', `Bearer ${token}`).expect(401);
 });

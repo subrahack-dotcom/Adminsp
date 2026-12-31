@@ -6,7 +6,7 @@ import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
 import { publicSettings } from '../settings.js';
-import { audit, idSchema, one } from '../validation.js';
+import { audit, idSchema, one, hiddenFrom } from '../validation.js';
 import { ALERT_KINDS, MAX_ALERT_IDS, alertDesign, alertEmojis, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
 import { DESIGN_COLORS, MAX_LABEL, SCREENS, cleanDesign, defaultDesign, designView } from '../bot/design.js';
 import { botCatalog, productLabel, productRows, shownColor, shownName } from '../bot/catalog.js';
@@ -71,30 +71,37 @@ const botDefaults = async (pool, bot, plans) => (directOn(bot)
   ? new Map((await pool.query('SELECT id,default_price_paise AS bot_price_paise,default_reseller_paise AS bot_reseller_price_paise FROM bot_direct_plans WHERE bot_id=$1', [bot.id])).rows.map(r => [r.id, r]))
   : new Map((await pool.query('SELECT id,bot_price_paise,bot_reseller_price_paise FROM product_plans WHERE id::text = ANY($1)', [plans.map(pl => String(pl.id))])).rows.map(r => [r.id, r])));
 // Puts these plans on sale in a bot. A plan that is new to the bot (no saved row yet) gets the main admin's default bot prices (the two bot
-// margins on the Pricing page), never below what the bot owner pays. Owner's rule 2026-12-25: a user or reseller price the bot owner already
+// margins on the Pricing page), never below what the bot owner pays. Owner's rule 2026-12-31: where the admin set no default, the plan
+// gets no price and stays off sale. A bot on the Real Admin Shop API has no admin default: a manual Load prices it at the real shop's
+// default, else at its cost, as before. `onlyDefaults` (auto load) never falls back to cost. Owner's rule 2026-12-25: a user or reseller price the bot owner already
 // has stays as it is, and is only lifted to their cost when the cost rose above it. Owner's rule 2026-12-29: the default goes on a plan the
 // first time only; once the plan is in the bot, a price its owner removed (0 = not on sale / no reseller price) stays removed and is never
 // filled with the default again. Used by Load and when a bot is created. Gives back how many plan prices it set or changed.
 // `reset` (owner's rule 2026-12-26, the tick box in the Load pop-up): the bot owner asks for the default prices again, so the margins they set
 // on these plans are dropped first and every plan is priced like a new one. Without it their margins are never touched.
-export async function setDefaultPrices(db, bot, plans, inrPerUsd, { reset = false } = {}) {
+export async function setDefaultPrices(db, bot, plans, inrPerUsd, { reset = false, onlyDefaults = false } = {}) {
   const defaults = await botDefaults(db, bot, plans);
   let added = 0;
+  const defaultOf = pl => Number(defaults.get(pl.id)?.bot_price_paise ?? 0);
+  const atCost = directOn(bot) && !onlyDefaults;
+  // A plan with no default keeps its owner's margins: there is nothing to put in their place.
   if (reset) await db.query(`UPDATE bot_plan_prices SET price_paise=0,reseller_price_paise=0,margin=NULL,reseller_margin=NULL WHERE bot_id=$1 AND plan_id::text = ANY($2::text[])`,
-    [bot.id, plans.filter(pl => !pl.own && toPaise(costRupees(pl.cost_cents, inrPerUsd)) > 0).map(pl => String(pl.id))]);
+    [bot.id, plans.filter(pl => !pl.own && (atCost || defaultOf(pl) > 0) && toPaise(costRupees(pl.cost_cents, inrPerUsd)) > 0).map(pl => String(pl.id))]);
   for (const pl of plans) {
     const cost = toPaise(costRupees(pl.cost_cents, inrPerUsd));
     if (cost <= 0) continue;
-    const d = defaults.get(pl.id);
-    const paise = Math.max(cost, Number(d?.bot_price_paise ?? 0)), reseller = defaultReseller(cost, d);
-    const done = await db.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise) VALUES ($1,$2,$3,$4)
+    const paise = defaultOf(pl) > 0 ? Math.max(cost, defaultOf(pl)) : atCost ? cost : 0, reseller = defaultReseller(cost, defaults.get(pl.id));
+    // With nothing to set, no new row is made: a saved row means the owner decides that plan's price from then on.
+    const done = await db.query(`INSERT INTO bot_plan_prices(bot_id,plan_id,price_paise,reseller_price_paise)
+      SELECT $1::uuid,$2::uuid,$3::bigint,$4::bigint WHERE $3::bigint>0 OR EXISTS (SELECT 1 FROM bot_plan_prices WHERE bot_id=$1::uuid AND plan_id=$2::uuid)
       ON CONFLICT(bot_id,plan_id) DO UPDATE SET
         price_paise=CASE WHEN bot_plan_prices.price_paise>0 THEN GREATEST(bot_plan_prices.price_paise,$5::bigint) WHEN $6::boolean THEN EXCLUDED.price_paise ELSE bot_plan_prices.price_paise END,
         reseller_price_paise=CASE WHEN bot_plan_prices.reseller_price_paise>0 THEN GREATEST(bot_plan_prices.reseller_price_paise,$5::bigint) WHEN $6::boolean THEN EXCLUDED.reseller_price_paise ELSE bot_plan_prices.reseller_price_paise END
       WHERE $6::boolean OR (bot_plan_prices.price_paise>0 AND bot_plan_prices.price_paise<$5::bigint)
-        OR (bot_plan_prices.reseller_price_paise>0 AND bot_plan_prices.reseller_price_paise<$5::bigint)`,
+        OR (bot_plan_prices.reseller_price_paise>0 AND bot_plan_prices.reseller_price_paise<$5::bigint)
+      RETURNING price_paise`,
       [bot.id, pl.id, paise, reseller, cost, reset]);
-    added += done.rowCount;
+    added += done.rows.filter(r => Number(r.price_paise) > 0).length;
     // The original this Load saw: the next Load is compared with it.
     await db.query('UPDATE bot_plan_prices SET loaded_cost_paise=$3 WHERE bot_id=$1 AND plan_id=$2 AND loaded_cost_paise IS DISTINCT FROM $3', [bot.id, pl.id, cost]);
   }
@@ -102,6 +109,7 @@ export async function setDefaultPrices(db, bot, plans, inrPerUsd, { reset = fals
   await syncPrices(db, bot.id, plans.map(pl => [pl.id, floorPaise(pl, inrPerUsd)]));
   return added;
 }
+const ALL_COLORS = ['none', 'blue', 'green'];
 const rupeeInput = z.number().min(0).max(9999999);
 const emojiInput = z.string().trim().max(80);
 const nameInput = z.string().trim().min(1).max(30);
@@ -114,7 +122,7 @@ export const logEvent = (db, botId, line) => db.query('INSERT INTO bot_events(bo
 export async function sellerCatalog(pool, userId) {
   const user = one(await pool.query('SELECT * FROM users WHERE id=$1', [userId]));
   const products = await pool.query(`SELECT pr.id,pr.name,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock','bantibhaiya')
-    AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id=$1) ORDER BY pr.name,pr.id`, [userId]);
+    AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id IN ${hiddenFrom('$1')}) ORDER BY pr.name,pr.id`, [userId]);
   const plans = await pool.query('SELECT * FROM product_plans ORDER BY position,cost_cents,created_at');
   const { quote } = await pricing(pool, user);
   // A seller only learns "own stock" or "API": which supplier a product comes from stays with the admin.
@@ -198,7 +206,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     // Your stock: the unsold keys the bot owner uploaded for a plan from the shop (an own plan already carries its count).
     const mine = new Map((await pool.query('SELECT plan_id,count(*) AS n FROM bot_own_keys WHERE bot_id=$1 AND purchase_id IS NULL GROUP BY plan_id', [bot.id])).rows.map(r => [r.plan_id, Number(r.n)]));
     const move = pl => (pl.own ? '' : priceMove(paiseOf(pl), prices.get(pl.id)?.loaded_cost_paise));
-    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: shownName(f, p), shop_name: p.name, color: shownColor(f), own: Boolean(p.own), ...(p.left ? { left: true } : {}), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden), fresh: Boolean(f?.is_new),
+    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: shownName(f, p), shop_name: p.name, color: shownColor(f, bot.settings), own: Boolean(p.own), ...(p.left ? { left: true } : {}), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden), fresh: Boolean(f?.is_new),
       plans: p.plans.map(pl => { const set = livePrices(prices.get(pl.id), floorPaise(pl, settings.inr_per_usd)); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price, change: move(pl),
         // The owner's margins; their own uploaded products have no cost and send none (a plain price is typed for them).
         ...(pl.own ? {} : { margin: set?.margin ?? null, reseller_margin: set?.reseller_margin ?? null }),
@@ -308,10 +316,11 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   // ---- Products ----
   // key_history: this server has "Your stock" on every plan that delivers a key (own-stock.js).
   // product_look: this server lets a bot owner rename and recolour a product in their own bot (the look route below).
+  // all_colors: one button colour for every product (the colour route below); all_color is the one chosen, '' = none yet.
   // own_plans: this server lets a bot owner add their own plan to a shop product and keeps plans with own stock after they left the shop (bot/kept-stock.js).
   router.get('/ctl/products', async (req, res) => {
     await settled(pool, req.bot);
-    res.json({ key_history: true, own_plans: true, product_look: { max_name: MAX_LABEL, colors: DESIGN_COLORS }, products: await shop(req.bot) });
+    res.json({ key_history: true, own_plans: true, product_look: { max_name: MAX_LABEL, colors: DESIGN_COLORS, all_colors: ALL_COLORS, all_color: req.bot.settings?.product_color ?? '' }, products: await shop(req.bot) });
   });
   // Load products: every plan not on sale yet goes on sale at the default bot price of the API in use.
   // Owner's rule 2026-12-25: a plan already on sale keeps the bot owner's own user and reseller price (only lifted to their cost when it fell below it).
@@ -419,6 +428,12 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       ON CONFLICT(bot_id,product_id) DO UPDATE SET display_name=COALESCE($3,bot_products.display_name),color=COALESCE($4,bot_products.color)`,
       [req.bot.id, pid, name, input.color ?? null]);
     res.json({ ok: true, name: name || product.name, shop_name: product.name });
+  });
+  // Owner's rule (2026-12-31): one button colour that every product of the bot follows, new ones too. No red: that means maintenance.
+  router.post('/ctl/products/color', async (req, res) => {
+    const { color } = z.object({ color: z.enum(ALL_COLORS) }).strict().parse(req.body);
+    await pool.query("UPDATE hosted_bots SET settings=settings||jsonb_build_object('product_color',$2::text) WHERE id=$1", [req.bot.id, color]);
+    res.json({ ok: true, color });
   });
   router.post('/ctl/products/:pid/flags', async (req, res) => {
     const pid = idSchema.parse(req.params.pid);

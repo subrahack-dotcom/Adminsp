@@ -2,6 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import express, { Router } from 'express';
 import { z } from 'zod';
 import { transaction } from './db/pool.js';
+import { addedByHand, GATEWAY_NOTE, lockReferences } from './deposit-refs.js';
 import { ApiError } from './errors.js';
 import { publicSettings } from './settings.js';
 import { audit, balanceAfter, idSchema, money, one, toCents } from './validation.js';
@@ -66,15 +67,15 @@ export function createGateway(env, fetcher) {
       return { orderId: String(d.order_id), payable: Number(d.payable_amount ?? d.amount).toFixed(2), upiId: String(d.upi_id ?? '').slice(0, 200),
         upiIntent: String(d.upi_intent ?? '').slice(0, 1000), expiresAt: gatewayTime(d.expires_at_ist) };
     },
-    // Paid only when the gateway reports success together with a bank reference, for this very order.
+    // Paid only when the gateway reports this very order as paid (readFamOrder in famgateway.js).
     async verify(orderId) {
       let body;
       try { body = await call(`${GATEWAY}/api/verify-order.php?api_key=${encodeURIComponent(key)}&order_id=${encodeURIComponent(orderId)}`, { method: 'GET', headers: { 'X-Api-Key': key } }, true); }
       catch (error) { if (error instanceof ApiError && error.expired) return { state: 'expired' }; throw error; }
       const seen = readFamOrder(body, orderId);
       // No amount in the answer is refused as "not paid yet": the wallet is only credited for the exact amount asked.
-      if (seen.state === 'paid') return seen.amounts.length ? { state: 'paid', amount: seen.amounts[0] / 100, utr: seen.utr } : { state: 'pending' };
-      return { state: seen.state };
+      if (seen.state === 'paid') return seen.amounts.length ? { state: 'paid', amount: seen.amounts[0] / 100, utr: seen.utr } : { state: 'pending', why: 'the gateway says paid but names no amount' };
+      return { state: seen.state, ...(seen.why ? { why: seen.why } : {}) };
     },
   };
 }
@@ -97,20 +98,37 @@ export async function settle(pool, { gatewayOrderId, amount, utr }) {
     if (!order) return { outcome: 'unknown' };
     if (order.status === 'paid') return { outcome: 'already', order };
     if (!amountAgrees(amount, order.payable_inr)) return { outcome: Number.isFinite(Number.parseFloat(String(amount ?? ''))) ? 'mismatch' : 'unverified', order };
+    const names = [gatewayOrderId, ...(utr ? [utr] : [])];
+    await lockReferences(client, names);
     const user = one(await client.query('SELECT * FROM users WHERE id=$1 FOR UPDATE', [order.user_id]));
-    const credited = Number(order.credit_cents);
+    // The admin may already have added this payment by hand: then only what is still missing is added.
+    let byHand;
+    for (const name of names) byHand ??= await addedByHand(client, user.id, name);
+    const credited = Number(order.credit_cents) - Number(byHand?.credited_cents ?? 0);
+    if (credited <= 0) {
+      const row = one(await client.query("UPDATE payment_orders SET status='paid',utr=$2,deposit_id=$3,paid_at=now() WHERE id=$1 RETURNING *", [order.id, utr || null, byHand.id]));
+      return { outcome: 'paid', order: row };
+    }
     const after = balanceAfter(user.balance_cents, credited, 'credit');
     const depositId = randomUUID();
     const reference = `UPI ${utr || gatewayOrderId}`.slice(0, 100);
     await client.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [user.id, after]);
     await client.query(`INSERT INTO deposits(id,user_id,amount_cents,reference,note,method,status,reviewed_at,credited_cents)
-      VALUES ($1,$2,$3,$4,$5,'upi','approved',now(),$6)`, [depositId, user.id, order.pay_cents, reference, `Gateway order ${gatewayOrderId}`, credited]);
+      VALUES ($1,$2,$3,$4,$5,'upi','approved',now(),$6)`, [depositId, user.id, order.pay_cents, reference, `${GATEWAY_NOTE}${gatewayOrderId}`, credited]);
     await client.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,deposit_id,note) VALUES ($1,$2,$3,$4,$5,$6)',
       [randomUUID(), user.id, credited, after, depositId, `Deposit: ${reference}`]);
-    const row = one(await client.query("UPDATE payment_orders SET status='paid',utr=$2,deposit_id=$3,paid_at=now() WHERE id=$1 RETURNING *", [order.id, utr ?? null, depositId]));
+    const row = one(await client.query("UPDATE payment_orders SET status='paid',utr=$2,deposit_id=$3,paid_at=now() WHERE id=$1 RETURNING *", [order.id, utr || null, depositId]));
     await audit(client, { ip: null, admin: { username: 'gateway' } }, 'deposit_auto_approve', 'deposit', depositId, { username: user.username, amountCents: Number(order.pay_cents), creditedCents: credited });
     return { outcome: 'paid', order: row };
   });
+}
+
+// The gateway calls an order paid and this server does not accept it: the reason is in the server log, one line per order and reason.
+const logged = new Map();
+function logOnce(id, line) {
+  if (logged.get(id) === line) return;
+  if (logged.size > 2000) logged.clear();
+  logged.set(id, line); console.error(line);
 }
 
 /**
@@ -125,6 +143,7 @@ export async function checkOrder(pool, gateway, order) {
     if (done.outcome === 'mismatch' || done.outcome === 'unverified') await amountProblem(pool, done.outcome, order.gateway_order_id, seen.amount);
     return done.order ?? order;
   }
+  if (seen.why) logOnce(order.gateway_order_id, `payment_unmatched order=${order.gateway_order_id} ${seen.why}`);
   if (seen.state === 'expired' && order.status === 'pending') {
     return (await pool.query("UPDATE payment_orders SET status='expired' WHERE id=$1 AND status='pending' RETURNING *", [order.id])).rows[0] ?? order;
   }
@@ -225,7 +244,7 @@ export function paymentWebhook(pool, env = process.env) {
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new ApiError(401, 'Invalid signature');
     let event; try { event = JSON.parse(raw.toString('utf8')); } catch { throw new ApiError(400, 'Invalid JSON'); }
     if (event?.status !== 'success' || typeof event.order_id !== 'string') return res.json({ ok: true, ignored: true });
-    const done = await settle(pool, { gatewayOrderId: event.order_id, amount: event.payable_amount ?? event.amount, utr: event.utr ?? event.transaction_id });
+    const done = await settle(pool, { gatewayOrderId: event.order_id, amount: event.payable_amount ?? event.amount, utr: event.utr || event.transaction_id });
     // A callback without a readable amount credits nothing; the order is still credited when the gateway itself confirms the amount (GET /:id).
     if (done.outcome === 'mismatch' || done.outcome === 'unverified') await amountProblem(pool, done.outcome, event.order_id, event.payable_amount ?? event.amount);
     res.json({ ok: true, outcome: done.outcome });

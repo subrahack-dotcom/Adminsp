@@ -1,3 +1,4 @@
+import { clientDevice } from "./client-device.server";
 import { isRecord, jsonRecord } from "./json";
 
 // Talks to the owner's own API server (server/, deployed on Railway). Runs only on the server.
@@ -18,6 +19,10 @@ export async function backendFetch(
   const base = backendUrl();
   if (!base) return { ok: false, status: 503, error: "The server is not connected yet." };
   const headers: Record<string, string> = { ...options.headers, Accept: "application/json" };
+  // With the same WEBSITE_KEY on both sides the API server counts its limits for each visitor instead of for this website as a whole
+  // (visitorAddress in server/src/guard.js). It goes to the owner's own server only and never to a browser.
+  const websiteKey = process.env["WEBSITE_KEY"], visitor = websiteKey ? clientDevice()["X-Client-IP"] : undefined;
+  if (websiteKey && visitor) { headers["X-Website-Key"] = websiteKey; headers["X-Client-IP"] = visitor; }
   if (options.token) headers["Authorization"] = `Bearer ${options.token}`;
   if (options.bearerLogin) headers["X-Session-Mode"] = "bearer";
   if (options.body !== undefined) headers["Content-Type"] = "application/json";

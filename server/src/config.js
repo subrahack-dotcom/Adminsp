@@ -11,6 +11,10 @@ export function loadConfig(env = process.env) {
     ADMIN_LOGIN_PASSWORD: z.string().min(12).max(256),
     ALLOWED_ORIGINS: z.string().min(1),
     COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('none'),
+    // Optional; the same value is set on the website. See visitorAddress in guard.js.
+    WEBSITE_KEY: z.string().min(32).max(256).optional().or(z.literal('').transform(() => undefined)),
+    // 'true' only where the hosting itself sets X-Real-IP on every request (Railway's public address does), never on a server reached directly.
+    TRUST_REAL_IP: z.enum(['true', 'false']).default('false'),
     TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   });
   const parsed = schema.safeParse(env);
@@ -35,5 +39,5 @@ export function loadConfig(env = process.env) {
   return { port: v.PORT, production: v.NODE_ENV === 'production', databaseUrl: connection.toString(), schema: v.DATABASE_SCHEMA,
     ssl: v.DATABASE_SSL === 'verify-full' ? { rejectUnauthorized: true, ...(v.DATABASE_CA ? { ca: v.DATABASE_CA } : {}) } : false,
     adminPassword: v.ADMIN_LOGIN_PASSWORD, origins, sameSite: v.COOKIE_SAME_SITE,
-    trustProxyHops: v.TRUST_PROXY_HOPS };
+    trustProxyHops: v.TRUST_PROXY_HOPS, trustRealIp: v.TRUST_REAL_IP === 'true', ...(v.WEBSITE_KEY ? { websiteKey: v.WEBSITE_KEY } : {}) };
 }

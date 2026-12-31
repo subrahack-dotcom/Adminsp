@@ -27,9 +27,11 @@ export function one(result) {
 }
 export async function audit(client, req, action, entityType, entityId, details = {}) {
   await client.query('INSERT INTO admin_logs (action, entity_type, entity_id, details, ip, actor) VALUES ($1,$2,$3,$4,$5,$6)',
-    [action, entityType, entityId, JSON.stringify(details), req.ip, req.admin?.username ?? 'admin']);
+    [action, entityType, entityId, JSON.stringify(details), req.visitorIp ?? req.callerIp ?? req.ip, req.admin?.username ?? 'admin']);
 }
 export function paged(rows, count, p) { return { data: rows, total: Number(count.rows[0].total), page: p.page, limit: p.limit }; }
+/** SQL: the accounts whose hidden products (hidden_products) count for one account: its own, and for a sub-seller also its seller's. */
+export const hiddenFrom = param => `(SELECT ${param}::uuid UNION SELECT parent_id FROM users WHERE id=${param}::uuid AND parent_id IS NOT NULL)`;
 // What a seller pays for a plan: their own special price when the admin set one (owner's rule 2026-12-21: on every
 // account type, also while "Original price" is on), else the original (supplier) price when the admin switched
 // "Original price" on for them and the plan has one, else the price of their role. A pro reseller pays the pro price,

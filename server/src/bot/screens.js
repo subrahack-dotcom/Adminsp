@@ -34,11 +34,11 @@ export { botCatalog, customerPricePaise };
  * `raw` fills a {word} with text the bot made itself, formatting included (a product's list of plans); `repeat` gives a repeated button its copies.
  * A design Telegram refuses can never stop the bot: the standard screen is shown instead and the owner is told in the bot's log.
  */
-async function paint(ctx, id, values = {}, { fresh = false, special = {}, before = [], after = [], more = '', via = null, raw = {}, repeat = {} } = {}) {
+async function paint(ctx, id, values = {}, { fresh = false, special = {}, before = [], after = [], more = '', via = null, raw = {}, repeat = {}, missing = [] } = {}) {
   const out = via ?? (fresh ? send : show);
   // An empty raw value takes its own line with it, so no blank line is left behind.
   const fill = text => Object.entries(raw).reduce((t, [key, html]) => t.replace(new RegExp(`\\{${key}\\}${html ? '' : '\\n?'}`, 'g'), () => html), text);
-  const build = (look, book = null) => [fill(screenText(look, values, book)) + more, [...before, ...screenKeyboard(look, special, book, values, repeat), ...after]];
+  const build = (plain, book = null, look = without(plain, missing)) => [fill(screenText(look, values, book)) + more, [...before, ...screenKeyboard(look, special, book, values, repeat), ...after]];
   const look = screenLook(ctx.bot, id);
   if (!look.custom) return out(ctx, ...build(look));
   try { return await out(ctx, ...build(look, usesEmojis(look) ? await emojiBook(ctx.pool, ctx.bot.id) : null)); }
@@ -114,10 +114,13 @@ const without = (look, missing) => ({ ...look, text: missing.reduce((text, word)
 const recentOrders = async ctx => (await ctx.pool.query(`SELECT o.id,o.item,o.price_paise,o.created_at,o.order_no,(SELECT p.old_ref FROM bot_purchases p WHERE p.id=o.id) AS old_ref FROM bot_orders o
   WHERE o.bot_id=$1 AND o.tg_user_id=$2 ORDER BY o.created_at DESC,o.id LIMIT 10`, [ctx.bot.id, ctx.user.tg_user_id])).rows;
 
+// Commission goes straight to the wallet; only a customer with referral money from before that still sees its line.
+const oldRef = user => (Number(user.ref_balance_paise) > 0 ? [] : ['ref_balance']);
+
 async function profileScreen(ctx) {
   const s = await orderStats(ctx); const u = ctx.user;
   return paint(ctx, 'profile', { id: u.tg_user_id, name: u.name, balance: rupees(u.wallet_paise), orders: Number(s.orders), spent: rupees(s.spent), deposited: rupees(s.deposited),
-    ref_balance: rupees(u.ref_balance_paise), joined: istDay(u.created_at), account: u.is_reseller ? '💎 Reseller account' : '👤 Standard account' });
+    ref_balance: rupees(u.ref_balance_paise), joined: istDay(u.created_at), account: u.is_reseller ? '💎 Reseller account' : '👤 Standard account' }, { missing: oldRef(u) });
 }
 
 // Telegram takes at most 4096 characters; the list stops before the message could grow past this.
@@ -236,7 +239,7 @@ async function referralScreen(ctx) {
     (SELECT COALESCE(sum(amount_paise),0) FROM bot_referral_earnings WHERE bot_id=$1 AND referrer_id=$2) AS earned`, [ctx.bot.id, ctx.user.tg_user_id])).rows[0];
   const link = `https://t.me/${ctx.bot.bot_username}?start=ref_${ctx.user.tg_user_id}`;
   const share = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`Get digital keys instantly at ${ctx.shopName}`)}`;
-  return paint(ctx, 'ref', { percent: referralPct(ctx.settings), referrals: Number(s.referrals), earned: rupees(s.earned), ref_balance: rupees(ctx.user.ref_balance_paise), link }, { special: { share: { url: share } } });
+  return paint(ctx, 'ref', { percent: referralPct(ctx.settings), referrals: Number(s.referrals), earned: rupees(s.earned), ref_balance: rupees(ctx.user.ref_balance_paise), link }, { special: { share: { url: share } }, missing: oldRef(ctx.user) });
 }
 
 const SPIN_CLOSED = [header('🎰', 'LUCKY SPIN'), '', '🔒 Lucky Spin is closed in this shop right now.', 'Please check back later.'].join('\n');
@@ -370,7 +373,7 @@ export function depositCheckingMessage(deposit) {
 // added by itself any more, so the customer is sent to the shop instead of being left waiting.
 export function depositUnconfirmedMessage(deposit) {
   const text = [header('⚠️', 'PAYMENT NOT CONFIRMED'), '', 'Your payment could not be confirmed in time, so nothing was added automatically.',
-    `<b>If you paid, do not pay again.</b> Contact support with your payment reference (UTR) and this ID: <code>${String(deposit.gateway_order_id ?? '').replace(/[<>&]/g, '')}</code>`, 'If you did not pay, ignore this message and start again.'].join('\n');
+    `<b>If you paid, do not pay again.</b> Contact support with your payment reference (UTR or transaction ID) and this ID: <code>${String(deposit.gateway_order_id ?? '').replace(/[<>&]/g, '')}</code>`, 'If you did not pay, ignore this message and start again.'].join('\n');
   return { text, keyboard: [BACK_MENU] };
 }
 

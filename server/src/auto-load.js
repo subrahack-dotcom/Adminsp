@@ -3,7 +3,7 @@ import { syncCatalog, upstreamConfig } from './upstream.js';
 import { BANTI, bantiConfig, bantiConnected, bantiSync } from './banti.js';
 import { NOTICE, systemNotice } from './notices.js';
 import { publicSettings, readSettings } from './settings.js';
-import { costRupees, logEvent, settleStock, shopCatalog, toPaise } from './routes/bot-shop.js';
+import { costRupees, logEvent, setDefaultPrices, settleStock, shopCatalog, toPaise } from './routes/bot-shop.js';
 import { directOn, loadDirect } from './bot/direct.js';
 import { syncPrices } from './bot/plan-margins.js';
 
@@ -16,7 +16,8 @@ import { syncPrices } from './bot/plan-margins.js';
 //     The main admin is told which supplier prices moved and which products were added, hidden or shown again;
 //  2. a hosted bot's prices follow its owner's cost by the owner's own margins (bot/plan-margins.js, owner's rule 2026-12-25); the
 //     margins are never changed by the round. For the plans a bot already sells, its owner is told when the price they pay (by their
-//     own role: user, reseller or pro reseller) went up or down, and a product that is new in the shop is added to the bot hidden and marked new (never put on sale by itself).
+//     own role: user, reseller or pro reseller) went up or down, and a product that is new in the shop is added to the bot hidden and marked new, with the admin's
+//     default price where one is set (never shown to customers by itself).
 // A problem with one supplier or one bot is logged and never stops the others.
 export const AUTO_LOAD_MINUTES = 15;
 
@@ -106,6 +107,8 @@ export async function refreshBot(pool, fetcher, bot, settings) {
     const added = seen.size ? unseen.filter(p => !p.plans.some(pl => !pl.own && Number(prices.get(pl.id)?.price_paise) > 0)) : [];
     for (const p of added) await client.query(`INSERT INTO bot_products(bot_id,product_id,hidden,is_new) VALUES ($1,$2,true,true)
       ON CONFLICT(bot_id,product_id) DO UPDATE SET hidden=true,is_new=true`, [bot.id, p.id]);
+    // Its first load: the admin's default price where one is set, none otherwise. It stays hidden, so nothing is sold yet.
+    if (added.length) await setDefaultPrices(client, bot, added.flatMap(p => p.plans.filter(pl => !pl.own)), settings.inr_per_usd, { onlyDefaults: true });
     const fresh = added.map(p => p.name);
     if (changes.length) {
       await systemNotice(client, { userId: bot.user_id, title: `Price update: ${bot.name}`.slice(0, NOTICE.titleMax),
@@ -113,7 +116,7 @@ export async function refreshBot(pool, fetcher, bot, settings) {
       await logEvent(client, bot.id, `Automatic load: ${changes.length} plan cost(s) changed, bot prices moved with them`);
     }
     if (fresh.length) await systemNotice(client, { userId: bot.user_id, title: `New products: ${bot.name}`.slice(0, NOTICE.titleMax),
-      body: fitBody(`${fresh.length} new product(s) from the shop were added to your bot, hidden and marked New. Open Products, set your margins and tap Hidden to show them.`, fresh.map(name => `• ${name}`)) });
+      body: fitBody(`${fresh.length} new product(s) from the shop were added to your bot, hidden and marked New. Open Products, check your margins and tap Hidden to show them.`, fresh.map(name => `• ${name}`)) });
     return { changes, fresh };
   });
 }

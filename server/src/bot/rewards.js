@@ -17,14 +17,17 @@ export const progressBar = pct => { const filled = Math.max(0, Math.min(10, Math
 export const referralPct = settings => num(settings?.referral_pct, 1, 50);
 export const commissionPaise = (pricePaise, pct) => Math.round(Number(pricePaise) * pct / 100);
 
-/** Pays the buyer's referrer their commission for one order, once. Call inside the transaction that records the order. */
+/** Pays the buyer's referrer their commission for one order, once, straight into their wallet (owner's rule 2026-12-31).
+ *  ref_balance_paise only keeps what was earned before that rule; the bot owner settles it by hand.
+ *  Call inside the transaction that records the order. */
 export async function payReferral(client, bot, buyerId, orderId, pricePaise) {
   const buyer = (await client.query('SELECT referred_by FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, buyerId])).rows[0];
   const amount = commissionPaise(pricePaise, referralPct(bot.settings));
   if (!buyer?.referred_by || amount <= 0) return 0;
   const added = await client.query('INSERT INTO bot_referral_earnings(bot_id,referrer_id,order_id,amount_paise) VALUES ($1,$2,$3,$4) ON CONFLICT (bot_id,order_id) DO NOTHING', [bot.id, buyer.referred_by, orderId, amount]);
   if (!added.rowCount) return 0;
-  await client.query('UPDATE bot_users SET ref_balance_paise=LEAST($4::bigint,ref_balance_paise+$3) WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, buyer.referred_by, amount, WALLET_MAX]);
+  await client.query('UPDATE bot_users SET wallet_paise=LEAST($4::bigint,wallet_paise+$3) WHERE bot_id=$1 AND tg_user_id=$2', [bot.id, buyer.referred_by, amount, WALLET_MAX]);
+  await client.query('INSERT INTO bot_wallet_lines(id,bot_id,tg_user_id,delta_paise,note,created_at) VALUES ($1,$2,$3,$4,$5,now())', [randomUUID(), bot.id, buyer.referred_by, amount, 'Referral commission']);
   return amount;
 }
 

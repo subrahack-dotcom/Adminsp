@@ -117,6 +117,12 @@ test('a bot keeps its own prices; its owner is told about cost changes of the pl
   assert.deepEqual(await refreshBot(pool, fetcher, await bot(), settings), { changes: [], fresh: [] });
   assert.equal((await mine()).length, 2);
   assert.match(await runAutoLoad(pool, fetcher), /0 supplier price\(s\) changed, 0 product\(s\) added, 0 bot\(s\) told, 0 problem\(s\)/);
+  // Owner's rule (2026-12-31): where the admin set a default bot price, a new product arrives with it, still hidden.
+  const priced = await createProduct(agent, { price: '1.00', name: 'Priced New' });
+  await pool.query('UPDATE product_plans SET bot_price_paise=9000 WHERE id=$1', [priced.plans[0].id]);
+  await refreshBot(pool, fetcher, await bot(), settings);
+  const got = (await list()).find(p => p.pid === priced.id);
+  assert.deepEqual([got.hidden, got.plans[0].price, got.plans[0].visible], [true, 90, false]);
 });
 
 test('the round runs once per 15 minutes however often the timer asks', async () => {

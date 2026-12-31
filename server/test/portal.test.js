@@ -116,3 +116,21 @@ test('a shop user turns on 2FA, must then give a code to sign in, and an admin p
   const again = (await api.post('/api/auth/login').set('X-Session-Mode', 'bearer').send({ username: 'portal_twofa', password: 'seller-pass-2' }).expect(200)).body;
   assert.equal(again.role, 'user');
 });
+
+test('a password set by the admin stops the old API keys, and an account holds at most 20 working keys', async () => {
+  const { api, agent } = await harness();
+  const user = await createUser(agent, 'portal_keys');
+  const as = asUser(api, (await login(api, user.username)).token);
+  const made = [];
+  for (let i = 0; i < 20; i++) made.push((await as.post('/api/me/keys').expect(201)).body);
+  await as.post('/api/me/keys').expect(409);
+  await as.delete(`/api/me/keys/${made[0].id}`).expect(204);
+  await as.post('/api/me/keys').expect(201);
+  const balance = () => api.get('/api/v1/balance').set('Authorization', `Bearer ${made[5].token}`);
+  await balance().expect(200);
+  await write(agent, 'post', `/api/admin/users/${user.id}/password`, { password: 'fresh-pass' }).expect(200);
+  await balance().expect(401);
+  const again = asUser(api, (await login(api, user.username, 'fresh-pass')).token);
+  const token = (await again.post('/api/me/keys').expect(201)).body.token;
+  await api.get('/api/v1/balance').set('Authorization', `Bearer ${token}`).expect(200);
+});

@@ -24,8 +24,9 @@ export const productLabel = p => (p.maintenance ? `🛠️ ${p.name.toUpperCase(
 /** The name a bot shows for a product: its owner's own name for it (bot_products.display_name), else the shop's name. Only what is
  *  shown changes: the product is always found by its id, so a Load, the margins and an order work the same under any name. */
 export const shownName = (flags, product) => String(flags?.display_name ?? '').trim() || product.name;
-/** The colour of a product's button in this bot: its owner's choice, else the standard blue. */
-export const shownColor = flags => String(flags?.color ?? '') || 'blue';
+/** The colour of a product's button in this bot: the owner's one colour for all products, else (before one is chosen) the
+ *  product's own, else the standard blue. */
+export const shownColor = (flags, settings) => String(settings?.product_color || flags?.color || '') || 'blue';
 
 // The bot owner's Design choice, theirs alone: every product on half a line or every product on a full line.
 const fullLine = layout => layout === 'full';
@@ -55,7 +56,7 @@ export async function botCatalog(pool, bot, user, { ended = false } = {}) {
     const plans = p.plans.map(pl => ({ floor: floorPaise(pl, rate), id: pl.id, label: pl.label, guild: Boolean(pl.guild), ref: pl.ref ?? '', own: Boolean(pl.own), ...(pl.own ? { stock: pl.stock } : {}), paise: sale(pl, floorPaise(pl, rate)) })).filter(pl => pl.paise > 0);
     // Off in the main shop counts as maintenance here, whatever the bot owner's own switch says.
     const maintenance = Boolean(p.disabled || f?.maintenance);
-    const shown = { id: p.id, name: shownName(f, p), color: shownColor(f), emoji: f?.emoji_id ?? '', maintenance };
+    const shown = { id: p.id, name: shownName(f, p), color: shownColor(f, bot.settings), emoji: f?.emoji_id ?? '', maintenance };
     return { ...shown, known: has(p) && !p.left, full: fullLine(layout), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };
   }).filter(p => p.plans.length || (p.maintenance && p.known))   // a product of this bot that is under maintenance stays on the list (red button)
     .map(({ known, ...p }) => p);

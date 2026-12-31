@@ -24,7 +24,8 @@ type Drafts = Record<string, PlanDraft>;
 type ShopProduct = { pid: string; name: string; shop_name?: string; color?: string; own?: boolean; left?: boolean; fresh?: boolean; change?: string; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; hidden?: boolean; plans: ShopPlan[] };
 // key_history comes from a server that knows "Your stock"; an older server sends none and the button stays away.
 // product_look comes from a server that lets the owner rename and recolor a product in their bot; an older server sends none and the boxes stay away.
-type ProductLook = { max_name: number; colors: string[] };
+// all_colors / all_color come from a server with one button color for every product; an older server colors each product by itself.
+type ProductLook = { max_name: number; colors: string[]; all_colors?: string[]; all_color?: string };
 // own_plans comes from a server that takes a plan of the owner's own on a shop product; an older server sends none and the form stays away.
 type Products = { key_history?: boolean; own_plans?: boolean; product_look?: ProductLook; products: ShopProduct[] };
 type Category = { id: string; name: string; emoji_id: string; pids: string[]; count: number };
@@ -70,13 +71,15 @@ function PlanCell({ title, label, lead, value, onChange, children }: { title: st
 }
 /** One margin in rupees and the selling price it gives at the owner's cost now. Either box can be typed: the other one fills in by itself. */
 function MarginCell({ title, label, cost, box, empty, onChange }: { title: string; label: string; cost: number; box: PlanBox; empty: string; onChange: (next: PlanBox) => void }) {
-  // What is being typed in the selling price box; null while the box just shows what the margin makes.
-  const [typed, setTyped] = useState<string | null>(null);
+  // What was typed in the selling price box, shown only while the margin and cost are still the ones it made: a margin changed
+  // from elsewhere (default reseller price, a preset, Save) shows its own price again.
+  const [typed, setTyped] = useState<{ text: string; cost: number; made: string } | null>(null);
   const price = planPrice(cost, box), below = Number(box.value) < 0;
+  const kept = typed && typed.cost === cost && typed.made === JSON.stringify(box) ? typed.text : null;
   return <div className="mcell">
     <PlanCell title={title} label={label} lead="+₹" value={box.value} onChange={(value) => { setTyped(null); onChange({ ...box, value }); }}>{null}</PlanCell>
-    <PlanCell title="Selling price" label={label.replace(/margin$/, "selling price")} lead="₹" value={typed ?? (price === null ? "" : priceBoxValue(price))}
-      onChange={(value) => { setTyped(value); onChange(boxForTypedPrice(value, cost)); }}>{null}</PlanCell>
+    <PlanCell title="Selling price" label={label.replace(/margin$/, "selling price")} lead="₹" value={kept ?? (price === null ? "" : priceBoxValue(price))}
+      onChange={(value) => { const next = boxForTypedPrice(value, cost); setTyped({ text: value, cost, made: JSON.stringify(next) }); onChange(next); }}>{null}</PlanCell>
     <span className="mcell-p" data-testid="margin-price" style={below ? { color: "var(--bad)" } : undefined}>{price === null ? (box.value.trim() ? (below ? `Below your cost ${rupee(cost)}` : "Check the margin") : empty) : <>Sells at <b>{rupee(price)}</b></>}</span>
   </div>;
 }
@@ -105,6 +108,28 @@ function OwnPlanForm({ base, product: p }: { base: string; product: ShopProduct 
   </div>;
 }
 /** The inside of an open product: built only while the product is open, so a long list stays light. */
+/** The button colors on offer as chips; the chosen one is filled in and ticked. */
+function ColorChips({ label, offered, color, disabled, onPick }: { label: string; offered: string[]; color: string; disabled: boolean; onPick: (color: string) => void }) {
+  return <div role="group" aria-label={label} style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{DESIGN_COLORS.filter((c) => offered.includes(c.id)).map((c) => {
+    const picked = color === c.id;
+    return <button type="button" key={c.id} className="chip" aria-pressed={picked} disabled={disabled} onClick={() => { if (!picked) onPick(c.id); }}
+      style={{ textTransform: "none", padding: "8px 12px", display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800,
+        ...(picked ? { background: c.shade, borderColor: "var(--card)", color: c.id === "yellow" ? "#1a1205" : "#fff", boxShadow: "0 0 0 2px var(--txt)" } : { opacity: 0.65 }) }}>
+      {picked ? <Ei of="✓" plain /> : <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, background: c.shade, flex: "none" }} />}{c.id === "none" ? "Default" : c.label}</button>;
+  })}</div>;
+}
+/** One button color for every product of the bot. Until one is picked, a product may still have a color of its own from before. */
+function AllColorBox({ base, look, products }: { base: string; look: ProductLook; products: ShopProduct[] }) {
+  const { call } = useAdmin();
+  const { act, busy } = useShopAction();
+  const color = look.all_color || (products.every((p) => (p.color ?? "blue") === "blue") ? "blue" : "");
+  return <div className="card" data-testid="all-color" style={{ marginBottom: 12 }}>
+    <span className="lbl" style={{ marginTop: 0 }}>Product button color</span>
+    <ColorChips label="Color of all product buttons" offered={look.all_colors ?? []} color={color} disabled={busy !== null}
+      onPick={(c) => void act("all-color", () => call("POST", `${base}/ctl/products/color`, { body: { color: c } }), "Color saved for all products")} />
+    <div className="note" style={{ marginTop: 6 }}>Every product button in your bot uses this one color, new products too. A product under maintenance is always red.</div>
+  </div>;
+}
 /** The owner's own name and button color for a product, in their bot only. The shop's product is not changed, so loading products,
  *  margins and orders work the same under any name. An empty name puts the shop's name back. */
 function ProductLookBox({ base, product: p, look }: { base: string; product: ShopProduct; look: ProductLook }) {
@@ -119,15 +144,9 @@ function ProductLookBox({ base, product: p, look }: { base: string; product: Sho
       <input className="tx" maxLength={look.max_name} placeholder={shopName} aria-label={`Name of ${shopName} in your bot`} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
       <button className="ib" disabled={busy !== null} onClick={() => void send("name", { name: name.trim() }, name.trim() ? "Name saved" : "Shop name is back")}><Busy on={busy === "name"}>Save name</Busy></button></div>
     <div className="note" style={{ marginTop: 6 }}>{renamed ? <>The shop calls this product <b>{shopName}</b>. </> : null}Only the name your customers see changes. Prices, margins, loading from the shop and orders work as before. Leave it empty to use the shop's name.</div>
-    <span className="lbl">Button color</span>
-    <div role="group" aria-label={`Button color of ${p.name}`} style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{DESIGN_COLORS.filter((c) => look.colors.includes(c.id)).map((c) => {
-      const picked = color === c.id;
-      return <button type="button" key={c.id} className="chip" aria-pressed={picked} disabled={busy !== null} onClick={() => { if (!picked) void send("color", { color: c.id }, "Color saved"); }}
-        style={{ textTransform: "none", padding: "8px 12px", display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800,
-          ...(picked ? { background: c.shade, borderColor: "var(--card)", color: c.id === "yellow" ? "#1a1205" : "#fff", boxShadow: "0 0 0 2px var(--txt)" } : { opacity: 0.65 }) }}>
-        {picked ? <Ei of="✓" plain /> : <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: 12, background: c.shade, flex: "none" }} />}{c.label}</button>;
-    })}</div>
-    <div className="note" style={{ marginTop: 6 }}>{color === "yellow" ? "Telegram has no yellow button, so a yellow dot is shown before the name. " : ""}A product under maintenance is always red.</div>
+    {look.all_colors ? null : <><span className="lbl">Button color</span>
+      <ColorChips label={`Button color of ${p.name}`} offered={look.colors} color={color} disabled={busy !== null} onPick={(c) => void send("color", { color: c }, "Color saved")} />
+      <div className="note" style={{ marginTop: 6 }}>{color === "yellow" ? "Telegram has no yellow button, so a yellow dot is shown before the name. " : ""}A product under maintenance is always red.</div></>}
   </div>;
 }
 function ProductBody({ base, product: p, draft, setDraft, stockOn, look, ownPlans }: Pick<CardProps, "base" | "product" | "draft" | "setDraft" | "stockOn" | "look" | "ownPlans">) {
@@ -165,6 +184,11 @@ function ProductBody({ base, product: p, draft, setDraft, stockOn, look, ownPlan
     {p.left ? <div className="note">{em("📦")} The main shop no longer has this product. Your bot sells it only from <b>your own stock</b>. A plan with no key left is not shown to customers until you add keys.</div> : null}
     {p.disabled ? <div className="note">{em("🛠")} This product is switched off in the main shop, so your bot shows it as under maintenance until it is back.</div> : null}
     <div className="pflags">{p.disabled ? null : flag("maintenance", p.maintenance, "🛠 Maintenance ON", "🛠 Maintenance off")}{flag("stock_out", p.stock_out, "📭 Out of stock", "📦 In stock")}{typeof p.hidden === "boolean" ? flag("hidden", p.hidden, "🙈 Hidden", "👁 Hide") : null}</div>
+    {/* What the bot shows (name, emoji) comes first, so it is reached without scrolling past the plans. */}
+    {look ? <ProductLookBox base={base} product={p} look={look} /> : null}
+    <div className="pemoji"><input className="tx" placeholder="An emoji, or tap the star" aria-label={`Emoji for ${p.name}`} value={emoji} autoComplete="off" onChange={(e) => setEmoji(e.target.value)} />
+      <EmojiPickButton base={base} onPick={(e) => setEmoji(e.id)} />
+      <button className="ib" disabled={busy !== null} onClick={() => void act("emoji", () => call("POST", `${base}/ctl/products/${p.pid}/emoji`, { body: { emoji_id: emoji.trim() } }), "Emoji saved")}><Busy on={busy === "emoji"}>Save emoji</Busy></button></div>
     <div>{p.plans.map((x) => { const d = draft[x.id] ?? saved(p, x), name = `${p.name} ${x.duration}`; return <div className="plan" key={x.id}>
       <div className="plan-h"><b>{x.duration}</b><span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "Live" : "Hidden"}</span>{x.custom ? <span className="tag p">Own stock only</span> : x.left ? <span className="tag p">Left main shop</span> : null}{x.change ? <PriceMoveTag change={x.change} /> : null}</div>
       <div className="note">{p.own || x.own ? `${x.stock ?? 0} in stock · ` : <>Your cost <b data-testid="original-price" aria-label={`${name} original price`} style={{ color: "var(--warn)" }}>{rupee(x.cost)}</b> · </>}sold {x.sold}{(x.default_reseller ?? 0) > 0 ? ` · default reseller ${rupee(x.default_reseller ?? 0)}` : ""}</div>
@@ -182,10 +206,6 @@ function ProductBody({ base, product: p, draft, setDraft, stockOn, look, ownPlan
     </div>; })}</div>
     <button className="btn" style={{ marginTop: 4 }} disabled={busy !== null} onClick={() => void savePrices()}><Busy on={busy === "prices"}>{em("💾")} {margins ? "Save margins" : "Save prices"}{dirty ? <> <b>•</b></> : null}</Busy></button>
     {ownPlans && (!p.own || p.left) ? <OwnPlanForm base={base} product={p} /> : null}
-    {look ? <ProductLookBox base={base} product={p} look={look} /> : null}
-    <div className="pemoji"><input className="tx" placeholder="An emoji, or tap the star" aria-label={`Emoji for ${p.name}`} value={emoji} autoComplete="off" onChange={(e) => setEmoji(e.target.value)} />
-      <EmojiPickButton base={base} onPick={(e) => setEmoji(e.id)} />
-      <button className="ib" disabled={busy !== null} onClick={() => void act("emoji", () => call("POST", `${base}/ctl/products/${p.pid}/emoji`, { body: { emoji_id: emoji.trim() } }), "Emoji saved")}><Busy on={busy === "emoji"}>Save emoji</Busy></button></div>
   </div>;
 }
 // A card is drawn again only when its own product, its open state or one of its own typed boxes changed: typing in one product leaves the rest alone.
@@ -236,13 +256,14 @@ export function ProductsTab({ base }: { base: string }) {
     <div className="note" style={{ marginBottom: 10 }}>Your bot sells each plan at <b>your cost + your margin</b>. Open a product and type a <b>User margin</b> and a <b>Reseller margin</b> in rupees on each plan; the selling price is shown under the box and moves by itself when your cost changes. An empty User margin keeps the plan <b>off sale</b> (0 sells at your cost). Your own uploaded products take a plain price.</div>
     {fresh ? <div className="note pnew" data-testid="new-products" style={{ marginBottom: 12 }}>{em("🆕")} <b>{fresh} new product{fresh === 1 ? "" : "s"}</b> from the shop {fresh === 1 ? "is" : "are"} waiting, hidden from your customers. Open {fresh === 1 ? "it" : "each"}, set your margins, then tap <b>Hidden</b> to show it.</div> : null}
     <button className="btn" style={{ margin: "0 0 6px" }} onClick={() => openModal(<LoadBox base={base} />)}>{em("📦")} Load products from shop</button>
-    <div className="note" style={{ marginBottom: 12 }}>Opens the list of every product from the API whose key you set in Payment. Choose the ones to load, or all of them: each plan with no price yet is set to the shop's default price, a price you set yourself stays (it is only raised to your cost if it fell below it), and the product goes into the shop's default category by itself.</div>
+    <div className="note" style={{ marginBottom: 12 }}>Opens the list of every product from the API whose key you set in Payment. Choose the ones to load, or all of them: each plan with no price yet is set to the shop's default price (where the shop has set one; otherwise it stays off sale until you add a margin), a price you set yourself stays (it is only raised to your cost if it fell below it), and the product goes into the shop's default category by itself.</div>
     {withDefault.length ? <div data-testid="reseller-default" style={{ marginBottom: 12 }}>
       <button className="btn ghost" style={{ margin: "0 0 6px" }} disabled={busy !== null} onClick={() => void applyDefault()}><Busy on={busy === "reseller-default"}>{em("🏷")} Use default reseller price</Busy></button>
       <div className="note">Sets the reseller price of every plan to the default the shop gives it ({withDefault.length} plan{withDefault.length === 1 ? "" : "s"}), in one tap. You can still type your own reseller price for any plan afterwards.</div></div> : null}
     <PricePresets base={base} unsaved={Object.keys(draft).length > 0} onUsed={() => setDraft({})} />
     <OwnStock base={base} />
     <div className="sec">All products in your bot</div>
+    {q.data.product_look?.all_colors ? <AllColorBox base={base} look={q.data.product_look} products={all} /> : null}
     <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search product or plan…" aria-label="Search product or plan" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
     <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} stockOn={q.data?.key_history === true} look={q.data?.product_look} ownPlans={q.data?.own_plans === true} open={open.has(p.pid)} draft={draft} setDraft={setDraft} onToggle={onToggle} />)
       : all.length ? <EmptyBox title="No product found">Try a different word.</EmptyBox> : <EmptyBox title="No products yet">The shop has no products for you right now.</EmptyBox>}</div>

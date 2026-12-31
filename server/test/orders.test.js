@@ -292,6 +292,7 @@ test('the main admin is shown what really came back from the supplier for an ord
 test('a supplier product with keys in Your stock sells those first without asking the supplier, then orders from the API when none is left',{skip:!REAL},async()=>{
   const h=await setup();let calls=0;
   const plan=h.product.plans[0].id;
+  await h.pool.query('UPDATE product_plans SET cost_cents=100 WHERE id=$1',[plan]);
   // The product still holds two older keys (KEY-1, KEY-2) from before it was linked to the supplier: they are not Your stock and are never sold.
   const listed=async()=>(await h.agent.get(`/api/admin/stock?planId=${plan}`).expect(200)).body;
   assert.equal((await listed()).total,0);
@@ -312,6 +313,8 @@ test('a supplier product with keys in Your stock sells those first without askin
   const third=await placeOrder(h.pool,h.req,{...h.body,idempotency_key:'local-3'},fetcher);
   assert.equal(third.status,'completed');assert.equal(third.key,'API-KEY');assert.equal(calls,1);assert.equal(await h.balance(),250);
   assert.equal(Number((await h.pool.query('SELECT count(*) FROM key_sales')).rows[0].count),3);
+  // The profit figure: the admin's own keys cost nothing at the supplier, the ordered one costs what the supplier charged.
+  assert.deepEqual((await h.pool.query('SELECT cost_cents FROM key_sales ORDER BY created_at')).rows.map(r=>Number(r.cost_cents)),[0,0,100]);
   // The two older keys were never given to anyone.
   assert.equal(Number((await h.pool.query("SELECT count(*) FROM stock_keys WHERE key_text IN ('KEY-1','KEY-2') AND sale_id IS NULL")).rows[0].count),2);
   // Typed again by the admin, an older key becomes Your stock and is sold next.

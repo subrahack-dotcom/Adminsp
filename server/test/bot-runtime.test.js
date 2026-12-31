@@ -78,10 +78,15 @@ const signIn = async (api, username) => {
   const auth = r => r.set('Authorization', `Bearer ${token}`);
   return { get: path => auth(api.get(path)), post: (path, body = {}) => auth(api.post(path)).send(body), del: path => auth(api.delete(path)) };
 };
+// The main admin has set a default bot price on every plan made here (the smallest one, so it is lifted to the owner's cost). A plan
+// with no default gets no price at all (owner's rule 2026-12-31); that rule has its own test in bot-shop.test.js.
+const adminSetsBotDefaults = pool => pool.query(`CREATE FUNCTION test_bot_default() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.bot_price_paise := COALESCE(NEW.bot_price_paise,1); RETURN NEW; END';
+  CREATE TRIGGER test_bot_default BEFORE INSERT ON product_plans FOR EACH ROW EXECUTE FUNCTION test_bot_default()`);
 async function hostedBot(name = 'Raj Keys') {
   const fetcher = telegram();
   const h = await harness({ fetcher, env: { PUBLIC_URL: BASE, SPIN_DELAY_MS: '0' } });
   await createUser(h.agent, 'bot_owner', { startingBalance: '10' });
+  await adminSetsBotDefaults(h.pool);
   const product = await createProduct(h.agent, { price: '2.00', name: 'Windows Key' });
   const plan = (await write(h.agent, 'post', '/api/admin/hosting-plans', { label: '1 Day', days: 1, price: '1.00' }).expect(201)).body;
   await write(h.agent, 'put', '/api/admin/settings', { hosting_enabled: true, hosting_max_bots: 2, inr_per_usd: 25 }).expect(200);
@@ -489,10 +494,10 @@ test('when the admin switches FamGateway on for a bot, PanelPay is hidden and Ad
   assert.match(pay.caption, /Total Amount: <b>₹50\.03<\/b>/); assert.match(pay.caption, /Ref ID: <code>fg_T1<\/code>/); assert.match(pay.caption, /Pay exactly <b>₹50\.03<\/b>/);
   const depositId = (await t.pool.query("SELECT id FROM bot_deposits WHERE gateway='famgateway'")).rows[0].id;
   assert.deepEqual(pay.reply_markup.inline_keyboard.map(r => r.map(b => [b.text, b.url])), [[['Pay by link ↗', 'https://famgateway.in/pay.php?order_id=fg_T1']]]);   // only Pay by link sits under the QR, and it opens the gateway's own page
-  // Not paid yet, success without a bank reference, or a wrong amount: nothing is added.
+  // Not paid yet, a reply that only calls itself "success" (no status on the order, no reference), or a wrong amount: nothing is added.
   await t.update(t.press(`dep:${depositId}`)).expect(200);
   assert.equal(await wallet(), '0');
-  fam.orders.get('fg_T1').status = 'success';
+  fam.orders.get('fg_T1').status = undefined;
   await t.update(t.press(`dep:${depositId}`)).expect(200);
   assert.equal(await wallet(), '0');
   Object.assign(fam.orders.get('fg_T1'), { utr: '428712345678', payable_amount: '5.00' });
@@ -655,7 +660,15 @@ test('Referral, Lucky Spin, How To Buy video, Top Buyers prize and Unlock Resell
   assert.equal(await payReferral(t.pool, bot, ravi.id, order, 4000), 200);
   assert.equal(await payReferral(t.pool, bot, ravi.id, order, 4000), 0);
   assert.equal(await payReferral(t.pool, bot, self.id, '22222222-2222-4222-8222-222222222222', 4000), 0);
-  assert.equal((await user(t.from.id)).ref_balance_paise, '200');
+  // It is in the wallet at once, with a line in the wallet history; money from before that rule stays as it was and is shown.
+  assert.deepEqual([(await user(t.from.id)).wallet_paise, (await user(t.from.id)).ref_balance_paise], ['200', '0']);
+  assert.deepEqual((await t.pool.query('SELECT delta_paise,note FROM bot_wallet_lines WHERE bot_id=$1', [t.bot.id])).rows, [{ delta_paise: '200', note: 'Referral commission' }]);
+  await t.update(t.press('ref')).expect(200);
+  assert.match(last('editMessageText').text, /Earned: ₹2\.00/); assert.doesNotMatch(last('editMessageText').text, /Ref balance/);
+  await t.pool.query('UPDATE bot_users SET ref_balance_paise=700 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  await t.update(t.press('ref')).expect(200);
+  assert.match(last('editMessageText').text, /Ref balance: ₹7\.00/);
+  await t.pool.query('UPDATE bot_users SET ref_balance_paise=0,wallet_paise=0 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
 
   // Lucky Spin is closed until the owner switches it on; then one spin a day, and a money prize lands in the wallet.
   await t.update(t.press('spinnow')).expect(200);
@@ -1118,8 +1131,8 @@ test('a QR payment is checked by itself: only that very QR, paid with the exact 
   const order = fam.orders.get(first.gateway_order_id);
   // Nobody paid: nothing is given.
   await sweep(); assert.equal(await keysGiven(), 0);
-  // "Success" without a bank reference: nothing.
-  order.status = 'success'; await sweep(); assert.equal(await keysGiven(), 0);
+  // The reply's own "success" with no status on the order and no reference: nothing.
+  order.status = undefined; await sweep(); assert.equal(await keysGiven(), 0);
   // Paid, but another amount: nothing.
   Object.assign(order, { utr: '428712345678', amount: '4.00', payable_amount: '4.00' }); await sweep(); assert.equal(await keysGiven(), 0);
   Object.assign(order, { amount: '400.00', payable_amount: '400.00' }); await sweep(); assert.equal(await keysGiven(), 0);
@@ -1217,6 +1230,13 @@ test('a paid QR the gateway cannot confirm yet is never closed as unpaid: the cu
   await t.app.locals.botRuntime.payments();
   asked = fam.checks;
   await sweep(); assert.equal(fam.checks, asked); assert.equal(await statusOf(third.id), 'pending');
+  // Only that bot rests: a payment waiting in another bot, with its own gateway key, is still asked about.
+  const other = (await t.pool.query(`INSERT INTO hosted_bots(id,user_id,name,bot_token,bot_username,expires_at,admin_telegram_id,running,famgateway,settings)
+    SELECT gen_random_uuid(),user_id,'Second','111111111:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw','second_bot',expires_at,admin_telegram_id,true,true,settings FROM hosted_bots WHERE id=$1 RETURNING id`, [t.bot.id])).rows[0].id;
+  await t.pool.query('INSERT INTO bot_users(bot_id,tg_user_id,name) VALUES ($1,$2,$3)', [other, t.from.id, 'Asha']);
+  await t.pool.query(`INSERT INTO bot_deposits(id,bot_id,tg_user_id,amount_paise,gateway_order_id,expires_at,gateway) VALUES (gen_random_uuid(),$1,$2,4000,'fg_OTHER',now()+interval '5 minutes','famgateway')`, [other, t.from.id]);
+  fam.fail = null;
+  await sweep(); assert.equal(fam.checks, asked + 1);
 });
 
 // Owner's rule (2026-12-29): a payment is asked about and credited by itself for eight minutes (the QR's five + three), then never again.
@@ -1306,7 +1326,9 @@ test('a famgateway check says why a payment was not accepted, and reads the amou
   assert.equal(await answers(200, { ...paid, amount: 19 }).check('fg_A', 1900), 'paid');
   assert.equal(await answers(200, { ...paid, amount: '19' }).check('fg_A', 1900), 'paid');
   assert.deepEqual(await answers(200, { ...paid, amount: '19.01' }).inspect('fg_A', 1900), { state: 'pending', why: 'the gateway says ₹19.01 was paid, the QR asked for ₹19.00' });
-  assert.match((await answers(200, { ...paid, utr: undefined }).inspect('fg_A', 1900)).why, /no bank reference/);
+  // Owner's report (2026-12-31): a payment made from FamPay can have no UTR. The order saying paid itself, or a transaction id, is enough.
+  assert.equal((await answers(200, { ...paid, utr: undefined }).inspect('fg_A', 1900)).state, 'paid');
+  assert.equal((await answers(200, { ...paid, utr: '', transaction_id: 'TXN9988' }).inspect('fg_A', 1900)).state, 'paid');
   assert.match((await answers(200, { ...paid, order_id: 'fg_B' }).inspect('fg_A', 1900)).why, /another order/);
   assert.deepEqual(await answers(200, { status: 'pending', order_id: 'fg_A' }).inspect('fg_A', 1900), { state: 'pending', why: '' });
   await assert.rejects(answers(429, { status: 'error' }).check('fg_A', 1900), e => e.code === 'limited');
@@ -1320,7 +1342,10 @@ test('famgateway answers are read in both shapes its documentation shows, and a 
   assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_A', amount: '199.00', utr: '4287' } }, 'fg_A').state, 'paid');
   assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_A', status: 'pending', amount: '199.00', utr: '4287' } }, 'fg_A').state, 'pending');
   assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_B', amount: '199.00', utr: '4287' } }, 'fg_A').state, 'pending');
+  // The reply's own "success" alone, with nothing saying the order was paid, is never money.
   assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_A', amount: '199.00' } }, 'fg_A').state, 'pending');
+  assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_A', status: 'success', amount: '199.00' } }, 'fg_A').state, 'paid');
+  assert.equal(readFamOrder({ status: 'success', data: { order_id: 'fg_A', amount: '199.00', utr: '', transaction_id: 'TXN1' } }, 'fg_A').utr, 'TXN1');
   assert.equal(readFamOrder({ status: 'pending' }, 'fg_A').state, 'pending');
   assert.equal(readFamOrder({ status: 'expired', order_id: 'fg_A' }, 'fg_A').state, 'expired');
   assert.equal(readFamOrder(null, 'fg_A').state, 'pending');
@@ -2247,7 +2272,7 @@ test("a bot owner's own product name and button colour show in their bot only; t
   const shopRow = async () => (await t.pool.query('SELECT name,sku,source,source_ref FROM products WHERE id=$1', [t.product.id])).rows[0];
   const button = async () => { await t.update(t.press('shop')).expect(200); return t.fetcher.of('editMessageText').at(-1).body.reply_markup.inline_keyboard[0][0]; };
   await t.update(t.text('/start')).expect(200);
-  assert.deepEqual((await listed()).product_look, { max_name: 40, colors: ['none', 'red', 'green', 'blue', 'yellow'] });
+  assert.deepEqual((await listed()).product_look, { max_name: 40, colors: ['none', 'red', 'green', 'blue', 'yellow'], all_colors: ['none', 'blue', 'green'], all_color: '' });
   const before = await mine(); const shopBefore = await shopRow();
   assert.deepEqual([before.name, before.shop_name, before.color], ['Windows Key', 'Windows Key', 'blue']);
   assert.deepEqual(await button(), { text: 'WINDOWS KEY', callback_data: `prod:${t.product.id}`, style: 'primary' });
@@ -2322,4 +2347,21 @@ test('a broadcast goes out in groups sent together; a message Telegram puts off 
   assert.ok(took >= 900 && took < 4000, `two groups, one second apart (took ${took} ms)`);
   await runtime.broadcasts();   // finished: nothing is sent again
   assert.equal(t.fetcher.of('sendMessage').filter(c => c.body.text === 'Big sale').length, 32);
+});
+
+// Owner's rule (2026-12-31): one button colour that every product follows: default, blue or green; red is kept for maintenance.
+test('the colour chosen for all products beats each product\'s own, red is refused, and maintenance stays red', async () => {
+  const t = await hostedBot();
+  const ctl = `/api/me/hosting/bots/${t.bot.id}/ctl`;
+  const button = async () => { await t.update(t.press('shop')).expect(200); return t.fetcher.of('editMessageText').at(-1).body.reply_markup.inline_keyboard[0][0]; };
+  await t.update(t.text('/start')).expect(200);
+  await t.as.post(`${ctl}/products/${t.product.id}/look`, { color: 'yellow' }).expect(200);
+  await t.as.post(`${ctl}/products/color`, { color: 'red' }).expect(400);
+  await t.as.post(`${ctl}/products/color`, { color: 'green' }).expect(200);
+  assert.equal((await button()).style, 'success');
+  assert.equal((await t.as.get(`${ctl}/products`).expect(200)).body.products[0].color, 'green');
+  await t.as.post(`${ctl}/products/color`, { color: 'none' }).expect(200);
+  assert.deepEqual(await button(), { text: 'WINDOWS KEY', callback_data: `prod:${t.product.id}` });
+  await t.as.post(`${ctl}/products/${t.product.id}/flags`, { maintenance: true }).expect(200);
+  assert.equal((await button()).style, 'danger');
 });

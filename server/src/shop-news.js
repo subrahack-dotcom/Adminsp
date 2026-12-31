@@ -1,7 +1,7 @@
 import { transaction } from './db/pool.js';
 import { groupNotice } from './notices.js';
 import { pricing } from './pricing.js';
-import { priceFor } from './validation.js';
+import { priceFor, hiddenFrom } from './validation.js';
 import { changeLines, fitBody } from './auto-load.js';
 
 // Shop news for every shop user (owner's rule, 2026-12-21): whatever moved a price (automatic Load, Load by hand, a preset,
@@ -56,6 +56,8 @@ export async function announceShop(pool) {
       if (!hidden.has(h.user_id)) hidden.set(h.user_id, new Set());
       hidden.get(h.user_id).add(h.product_id);
     }
+    // A product hidden from a seller is hidden from that seller's sub-sellers too.
+    const hiddenFor = (u, id) => Boolean(hidden.get(u.id)?.has(id) || (u.parent_id && hidden.get(u.parent_id)?.has(id)));
     const special = new Set((await client.query('SELECT DISTINCT user_id FROM custom_prices WHERE plan_id = ANY($1::uuid[])', [moved.map(m => m.id)])).rows.map(r => r.user_id));
     // Most users pay the plain price of their role: one notification per role. A user with a price of their own for a moved
     // plan, a sub-seller, an "at cost" user or one with a hidden product gets their own, worked out the way the shop charges them.
@@ -71,7 +73,7 @@ export async function announceShop(pool) {
     }
     if (fresh.length) await groupNotice(client, { title: 'New products', body: freshBody(fresh.map(p => p.name)), userIds: plain.map(u => u.id) });
     for (const u of users.filter(own)) {
-      const shown = id => !hidden.get(u.id)?.has(id);
+      const shown = id => !hiddenFor(u, id);
       const mine = sub(u) ? [] : moved.filter(m => shown(m.product_id));
       if (mine.length) {
         const { quote } = await pricing(client, u);
@@ -96,7 +98,7 @@ export async function markTold(db, planIds) {
 
 /** What one account pays right now for the plans they can see in their shop (all of them, or only `planIds`). */
 export async function ownPrices(db, user, planIds = null) {
-  const hidden = new Set((await db.query('SELECT product_id FROM hidden_products WHERE user_id=$1', [user.id])).rows.map(r => r.product_id));
+  const hidden = new Set((await db.query(`SELECT product_id FROM hidden_products WHERE user_id IN ${hiddenFrom('$1')}`, [user.id])).rows.map(r => r.product_id));
   const { quote } = await pricing(db, user);
   const plans = (await db.query(`SELECT pl.*,p.name FROM product_plans pl JOIN products p ON p.id=pl.product_id
     WHERE ${SHOWN} AND NOT pl.disabled AND ($1::uuid[] IS NULL OR pl.id = ANY($1::uuid[])) ORDER BY p.name,pl.position,pl.cost_cents,pl.created_at`, [planIds])).rows;

@@ -264,7 +264,7 @@ function PasswordModal({ sub }: { sub: SubSeller }) {
   return (
     <div className="ss-modal">
       <h3><Ic n="key" /> New password for {sub.username}</h3>
-      <p className="ss-intro">They are signed out everywhere and must use the new password.</p>
+      <p className="ss-intro">They are signed out everywhere and must use the new password. Their old API token stops working too.</p>
       <input className="tx" type="password" autoComplete="new-password" aria-label="New password" placeholder="New password" value={password} onChange={(event) => setPassword(event.target.value)} />
       <div className="ss-foot"><button type="button" className="ss-line" onClick={closeModal}>Close</button><button type="button" className="btn" disabled={busy} onClick={() => void save()}><Ic n="save" /> Save</button></div>
     </div>

@@ -148,3 +148,65 @@ test('a payment of another amount adds nothing and the admin is told once', asyn
   const told = (await pool.query("SELECT n.body FROM notices n JOIN user_notices c ON c.notice_id=n.id WHERE c.for_admin AND n.title='Payment needs a look'")).rows;
   assert.equal(told.length, 1); assert.match(told[0].body, /fg_TEST1: payer_one was asked to pay ₹300\.00, but the gateway reports ₹299/);
 });
+
+const pending = async agent => (await agent.get('/api/admin/deposits?status=pending&limit=100').expect(200)).body.data;
+const wallet = async as => Number((await as.get('/api/me/overview').expect(200)).body.balance_cents);
+
+test('one payment is added once, however its reference is written and whoever sends it', async () => {
+  const { api, agent, as, pool } = await setup();
+  await createUser(agent, 'payer_two');
+  const other = asUser(api, (await login(api, 'payer_two')).token);
+  const say = (who, reference) => who.post('/api/me/deposits', { amount: '5', method: 'upi', reference });
+  // Sent many times at the same moment: one is taken.
+  const sent = await Promise.all(['428712345678', 'UPI 428712345678', 'utr: 4287 1234 5678', '4287-1234-5678'].flatMap(r => [say(as, r), say(other, r)]));
+  assert.equal(sent.filter(r => r.status === 201).length, 1);
+  assert.equal(sent.filter(r => r.status === 409).length, 7);
+  // The admin cannot add it again either.
+  const { user_id: userId, id } = (await pending(agent))[0];
+  const byHand = body => write(agent, 'post', '/api/admin/deposits', { userId, amount: '5', ...body });
+  await byHand({ reference: '428712345678' }).expect(409);
+  // Two waiting copies from before this check: only one can be approved, also at the same moment; the other can be rejected.
+  await pool.query(`INSERT INTO deposits(id,user_id,amount_cents,reference,method) VALUES ('00000000-0000-4000-8000-000000000001',$1,500,'utr 428712345678','upi')`, [userId]);
+  const copies = [id, '00000000-0000-4000-8000-000000000001'];
+  const done = await Promise.all(copies.map(d => write(agent, 'post', `/api/admin/deposits/${d}/review`, { status: 'approved' })));
+  assert.deepEqual(done.map(r => r.status).sort(), [200, 409]);
+  assert.equal(await wallet(as) + await wallet(other), 500);
+  await write(agent, 'post', `/api/admin/deposits/${copies[done.findIndex(r => r.status === 409)]}/review`, { status: 'rejected' }).expect(200);
+});
+
+test('a rejected reference can be sent again, so a typing mistake never costs the payer', async () => {
+  const { agent, as } = await setup();
+  const first = (await as.post('/api/me/deposits', { amount: '50', method: 'upi', reference: '428700000009' }).expect(201)).body;
+  await write(agent, 'post', `/api/admin/deposits/${first.id}/review`, { status: 'rejected' }).expect(200);
+  await as.post('/api/me/deposits', { amount: '5', method: 'upi', reference: '428700000009' }).expect(201);
+});
+
+test('a payment the admin added by hand is not added again by the gateway; only a missing part is', async () => {
+  for (const [amount, expected] of [['12', 1200], ['5', 1200]]) {
+    const { agent, as, gw } = await setup();
+    const order = (await as.post('/api/me/payments', { amount: '3' }).expect(201)).body;
+    const made = (await as.post('/api/me/deposits', { amount, method: 'upi', reference: '428711110000' }).expect(201)).body;
+    await write(agent, 'post', `/api/admin/deposits/${made.id}/review`, { status: 'approved' }).expect(200);
+    Object.assign(gw.orders.get(`fg_TEST1`), { status: 'success', utr: '428711110000' });
+    await new Promise(r => setTimeout(r, 3200));
+    assert.equal((await as.get(`/api/me/payments/${order.id}`).expect(200)).body.status, 'paid');
+    assert.equal(await wallet(as), expected);
+    // And a gateway payment cannot be claimed by hand afterwards, by its UTR or its order ID.
+    await as.post('/api/me/deposits', { amount: '3', method: 'upi', reference: 'utr 4287 1111 0000' }).expect(409);
+    if (amount === '5') await as.post('/api/me/deposits', { amount: '3', method: 'upi', reference: 'fg_TEST1' }).expect(409);
+  }
+});
+
+test('another user naming the payer\'s UTR does not take the payer\'s balance', async () => {
+  const { api, agent, as, gw } = await setup();
+  await createUser(agent, 'payer_two');
+  const other = asUser(api, (await login(api, 'payer_two')).token);
+  const order = (await as.post('/api/me/payments', { amount: '3' }).expect(201)).body;
+  const claim = (await other.post('/api/me/deposits', { amount: '3', method: 'upi', reference: 'UPI 428711112222' }).expect(201)).body;
+  Object.assign(gw.orders.get('fg_TEST1'), { status: 'success', utr: '428711112222' });
+  await new Promise(r => setTimeout(r, 3200));
+  await as.get(`/api/me/payments/${order.id}`).expect(200);
+  assert.equal(await wallet(as), 1200);
+  await write(agent, 'post', `/api/admin/deposits/${claim.id}/review`, { status: 'approved' }).expect(409);
+  assert.equal(await wallet(other), 0);
+});

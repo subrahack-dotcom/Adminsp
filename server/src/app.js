@@ -27,14 +27,17 @@ import { adminOrdersRouter } from './routes/orders.js';
 import { adminComplaintsRouter, guestComplaintsRouter } from './complaints.js';
 import { adminNoticesRouter, noticesRouter } from './notices.js';
 import { createBotRuntime } from './bot/runtime.js';
+import { createGuard, shared, visitorAddress } from './guard.js';
 
 export { SERVER_VERSION };
-export function createApp({ pool, config, fetcher = fetch, env = process.env, readOld }) {
+export function createApp({ pool, config, fetcher = fetch, env = process.env, readOld, guard = createGuard() }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxyHops);
   app.use((req, res, next) => { req.requestId = randomUUID(); res.set('X-Request-Id',req.requestId); next(); });
   app.use(helmet());
+  // Floods are refused here, before a body is read or the database is asked.
+  app.use(visitorAddress(config), guard.door);
   // Long lists (products, orders, users) travel several times smaller; tiny answers are left as they are.
   app.use(compression({ threshold: 1024 }));
   app.use(cors((req, callback) => {
@@ -48,15 +51,18 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
       allowedHeaders: ['Content-Type','Authorization','X-Session-Mode'] });
   }));
   app.post('/api/webhooks/famgateway', ...paymentWebhook(pool, env));
-  const bots = createBotRuntime({ pool, fetcher, env });
+  const bots = createBotRuntime({ pool, fetcher, env, guard });
   app.locals.botRuntime = bots;
   // A bot's payment gateway says "this payment arrived": the bot then asks the gateway itself (nothing in the call is trusted or read,
   // so it sits before the JSON parser and takes any body).
   app.post('/api/webhooks/bot-pay/:id', (req, res, next) => bots.payHook(req, res).catch(next));
-  // The one request that carries a file: an old bot's backup, read by the main admin only (checked in its route).
-  app.use(/^\/api\/admin\/hosted-bots\/[0-9a-f-]{36}\/import-file$/, express.json({ limit: '12mb', strict: true }));
-  app.use(express.json({ limit: '64kb', strict: true }));
+  const auth = createAuth(pool, config, guard);
+  const { allow } = auth;
   app.use(cookieParser());
+  // The one request that carries a file: an old bot's backup, read by the main admin only. Who is asking is checked before the file is
+  // read, so a stranger cannot make this server take in 12 MB again and again.
+  app.use(/^\/api\/admin\/hosted-bots\/[0-9a-f-]{36}\/import-file$/, auth.authenticate, allow(), express.json({ limit: '12mb', strict: true }));
+  app.use(express.json({ limit: '64kb', strict: true }));
   // version changes with every server release so a redeploy can be confirmed from outside; commit comes from Railway when it builds from GitHub.
   app.get('/health', (req, res) => res.json({ ok: true, version: SERVER_VERSION, commit: String(env.RAILWAY_GIT_COMMIT_SHA ?? '').slice(0, 7),
     // Where Railway runs this server (not a secret): the closer to Telegram (Europe), the faster every bot answers.
@@ -64,28 +70,31 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   // Hosted Telegram bots: Telegram calls this address for each bot; the handler checks that bot's own secret.
   app.post('/api/telegram/:botId', bots.webhook);
   // The "Pay by link" button under a bot's payment QR.
-  app.get('/pay/:id', (req, res, next) => payPage(pool)(req, res).catch(next));
+  app.get('/pay/:id', guard.payPage, (req, res, next) => payPage(pool)(req, res).catch(next));
+  const ready = shared(() => pool.query('SELECT name FROM schema_migrations WHERE name=$1', ['002_shop.sql']));
   app.get('/health/ready', async (req, res) => {
     try {
-      await pool.query('SELECT name FROM schema_migrations WHERE name=$1', ['002_shop.sql']).then(r => { if (!r.rows[0]) throw new Error('Not migrated'); });
+      await ready().then(r => { if (!r.rows[0]) throw new Error('Not migrated'); });
       res.json({ ok: true });
     } catch (error) { console.error(`readiness_failed ${describeDbError(error)}`); res.status(503).json({ ok: false }); }
   });
   app.use('/api', (req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
-  const auth = createAuth(pool, config);
-  const { allow } = auth;
-  app.use('/api/auth/login', databaseRateLimit(pool,'login',300,15*60*1000));
+  app.use('/api/auth/login', databaseRateLimit(pool,'login',300,15*60*1000,{ visitorMax: 40 }));
   app.use('/api/auth', auth.router);
   // Complaint chat for someone who is not signed in. Every read and message needs that ticket's own secret; starting one is limited.
-  app.use('/api/public/complaints/start', databaseRateLimit(pool,'complaint_start',30,60*60*1000));
-  app.use('/api/public/complaints', databaseRateLimit(pool,'complaint',600,60000), guestComplaintsRouter(pool));
-  app.use('/api/v1', databaseRateLimit(pool,'catalog',600,60000), resellerRouter(pool, { fetcher }));
+  app.use('/api/public/complaints/start', databaseRateLimit(pool,'complaint_start',30,60*60*1000,{ visitorMax: 6 }));
+  app.use('/api/public/complaints', databaseRateLimit(pool,'complaint',600,60000,{ visitorMax: 120 }), guestComplaintsRouter(pool));
+  // A call without a well-formed key is refused before the limit is counted, which costs a database write.
+  app.use('/api/v1', (req, res, next) => { if (!/^(Bearer )?ask_[a-f0-9]{64}$/.test(req.get('Authorization') ?? '')) throw new ApiError(401, 'Valid API key required'); next(); },
+    databaseRateLimit(pool,'catalog',600,60000), resellerRouter(pool, { fetcher, guard }));
+  // Signed-in callers are counted each by themselves: they all come through the website's address, and one must not use up another's share.
+  const account = { subject: req => (req.admin.role === 'user' ? `user:${req.admin.id}` : req.admin.username) };
   // Shop users are locked out completely while maintenance is on.
   app.use('/api/me', auth.authenticate, async (req, res, next) => {
     const st = await readSettings(pool, ['maintenance_on', 'maintenance_message']);
     if (st.maintenance_on) throw new ApiError(503, st.maintenance_message || 'The shop is under maintenance');
     next();
-  }, databaseRateLimit(pool,'portal',600,60000), portalRouter(pool, { fetcher, env }));
+  }, databaseRateLimit(pool,'portal',600,60000,account), portalRouter(pool, { fetcher, env }));
   app.use('/api/admin', auth.authenticate, async (req, res, next) => {
     if (!['admin','manager'].includes(req.admin.role)) throw new ApiError(403, 'Admin account required');
     // Managers are locked out during maintenance too; only the main admin keeps working.
@@ -94,7 +103,7 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
       if (st.maintenance_on) throw new ApiError(503, st.maintenance_message || 'The shop is under maintenance');
     }
     next();
-  }, databaseRateLimit(pool,'admin',600,60000));
+  }, databaseRateLimit(pool,'admin',600,60000,account));
   app.use('/api/admin/account', auth.account);
   app.use('/api/admin/orders', allow(), adminOrdersRouter(pool, fetcher));
   app.use('/api/admin/users', allow('users'), usersRouter(pool, allow));

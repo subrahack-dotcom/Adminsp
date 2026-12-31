@@ -6,7 +6,7 @@ import { ApiError } from './errors.js';
 import { pricing } from './pricing.js';
 import { upstreamCall, upstreamConfig } from './upstream.js';
 import { BANTI, bantiBuy, bantiConfig, bantiConnected } from './banti.js';
-import { audit, balanceAfter, idSchema, one } from './validation.js';
+import { audit, balanceAfter, hiddenFrom, idSchema, one } from './validation.js';
 import { systemNotice } from './notices.js';
 import { drainPush } from './push.js';
 
@@ -73,7 +73,7 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
     const plan = one(await db.query(`SELECT * FROM product_plans WHERE ${typeof ref === 'number' ? 'number' : 'id'}=$1 FOR UPDATE`, [ref]));
     const product = one(await db.query('SELECT * FROM products WHERE id=$1', [plan.product_id]));
     // A product hidden from a seller is hidden from that seller's sub-sellers too.
-    const hidden = await db.query('SELECT 1 FROM hidden_products WHERE product_id=$1 AND user_id IN (SELECT $2::uuid UNION SELECT parent_id FROM users WHERE id=$2 AND parent_id IS NOT NULL)', [product.id, req.user.id]);
+    const hidden = await db.query('SELECT 1 FROM hidden_products WHERE product_id=$1 AND user_id IN ' + hiddenFrom('$2'), [product.id, req.user.id]);
     if (!product.active || hidden.rows[0]) throw new ApiError(404, 'Record not found');
     if (product.disabled || plan.disabled) throw new ApiError(409, 'This product is disabled');
     const ownStock = product.source === 'stock';
@@ -99,9 +99,10 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
     if (!ownStock && Number(plan.cost_cents) > 0 && price - bonus < Number(plan.cost_cents)) throw new ApiError(409, 'This product is temporarily unavailable at your price. Ask the admin.');
     const after = balanceAfter(user.balance_cents, price, 'debit');
     const id = randomUUID();
+    // cost_cents is what the supplier charges for this very key, for the profit figure: nothing for a key the admin added themselves.
     const row = one(await db.query(`INSERT INTO purchase_orders(id,user_id,product_id,plan_id,product_name,plan_label,upstream_product_id,guild_id,price_cents,bonus_user_id,bonus_cents,via,idempotency_key,cost_cents)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
-    [id, user.id, product.id, plan.id, product.name, plan.label, local ? '' : banti ? product.source_ref : plan.source_plan_id, input.guild_id ?? null, price, parent?.id ?? null, bonus, req.portal ? 'dashboard' : 'api', idem, ownStock ? 0 : Number(plan.cost_cents ?? 0)]));
+    [id, user.id, product.id, plan.id, product.name, plan.label, local ? '' : banti ? product.source_ref : plan.source_plan_id, input.guild_id ?? null, price, parent?.id ?? null, bonus, req.portal ? 'dashboard' : 'api', idem, local ? 0 : Number(plan.cost_cents ?? 0)]));
     await db.query('UPDATE users SET balance_cents=$2,updated_at=now() WHERE id=$1', [user.id, after]);
     if (price) await db.query('INSERT INTO balance_transactions(id,user_id,delta_cents,balance_after_cents,note) VALUES ($1,$2,$3,$4,$5)',
       [randomUUID(), user.id, -price, after, `Order reserved: ${id} · ${product.name} ${plan.label}`]);

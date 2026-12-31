@@ -350,7 +350,7 @@ function UserCard({ user }: { user: User }) {
           <button className="ib" onClick={() => openModal(<VisibilityModal user={user} />)}>Hide products</button>
           <button className="ib" onClick={() => openModal(<DepositRateModal user={user} />)}>Deposit rate</button>
           <button className="ib" onClick={() => openModal(<ApiModal user={user} />)}>API</button>
-          <button className="ib" onClick={() => openModal(<PasswordModal min={6} title={<>Password · {user.username}</>} onSave={(password) => run(() => call("POST", `/users/${user.id}/password`, { body: { password } }), "Password changed")} />)}>Password</button>
+          <button className="ib" onClick={() => openModal(<PasswordModal min={6} title={<>Password · {user.username}</>} onSave={(password) => run(() => call("POST", `/users/${user.id}/password`, { body: { password } }), "Password changed. Old API tokens stopped.")} />)}>Password</button>
           <button className="ib r" onClick={() => openModal(banned
             ? <Confirm title="Unban user" yes="Unban" text={<>Let <b>{user.username}</b> use the shop again?</>}
                 onYes={() => run(() => call("PATCH", `/users/${user.id}`, { body: { status: "active" } }), "User unbanned")} />

@@ -36,7 +36,7 @@ export async function premiumBook(pool) {
   return book;
 }
 /** The choices or the shared list changed: read them again for the next message. */
-export const forgetPremiumBook = pool => { books.delete(pool); };
+export const forgetPremiumBook = pool => { books.delete(pool); tokenBooks.clear(); };
 
 /** Telegram refused this bot's premium button icons: leave them out for a while instead of sending every message twice. */
 export const blockIcons = botId => { blocked.set(botId, Date.now() + BLOCKED_MS); };
@@ -161,5 +161,7 @@ export async function tgPremium(pool, fetcher, token, method, body, { botId = nu
   const book = await premiumBook(pool).catch(() => null);
   const rich = premiumEverywhere(named?.rich ?? body, book, { icons: botId === null || !iconsBlocked(botId), method });
   if (rich === safe) return tg(fetcher, token, method, safe);
-  return tg(fetcher, token, method, rich, { fallback: safe, onFallback: () => { if (botId !== null) blockIcons(botId); } });
+  // Icons are only to blame when this request added some: a refused emoji in the text leaves the buttons' icons on.
+  const addedIcons = rich.reply_markup !== safe.reply_markup;
+  return tg(fetcher, token, method, rich, { fallback: safe, onFallback: () => { if (addedIcons && botId !== null) blockIcons(botId); } });
 }

@@ -46,7 +46,7 @@ const FIELDS = {
   shop: ['your shop name', bot => shopName(bot)], SHOP: ['your shop name in capital letters', bot => shopName(bot).toUpperCase()],
   name: ["the customer's name", () => 'Rahul'], id: ["the customer's Telegram ID", () => '555000111'], balance: ["the customer's wallet balance", () => '₹250.00'],
   orders: ['how many orders the customer made', () => '4'], spent: ['all money the customer spent', () => '₹796.00'], deposited: ['all money the customer added', () => '₹1000.00'],
-  ref_balance: ["the customer's referral balance", () => '₹12.00'], joined: ['the day the customer joined', () => '15 Dec 2026'], account: ['Standard or Reseller account', () => '👤 Standard account'],
+  ref_balance: ["referral money from before it went straight to the wallet; its line is left out when there is none", () => '₹12.00'], joined: ['the day the customer joined', () => '15 Dec 2026'], account: ['Standard or Reseller account', () => '👤 Standard account'],
   percent: ['your referral commission', () => '1'], referrals: ['how many people the customer invited', () => '3'], earned: ['what the customer earned from referrals', () => '₹24.00'],
   deposits: ['how many times the customer added money', () => '2'], month: ['the running month', () => 'December 2026'],
   price: ['your reseller upgrade price', () => '₹250.00'], bot: ["your bot's username", bot => bot?.bot_username || 'yourbot'],
@@ -85,7 +85,7 @@ export const SCREENS = [
     buttons: [btn('custom', 'Custom Amount (INR)', 'green', 'amtc'), BACK], rows: [['custom'], ['back']],
     sample: [['₹10', '₹20'], ['₹50', '₹100'], ['₹200', '₹500']].map(row => row.map(label => ({ label, color: 'green' }))) },
   { id: 'ref', title: 'Referral', note: 'The invite page with the customer\'s own link.', fields: ['percent', 'referrals', 'earned', 'ref_balance', 'link'],
-    text: [head('🎁', 'REFERRAL PROGRAM'), '💰 Earn {percent}% commission on every purchase made by your referrals.', '', '📊 <b>Your Stats</b>', '👥 Referrals: {referrals}', '💵 Earned: {earned}',
+    text: [head('🎁', 'REFERRAL PROGRAM'), '💰 Earn {percent}% commission on every purchase made by your referrals.', '', '📊 <b>Your Stats</b>', '👥 Referrals: {referrals}', '💵 Earned: {earned} (added to your wallet)',
       '💼 Ref balance: {ref_balance}', '', '🔗 <b>Your link</b>', '<code>{link}</code> (tap to copy)', '', '📤 Share & earn!'].join('\n'),
     buttons: [btn('share', 'Share Now ↗', 'green', ''), BACK], rows: [['share'], ['back']] },
   { id: 'spin', title: 'Lucky Spin', note: 'Shown while Lucky Spin is switched on in Payment → Switches.', fields: ['balance'],
@@ -373,6 +373,7 @@ export function designView(bot, base = null, products = null) {
         fields: s.fields.map(key => ({ key, help: FIELDS[key][0], sample: FIELDS[key][1](bot) })), locked: s.buttons.filter(b => b.locked).map(b => b.id),
         opens: Object.fromEntries(s.buttons.filter(b => b.opens).map(b => [b.id, b.opens])),
         notes: Object.fromEntries(s.buttons.filter(b => b.note).map(b => [b.id, b.note])), needs: Object.fromEntries(s.buttons.filter(b => b.needs).map(b => [b.id, b.needs])),
-        repeat: Object.fromEntries(s.buttons.filter(b => b.repeat).map(b => [b.id, b.repeat])), sample_rows: s.id !== 'shop' ? s.sample ?? [] : products?.length ? products : full ? s.sample.flat().map(b => [b]) : s.sample };
+        repeat: Object.fromEntries(s.buttons.filter(b => b.repeat).map(b => [b.id, b.repeat])), sample_rows: s.id === 'products' && bot.settings?.product_color ? s.sample.map(row => row.map(b => ({ ...b, color: bot.settings.product_color })))
+          : s.id !== 'shop' ? s.sample ?? [] : products?.length ? products : full ? s.sample.flat().map(b => [b]) : s.sample };
     }) };
 }
