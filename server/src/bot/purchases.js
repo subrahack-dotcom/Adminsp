@@ -46,7 +46,7 @@ export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildI
     const user = (await client.query('SELECT * FROM bot_users WHERE bot_id=$1 AND tg_user_id=$2 FOR UPDATE', [bot.id, tgUserId])).rows[0];
     if (!user || user.is_banned) return { problem: 'gone' };
     if (nonce !== null && (!user.buy_nonce || user.buy_nonce !== nonce)) return { problem: 'stale' };
-    const found = await findPlan(client, bot, user, planId);
+    const found = await findPlan(client, bot, user, planId, { ended: true });
     if (!found || found.product.maintenance) return { problem: 'gone' };
     const noStock = async () => {
       await logEvent(client, bot.id, `Out of stock: user ${tgUserId} tried to buy ${found.product.name} — ${found.plan.label}. Nothing was taken from their wallet.`);

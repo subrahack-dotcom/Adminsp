@@ -184,9 +184,10 @@ export function MoveKeysBox({ base, from }: { base: string; from: StrayStock }) 
   const { call, closeModal, toast } = useAdmin();
   const { act, busy } = useShopAction();
   // A plan that takes no key (a Guild Glory plan) comes without a stock count.
-  const q = useAdminQuery<{ products: { pid: string; name: string; shop_name?: string; plans: { id: string; duration: string; stock?: number }[] }[] }>(`${base}/ctl/products`);
+  const q = useAdminQuery<{ products: { pid: string; name: string; shop_name?: string; plans: { id: string; duration: string; stock?: number; left?: boolean }[] }[] }>(`${base}/ctl/products`);
   const [picked, setPicked] = useState<string | null>(null);
-  const products = q.data?.products ?? [];
+  // A plan the shop no longer has is no place to move keys to (these keys may sit on one).
+  const products = (q.data?.products ?? []).map((p) => ({ ...p, plans: p.plans.filter((x) => !x.left && x.id !== from.id) }));
   const plans: SellPlan[] = products.flatMap((p) => p.plans.filter((x) => typeof x.stock === "number").map((x) => ({ id: x.id, product: p.name, label: x.duration })));
   const same = from.label ? products.filter((p) => low(p.shop_name ?? p.name) === low(from.product)).flatMap((p) => p.plans).find((x) => typeof x.stock === "number" && low(x.duration) === low(from.label))?.id : undefined;
   const to = picked ?? same ?? "", target = plans.find((x) => x.id === to);

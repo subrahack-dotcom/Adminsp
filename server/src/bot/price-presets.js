@@ -15,8 +15,9 @@ const nameInput = z.string().trim().min(1).max(40);
 
 // A saved price also remembers its product and plan name (owner's rule 2026-12-21): when a product was deleted in the shop and
 // loaded again its plans get new ids, and `relink` points the saved price at the plan that now carries the same names.
-// A bot's own-stock plans live outside product_plans and are never re-pointed.
-const relink = db => relinkPresetPrices(db, 'bot_price_preset_prices', 'EXISTS (SELECT 1 FROM bot_own_plans o WHERE o.id=x.plan_id)');
+// A bot's own-stock plans, and plans it keeps selling from own stock, live outside product_plans and are never re-pointed.
+const relink = db => relinkPresetPrices(db, 'bot_price_preset_prices', `EXISTS (SELECT 1 FROM bot_own_plans o WHERE o.id=x.plan_id)
+  OR EXISTS (SELECT 1 FROM bot_kept_plans k JOIN bot_price_presets mine ON mine.bot_id=k.bot_id WHERE mine.id=x.preset_id AND k.plan_id=x.plan_id)`);
 /**
  * `plans(bot)` gives every plan the bot can sell now ({ id, product, label, floor }); a preset saves and applies only those.
  * `floor` is what the bot owner pays for the plan now, in paise: a preset price on sale below it is raised to it (owner's rule 2026-12-21).

@@ -15,7 +15,8 @@ import { BUTTON_FONTS, BUTTON_FONT_IDS } from '../bot/fonts.js';
 import { emojiView } from '../bot/emojis.js';
 import { DIRECT_KEY, directCatalog, directOn, loadDirect } from '../bot/direct.js';
 import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '../bot/default-categories.js';
-import { ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
+import { keepPlan, keptCatalog } from '../bot/kept-stock.js';
+import { OWN_LIMITS, ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
 import { pricePresetRoutes } from '../bot/price-presets.js';
 import { asMargin, livePrices, marginPrice, planMarginInput, syncPrices } from '../bot/plan-margins.js';
 import { resellerEvent, sendRoleBanner } from '../bot/role-banner.js';
@@ -124,13 +125,44 @@ export async function sellerCatalog(pool, userId) {
 
 // What one bot sells: the seller's catalogue; or, when the admin switched the bot to the real admin shop's API and its owner saved a token,
 // the real shop's own catalogue (ordered straight there) together with this shop's own uploaded stock (still bought through the seller's account).
-export async function shopCatalog(pool, bot) {
+// Plans its owner still has keys for stay in it after they left the shop, sold from those keys alone (bot/kept-stock.js).
+async function keptShop(pool, bot) {
   const own = await sellerCatalog(pool, bot.user_id);
   const fromShop = directOn(bot) ? [...await directCatalog(pool, bot.id), ...own.filter(p => p.source === 'stock')].sort((a, b) => a.name.localeCompare(b.name)) : own;
+  return keptCatalog(pool, bot.id, fromShop);
+}
+export async function shopCatalog(pool, bot) {
+  const fromShop = (await keptShop(pool, bot)).catalog;
   // The bot owner's own products (their own uploaded keys) are always on the list, whichever API the bot uses and even with no API key set.
   const mine = await ownCatalog(pool, bot.id);
   return mine.length ? [...fromShop, ...mine].sort((a, b) => a.name.localeCompare(b.name)) : fromShop;
 }
+
+/**
+ * A product and plan that came back to the shop under new ids: the bot owner's saved keys join the plan with exactly the same names, once
+ * that plan is on sale in the bot (keptCatalog's `moves`). Sold keys go along, so View keys stays whole. Gives back how many plans were joined.
+ */
+export async function settleStock(pool, bot) {
+  if (!(await pool.query('SELECT 1 FROM bot_kept_plans WHERE bot_id=$1 AND NOT custom LIMIT 1', [bot.id])).rowCount) return 0;
+  if (!(await keptShop(pool, bot)).moves.length) return 0;
+  return transaction(pool, async client => {
+    // NO KEY: one stock change at a time per bot, without holding up a customer who is buying in this moment.
+    await client.query('SELECT id FROM hosted_bots WHERE id=$1 FOR NO KEY UPDATE', [bot.id]);
+    let joined = 0;
+    for (const m of (await keptShop(client, bot)).moves) {
+      const n = (await client.query('SELECT count(*) FILTER (WHERE plan_id=$2) AS from_n,count(*) AS all_n FROM bot_own_keys WHERE bot_id=$1 AND plan_id IN ($2,$3) AND purchase_id IS NULL', [bot.id, m.from, m.to])).rows[0];
+      if (Number(n.all_n) > OWN_LIMITS.stock) continue;   // too many for one plan: the owner decides ("Saved keys without a plan")
+      await client.query('UPDATE bot_own_keys SET plan_id=$3 WHERE bot_id=$1 AND plan_id=$2', [bot.id, m.from, m.to]);
+      await client.query('DELETE FROM bot_kept_plans WHERE bot_id=$1 AND plan_id=$2', [bot.id, m.from]);
+      await keepPlan(client, bot.id, { id: m.to, product_id: m.product_id, product_name: m.product, label: m.label });
+      if (Number(n.from_n)) await logEvent(client, bot.id, `${n.from_n} saved key(s) joined ${m.product} — ${m.label}: the plan is back in the shop under the same name`);
+      joined++;
+    }
+    return joined;
+  });
+}
+// Before a page of the bot's products is shown. A problem here never keeps the page from opening.
+const settled = async (pool, bot) => { try { await settleStock(pool, bot); } catch (error) { console.warn(`Saved keys of bot ${bot.id} could not be joined:`, error?.message ?? error); } };
 
 // Load products first re-reads the main shop's parent catalogue (only the products the admin already loaded), so a product the parent marks disable: true shows as maintenance at once.
 // Best effort and at most once a minute: if the parent cannot be reached, the last saved states are used.
@@ -166,11 +198,11 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     // Your stock: the unsold keys the bot owner uploaded for a plan from the shop (an own plan already carries its count).
     const mine = new Map((await pool.query('SELECT plan_id,count(*) AS n FROM bot_own_keys WHERE bot_id=$1 AND purchase_id IS NULL GROUP BY plan_id', [bot.id])).rows.map(r => [r.plan_id, Number(r.n)]));
     const move = pl => (pl.own ? '' : priceMove(paiseOf(pl), prices.get(pl.id)?.loaded_cost_paise));
-    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: shownName(f, p), shop_name: p.name, color: shownColor(f), own: Boolean(p.own), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden), fresh: Boolean(f?.is_new),
+    return catalog.map(p => { const f = flags.get(p.id); return { pid: p.id, change: productMove(p.plans.map(move)), name: shownName(f, p), shop_name: p.name, color: shownColor(f), own: Boolean(p.own), ...(p.left ? { left: true } : {}), emoji_id: f?.emoji_id ?? '', disabled: p.disabled, maintenance: p.disabled || Boolean(f?.maintenance), stock_out: Boolean(f?.stock_out), hidden: Boolean(f?.hidden), fresh: Boolean(f?.is_new),
       plans: p.plans.map(pl => { const set = livePrices(prices.get(pl.id), floorPaise(pl, settings.inr_per_usd)); const price = toRupees(set?.price_paise); return { id: pl.id, duration: pl.label, price, change: move(pl),
         // The owner's margins; their own uploaded products have no cost and send none (a plain price is typed for them).
         ...(pl.own ? {} : { margin: set?.margin ?? null, reseller_margin: set?.reseller_margin ?? null }),
-        reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0 && !f?.hidden, cost: costRupees(pl.cost_cents, settings.inr_per_usd), default_reseller: toRupees(defaultReseller(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), defaults.get(pl.id))), sold: sold.get(pl.id) ?? 0, ...(pl.own ? { stock: pl.stock } : pl.guild ? {} : { stock: mine.get(pl.id) ?? 0 }) }; }) }; });
+        reseller_price: toRupees(set?.reseller_price_paise), visible: price > 0 && !f?.hidden && !(pl.ends && !pl.stock), ...(pl.own ? { own: true } : {}), ...(pl.left ? { left: true } : {}), ...(pl.custom ? { custom: true } : {}), cost: costRupees(pl.cost_cents, settings.inr_per_usd), default_reseller: pl.own ? 0 : toRupees(defaultReseller(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), defaults.get(pl.id))), sold: sold.get(pl.id) ?? 0, ...(pl.own ? { stock: pl.stock } : pl.guild ? {} : { stock: mine.get(pl.id) ?? 0 }) }; }) }; });
   };
   const planOf = async (bot, planId) => {
     const found = (await shopCatalog(pool, bot)).flatMap(p => p.plans).find(pl => pl.id === planId);
@@ -276,7 +308,11 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   // ---- Products ----
   // key_history: this server has "Your stock" on every plan that delivers a key (own-stock.js).
   // product_look: this server lets a bot owner rename and recolour a product in their own bot (the look route below).
-  router.get('/ctl/products', async (req, res) => res.json({ key_history: true, product_look: { max_name: MAX_LABEL, colors: DESIGN_COLORS }, products: await shop(req.bot) }));
+  // own_plans: this server lets a bot owner add their own plan to a shop product and keeps plans with own stock after they left the shop (bot/kept-stock.js).
+  router.get('/ctl/products', async (req, res) => {
+    await settled(pool, req.bot);
+    res.json({ key_history: true, own_plans: true, product_look: { max_name: MAX_LABEL, colors: DESIGN_COLORS }, products: await shop(req.bot) });
+  });
   // Load products: every plan not on sale yet goes on sale at the default bot price of the API in use.
   // Owner's rule 2026-12-25: a plan already on sale keeps the bot owner's own user and reseller price (only lifted to their cost when it fell below it).
   // Per-customer prices are the bot owner's own and stay.
@@ -299,7 +335,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     // Only a clue for the bot owner: the original went up or down since their last Load. No amounts.
     const change = p => productMove(p.plans.map(pl => priceMove(toPaise(costRupees(pl.cost_cents, settings.inr_per_usd)), was.get(pl.id))));
     const defaults = await defaultCategories(pool);
-    res.json({ source: direct ? 'real' : 'shop', products: catalog.filter(p => !p.own).map(p => ({ pid: p.id, name: p.name, plans: p.plans.length,
+    res.json({ source: direct ? 'real' : 'shop', products: catalog.filter(p => !p.own).map(p => ({ ...p, plans: p.plans.filter(pl => !pl.own) })).map(p => ({ pid: p.id, name: p.name, plans: p.plans.length,
       loaded: p.plans.some(pl => priced.has(pl.id)), change: change(p), category: defaultCategoriesOf(defaults, p).map(c => c.name).join(', ') })) });
   });
   // `pids` (from the pop-up) loads only the chosen products; without it every product is loaded.
@@ -310,12 +346,13 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const { direct, catalog: all } = await readSource(req.bot);
     const catalog = pids ? all.filter(p => !p.own && pids.includes(p.id)) : all;
     if (pids && !catalog.length) throw new ApiError(404, 'These products are no longer in the shop. Open Load products again.');
-    const plans = catalog.flatMap(p => p.plans);
+    const plans = catalog.flatMap(p => p.plans.filter(pl => p.own || !pl.own));
     const added = await setDefaultPrices(pool, req.bot, plans, settings.inr_per_usd, { reset: reset === true });
     if (added) await logEvent(pool, req.bot.id, `Products loaded from the shop: ${added} plan price(s) set${reset ? ' (own margins replaced by the default prices)' : ''}`);
     // The admin's default categories: made in this bot by themselves, with the loaded products inside.
     const sorted = await applyDefaultCategories(pool, req.bot, catalog, MAX_CATEGORIES);
     if (sorted.created || sorted.placed) await logEvent(pool, req.bot.id, `Default categories: ${sorted.created} made, ${sorted.placed} product(s) placed`);
+    await settled(pool, req.bot);
     res.json({ ok: true, products: catalog.length, plans: plans.length, added, source: direct ? 'real' : 'shop', categories_added: sorted.created, placed: sorted.placed });
   });
   // Use default: every plan already in this bot whose shop has a default bot reseller price gets that price as its reseller price,
@@ -323,7 +360,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   router.post('/ctl/products/reseller-default', async (req, res) => {
     z.object({}).strict().parse(req.body ?? {});
     const settings = await publicSettings(pool);
-    const plans = (await shopCatalog(pool, req.bot)).flatMap(p => p.plans);
+    const plans = (await shopCatalog(pool, req.bot)).flatMap(p => p.plans).filter(pl => !pl.own);
     const defaults = await botDefaults(pool, req.bot, plans);
     let found = 0, changed = 0;
     for (const pl of plans) {
@@ -396,7 +433,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   });
 
   // ---- The bot owner's own products and their uploaded keys ----
-  ownStockRoutes(router, pool, { logEvent, shopCatalog });
+  ownStockRoutes(router, pool, { logEvent, shopCatalog, settled });
   // ---- Saved price lists (presets) of the bot's own user and reseller prices ----
   pricePresetRoutes(router, pool, { logEvent, plans: async bot => { const rate = (await publicSettings(pool)).inr_per_usd;
     return (await shopCatalog(pool, bot)).flatMap(p => p.plans.map(pl => ({ id: pl.id, product: p.name, label: pl.label, floor: floorPaise(pl, rate) }))); } });

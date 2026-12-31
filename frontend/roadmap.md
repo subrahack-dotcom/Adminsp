@@ -1,10 +1,9 @@
 # Roadmap
 
-Imported from project-revival-78773d07-main.zip on 2026-12-30 (website at the root, `server/` beside it). Migration record: `.lovable/migrate-external-project/ledger.json`. Older notes: `docs/handoff/` (unverified).
+Imported from archive-to-app-5600926b-main_1.zip on 2026-12-31. Migration record: `.lovable/migrate-external-project/ledger.json`. Older notes: `docs/handoff/` and `server/docs/` (unverified).
 
-Decided (owner, 2026-12-30): data, accounts and bots stay on the owner's own server.
-- [ ] Owner adds BACKEND_URL and GROQ_API_KEY in Project Settings → Secrets (both unset, 2026-12-30).
-- [ ] After that: check against the real server: Admin Alert design, Emoji design Save changes, checkerboard tiles, product name and colour, Broadcast/Notify `{e<n>}` picker and preview.
-- [ ] Owner deploys `server/` (includes migration 082), then live Telegram check: product name and colour surviving auto-load, maintenance button label, broadcast speed and 429 retry on a large list, emoji Save changes.
-- [ ] After the server is updated: the bot owner who reported missing own stock opens Bot → Manage my shop → Products and checks "Saved keys without a plan"; if it is absent, get the bot name, plan and Logs.
-- [ ] Owner publishes and points the domain here.
+- [x] 1. Mobile browser check of the Products screen (2026-12-31): kept stock, own plan on a shop product and saved-keys flow passed; no bugs; website and server tests and oxlint pass.
+- [ ] 2. Build and verify `admin-shops_v3.zip` (`frontend/` + `server/`) in Files.
+- [ ] 3. Waiting on owner: BACKEND_URL and GROQ_API_KEY; then check live screens (Admin Alert design, Emoji design Save changes, checkerboard tiles, product name and colour, `{e<n>}` picker and preview, kept stock).
+- [ ] 4. Waiting on owner: database copy. The old database refused connections (quota). SHOP_DB_CHECK_URL and NEW_SHOP_DB_URL are not saved in this project. When it opens: stop the server, pg_dump/pg_restore from direct (non-pooler) addresses, compare every table's row count, owner switches DATABASE_URL on Railway, remove both temporary secrets. New database is on Neon: Free plan's 100 CU-hours last about 17 days with an always-on server.
+- [ ] 5. Waiting on owner: deploy `server/` first (migrations 082, 083), then `frontend/`; Telegram checks; check `REZZX NONROOT + IOS` old keys; publish and connect the domain. No product, plan or bot deletion until all keys are confirmed.

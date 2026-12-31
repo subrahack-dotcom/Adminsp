@@ -3,6 +3,10 @@ import nodeTest, { after } from 'node:test';
 import plain from 'node:test';
 import assert from 'node:assert/strict';
 import { cleanKeys, OWN_LIMITS } from '../src/bot/own-stock.js';
+import { readFileSync } from 'node:fs';
+import { loadDirect } from '../src/bot/direct.js';
+import { saveUpstream } from '../src/upstream.js';
+import { settleStock } from '../src/routes/bot-shop.js';
 import { createProduct, createUser, closeAll, harness, REAL, write } from './helper.js';
 
 after(closeAll);
@@ -135,7 +139,7 @@ test('with Duplicate alert on, a key typed twice or already in the bot (any plan
   assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_own_keys WHERE bot_id=$1', [t.bot.id])).rows[0].n), 7);
 });
 
-test('keys saved on a shop plan that is switched off, hidden or deleted stay visible to their owner, and move to a plan the bot sells', async () => {
+test('keys on a shop plan whose names are not known, switched off, hidden or deleted, stay visible to their owner, and move to a plan the bot sells', async () => {
   const t = await shop();
   const product = (await t.pool.query("SELECT p.id,pl.id AS plan_id FROM products p JOIN product_plans pl ON pl.product_id=p.id WHERE p.name='Windows Key'")).rows[0];
   const at = id => `${t.base}/ctl/own/plans/${id}`;
@@ -143,6 +147,9 @@ test('keys saved on a shop plan that is switched off, hidden or deleted stay vis
   assert.deepEqual((await own(t)).stray, []);   // the plan is listed: its keys show there
   const made = (await t.as.post(`${t.base}/ctl/own`, { name: 'Netflix', label: '1 Month', price: 199 }).expect(201)).body;
   await t.as.post(`${at(product.plan_id)}/move`, { to: made.plan_id }).expect(409);   // still on sale: nothing to rescue
+  // Keys saved before the bot kept plan names (migration 083 found none for them): only then is a plan that left not listed by itself.
+  const forgetNames = () => t.pool.query('DELETE FROM bot_kept_plans WHERE bot_id=$1', [t.bot.id]);
+  await forgetNames();
   const kept = label => [{ id: product.plan_id, product: label ? 'Windows Key' : 'Removed product', label, stock: 3 }];
   // Taken off the shop: nothing on the product list shows these keys, so they are named here. Put back, they are on their plan again.
   await t.pool.query('UPDATE products SET active=false WHERE id=$1', [product.id]);
@@ -308,4 +315,163 @@ plain('a UPI payment for a plan that is out of stock: the customer is told Out o
   const done = paidPlanMessage({ amount_paise: 19900 }, { state: 'kept', problem: 'stock', wallet: 19900 }, { support_username: '@raj_help' });
   assert.match(done.text, /Out of Stock!/); assert.match(done.text, /Your ₹199 has been added to your wallet/); assert.match(done.text, /contact admin/);
   assert.equal(done.keyboard[0][0].url, 'https://t.me/raj_help');
+});
+
+/* ---- Own stock survives the main shop (owner's rule, 2026-12-30) ---- */
+// XYZ in the main shop: 1 Day and 7 Days, both on sale in the bot (₹30 and ₹70), with a customer who has ₹1000.
+async function xyz() {
+  const t = await shop();
+  const made = (await write(t.agent, 'post', '/api/admin/products', { name: 'XYZ', plans: [{ label: '1 Day', price: '1.00' }, { label: '7 Days', price: '2.00' }] }).expect(201)).body;
+  const [day, week] = made.plans.map(pl => pl.id);
+  await t.as.post(`${t.base}/ctl/plans/${day}`, { price: 30, reseller_price: 0 }).expect(200);
+  await t.as.post(`${t.base}/ctl/plans/${week}`, { price: 70, reseller_price: 60 }).expect(200);
+  await t.text('/start').expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=100000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  const addKeys = (id, keys) => t.as.post(`${t.base}/ctl/own/plans/${id}/keys`, { keys, dup_alert: true });
+  const listed = async () => { await t.press('shop').expect(200); return (t.lastEdit().reply_markup?.inline_keyboard ?? []).flat().filter(b => /XYZ/.test(b.text)); };
+  const plansOf = async pid => { await t.press(`prod:${pid}`).expect(200); return (t.lastEdit().reply_markup?.inline_keyboard ?? []).flat().map(b => b.callback_data).filter(d => d?.startsWith('plan:')).map(d => d.slice(5)); };
+  const buy = async id => { await t.press(`payw:${id}`).expect(200); await t.press(t.lastEdit().reply_markup.inline_keyboard[0][0].callback_data).expect(200); return t.lastSent(); };
+  const card = async pid => (await t.as.get(`${t.base}/ctl/products`).expect(200)).body.products.find(p => p.pid === pid);
+  const orders = async () => Number((await t.pool.query('SELECT count(*) AS n FROM purchase_orders')).rows[0].n);
+  return { ...t, pid: made.id, day, week, addKeys, listed, plansOf, buy, card, orders, remove: () => write(t.agent, 'delete', `/api/admin/products/${made.id}`).expect(204) };
+}
+
+test('a plan the bot owner adds to a shop product sells only from own stock: never ordered from the shop, out of stock at 0 keys', async () => {
+  const t = await xyz();
+  const add = `${t.base}/ctl/products/${t.pid}/plans`;
+  const three = (await t.as.post(add, { label: '3 Days', price: 50 }).expect(201)).body.id;
+  await t.as.post(add, { label: '7 days', price: 5 }).expect(409);   // XYZ has that plan
+  await t.other.post(add, { label: '9 Days', price: 5 }).expect(404);
+  assert.deepEqual((await t.card(t.pid)).plans.map(pl => [pl.duration, pl.price, pl.custom ?? false, pl.stock]), [['1 Day', 30, false, 0], ['7 Days', 70, false, 0], ['3 Days', 50, true, 0]]);
+  assert.equal((await t.listed()).length, 1); assert.deepEqual(await t.plansOf(t.pid), [t.day, t.week, three]);
+  // No key: nothing is ordered and nothing is taken.
+  assert.match(await t.buy(three), /Out of Stock!/);
+  assert.equal(await t.wallet(), 100000); assert.equal(await t.orders(), 0);
+  await t.addKeys(three, ['THREE-1']).expect(201);
+  assert.match(await t.buy(three), /<code>THREE-1<\/code>/);
+  assert.equal(await t.wallet(), 95000); assert.equal(await t.orders(), 0); assert.equal(await t.sellerCents(), 900);
+  // Its price is the owner's; removing it takes its keys and price, and a plan of the shop cannot be removed this way.
+  await t.as.post(`${t.base}/ctl/plans/${three}`, { price: 55, reseller_price: 0 }).expect(200);
+  await t.as.del(`${t.base}/ctl/own/plans/${t.week}`).expect(404);
+  await t.as.del(`${t.base}/ctl/own/plans/${three}`).expect(204);
+  assert.deepEqual((await t.card(t.pid)).plans.map(pl => pl.duration), ['1 Day', '7 Days']);
+});
+
+test('a product deleted from the main shop stays in the bot while own keys are left, at its last price, and leaves the customers when they run out', async () => {
+  const t = await xyz();
+  await t.addKeys(t.week, ['W-1', 'W-2']).expect(201);
+  const three = (await t.as.post(`${t.base}/ctl/products/${t.pid}/plans`, { label: '3 Days', price: 50 }).expect(201)).body.id;
+  await t.addKeys(three, ['T-1']).expect(201);
+  await t.remove();
+  // One XYZ button, with only the plans that have own keys; 1 Day came from the shop alone and is gone.
+  assert.equal((await t.listed()).length, 1); assert.deepEqual((await t.plansOf(t.pid)).sort(), [t.week, three].sort());
+  let card = await t.card(t.pid);
+  assert.deepEqual([card.name, card.left, card.own], ['XYZ', true, true]);
+  assert.deepEqual(card.plans.map(pl => [pl.duration, pl.price, pl.stock]).sort(), [['3 Days', 50, 1], ['7 Days', 70, 2]]);
+  assert.deepEqual((await own(t)).stray, []);
+  assert.match(await t.buy(t.week), /<code>W-1<\/code>/);
+  assert.equal(await t.wallet(), 93000); assert.equal(await t.orders(), 0);
+  // The bot owner may change the price, and it holds.
+  await t.as.post(`${t.base}/ctl/plans/${t.week}`, { price: 90, reseller_price: 0 }).expect(200);
+  await t.press(`payw:${t.week}`).expect(200);
+  const lastKey = t.lastEdit().reply_markup.inline_keyboard[0][0].callback_data;
+  await t.pool.query("UPDATE bot_own_keys SET purchase_id=gen_random_uuid(),sold_at=now() WHERE bot_id=$1 AND key_text='W-2'", [t.bot.id]);
+  // Another customer took the last key in this moment: Out of Stock, and the money stays.
+  await t.press(lastKey).expect(200);
+  assert.match(t.lastSent(), /Out of Stock!/); assert.equal(await t.wallet(), 93000);
+  assert.deepEqual(await t.plansOf(t.pid), [three]);
+  assert.match(await t.buy(three), /<code>T-1<\/code>/);
+  assert.equal((await t.listed()).length, 0);
+  // The owner still has it with 0 keys; new keys put it back on sale, and removing it takes it away.
+  card = await t.card(t.pid);
+  assert.deepEqual(card.plans.map(pl => [pl.stock, pl.visible]), [[0, false], [0, false]]);
+  await t.addKeys(t.week, ['W-3']).expect(201);
+  assert.equal((await t.listed()).length, 1); assert.match(await t.buy(t.week), /<code>W-3<\/code>/); assert.equal(await t.orders(), 0);
+  await t.as.del(`${t.base}/ctl/own/plans/${t.week}`).expect(204); await t.as.del(`${t.base}/ctl/own/plans/${three}`).expect(204);
+  assert.equal(await t.card(t.pid), undefined);
+});
+
+test('one plan taken off the shop keeps selling its own keys inside the same product, and is an ordinary plan again when it comes back', async () => {
+  const t = await xyz();
+  await t.addKeys(t.week, ['W-1']).expect(201);
+  await t.pool.query('UPDATE product_plans SET disabled=true WHERE id=$1', [t.week]);
+  assert.equal((await t.listed()).length, 1); assert.deepEqual(await t.plansOf(t.pid), [t.day, t.week]);
+  assert.deepEqual((await t.card(t.pid)).plans.map(pl => [pl.duration, pl.left ?? false]), [['1 Day', false], ['7 Days', true]]);
+  await t.pool.query('UPDATE product_plans SET disabled=false WHERE id=$1', [t.week]);
+  assert.deepEqual((await t.card(t.pid)).plans.map(pl => [pl.duration, pl.left ?? false, pl.price, pl.stock]), [['1 Day', false, 30, 0], ['7 Days', false, 70, 1]]);
+  // Under maintenance in the shop is not the same as removed: nothing is sold until it is back.
+  await t.pool.query('UPDATE products SET disabled=true WHERE id=$1', [t.pid]);
+  await t.press(`payw:${t.week}`).expect(200);
+  assert.doesNotMatch(t.lastEdit().text, /Choose a payment method/);
+  // A product its owner hid stays hidden after it left the shop.
+  await t.as.post(`${t.base}/ctl/products/${t.pid}/flags`, { hidden: true }).expect(200);
+  await t.remove();
+  assert.equal((await t.listed()).length, 0); assert.equal((await t.card(t.pid)).hidden, true);
+});
+
+test('the same product back under new ids: one button, and the saved keys join the plan with exactly the same names once it is on sale', async () => {
+  const t = await xyz();
+  await t.addKeys(t.week, ['W-1', 'W-2', 'W-3']).expect(201);
+  await t.buy(t.week);
+  await t.remove();
+  const back = (await write(t.agent, 'post', '/api/admin/products', { name: 'xyz ', plans: [{ label: '7 DAYS', price: '2.00' }, { label: '30 Days', price: '5.00' }] }).expect(201)).body;
+  const week = back.plans[0].id;
+  const bot = (await t.pool.query('SELECT * FROM hosted_bots WHERE id=$1', [t.bot.id])).rows[0];
+  // Not priced in the bot yet: the keys go on selling at the old price, inside the new product.
+  assert.equal(await settleStock(t.pool, bot), 0);
+  assert.equal((await t.listed()).length, 1); assert.deepEqual(await t.plansOf(back.id), [t.week]);
+  await t.as.post(`${t.base}/ctl/plans/${week}`, { price: 80, reseller_price: 0 }).expect(200);
+  assert.equal(await settleStock(t.pool, bot), 1); assert.equal(await settleStock(t.pool, bot), 0);
+  assert.deepEqual((await t.card(back.id)).plans.map(pl => [pl.id === week, pl.stock]).slice(0, 1), [[true, 2]]);
+  assert.deepEqual(await t.plansOf(back.id), [week]);
+  assert.deepEqual((await t.as.get(`${t.base}/ctl/own/plans/${week}/history`).expect(200)).body.keys.map(k => [k.key, k.sold]), [['W-2', false], ['W-3', false], ['W-1', true]]);
+  assert.match(await t.buy(week), /<code>W-2<\/code>/); assert.equal(await t.orders(), 0);
+});
+
+test('two shop products with the same name: nothing is guessed, the old product goes on selling by itself until its owner moves the keys', async () => {
+  const t = await xyz();
+  await t.addKeys(t.week, ['W-1']).expect(201);
+  await t.remove();
+  const twins = [];
+  for (let i = 0; i < 2; i++) twins.push((await write(t.agent, 'post', '/api/admin/products', { name: 'XYZ', plans: [{ label: '7 Days', price: '2.00' }] }).expect(201)).body.plans[0].id);
+  for (const id of twins) await t.as.post(`${t.base}/ctl/plans/${id}`, { price: 80, reseller_price: 0 }).expect(200);
+  assert.equal((await t.card(t.pid)).plans[0].stock, 1);
+  assert.deepEqual((await t.as.post(`${t.base}/ctl/own/plans/${t.week}/move`, { to: twins[1] }).expect(200)).body, { moved: 1 });
+  assert.equal(await t.card(t.pid), undefined);
+});
+
+test('migration 083 names the plans of keys that were lost before it, from the bot\'s own log, and leaves an unclear one alone', async () => {
+  const t = await xyz();
+  await t.addKeys(t.week, ['W-1', 'W-2']).expect(201); await t.addKeys(t.day, ['D-1']).expect(201);
+  await t.remove();
+  await t.pool.query('DROP TABLE bot_kept_plans'); await t.pool.query('ALTER TABLE bot_direct_plans DROP COLUMN gone');
+  await t.pool.query("UPDATE bot_events SET line='1 key(s) added to your own stock: XYZ' WHERE line LIKE '1 key(s) added%'");
+  await t.pool.query(readFileSync(new URL('../src/db/migrations/083_kept_stock.sql', import.meta.url), 'utf8'));
+  const rows = (await t.pool.query('SELECT plan_id,product_name,label,custom FROM bot_kept_plans')).rows;
+  assert.deepEqual(rows, [{ plan_id: t.week, product_name: 'XYZ', label: '7 Days', custom: false }]);
+  const list = (await t.as.get(`${t.base}/ctl/products`).expect(200)).body.products.filter(p => p.name === 'XYZ');
+  assert.deepEqual(list.map(p => p.plans.map(pl => [pl.duration, pl.price, pl.stock])), [[['7 Days', 70, 2]]]);
+  assert.deepEqual((await own(t)).stray.map(s => [s.id, s.stock]), [[t.day, 1]]);
+  // The id made up for a product nobody knows works on every route of the page.
+  await t.as.post(`${t.base}/ctl/products/${list[0].pid}/flags`, { hidden: true }).expect(200);
+});
+
+test('a bot on the real admin shop: a product that shop drops is sold from own keys, one it only switches off stays under maintenance', async () => {
+  const t = await xyz();
+  await t.pool.query("UPDATE hosted_bots SET direct_api=true,settings=settings||'{\"real_api_key\":\"token\"}'::jsonb WHERE id=$1", [t.bot.id]);
+  await saveUpstream(t.pool, { url: 'https://provider.example/api/v1', token: 'test-provider-key' });
+  const bot = (await t.pool.query('SELECT * FROM hosted_bots WHERE id=$1', [t.bot.id])).rows[0];
+  const item = (id, name, more = {}) => ({ product_id: id, product_name: name, duration: '7 Days', price_usd: 2, price: 2, ...more });
+  const load = products => loadDirect(t.pool, async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { products } }) }), bot);
+  await load([item(1, 'Real A'), item(2, 'Real B')]);
+  const a = (await t.pool.query("SELECT pl.id,pl.product_id FROM bot_direct_plans pl JOIN bot_direct_products p ON p.id=pl.product_id WHERE p.name='Real A'")).rows[0];
+  await t.as.post(`${t.base}/ctl/plans/${a.id}`, { price: 90, reseller_price: 0 }).expect(200);
+  await t.addKeys(a.id, ['A-1']).expect(201);
+  await load([item(1, 'Real A', { disable: true }), item(2, 'Real B')]);
+  assert.deepEqual([(await t.card(a.product_id)).maintenance, (await t.card(a.product_id)).left], [true, undefined]);
+  await load([item(2, 'Real B')]);
+  assert.deepEqual([(await t.card(a.product_id)).maintenance, (await t.card(a.product_id)).left], [false, true]);
+  assert.match(await t.buy(a.id), /<code>A-1<\/code>/);
+  await load([item(1, 'Real A'), item(2, 'Real B')]);
+  assert.deepEqual([(await t.card(a.product_id)).left, (await t.card(a.product_id)).plans[0].price], [undefined, 90]);
 });

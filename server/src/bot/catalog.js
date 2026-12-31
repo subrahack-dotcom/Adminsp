@@ -31,7 +31,9 @@ export const shownColor = flags => String(flags?.color ?? '') || 'blue';
 const fullLine = layout => layout === 'full';
 
 // The products this bot shows: the seller's catalogue, limited to plans the seller priced in Manage My Shop. `ref` is set on a plan that is ordered straight from the real admin shop.
-export async function botCatalog(pool, bot, user) {
+// A plan that lives on own stock after it left the shop is not shown once its keys are gone (kept-stock.js); `ended` keeps it in, for the purchase
+// step, which must answer a customer who was just paying for the last key.
+export async function botCatalog(pool, bot, user, { ended = false } = {}) {
   const catalog = await shopCatalog(pool, bot);
   const prices = new Map((await pool.query('SELECT * FROM bot_plan_prices WHERE bot_id=$1', [bot.id])).rows.map(r => [r.plan_id, r]));
   const flags = new Map((await pool.query('SELECT * FROM bot_products WHERE bot_id=$1', [bot.id])).rows.map(r => [r.product_id, r]));
@@ -48,13 +50,13 @@ export async function botCatalog(pool, bot, user) {
   const layout = productsLayout(bot);
   const has = p => flags.has(p.id) || loaded.has(p.id) || p.plans.some(pl => Number(prices.get(pl.id)?.price_paise ?? 0) > 0);
   // A product its bot owner hid is not on the list at all, so it can be neither seen nor bought, whatever its price or maintenance state.
-  return catalog.filter(p => !flags.get(p.id)?.hidden).map(p => {
+  return catalog.filter(p => !flags.get(p.id)?.hidden).map(p => ended ? p : { ...p, plans: p.plans.filter(pl => !(pl.ends && pl.stock === 0)) }).map(p => {
     const f = flags.get(p.id);
     const plans = p.plans.map(pl => ({ floor: floorPaise(pl, rate), id: pl.id, label: pl.label, guild: Boolean(pl.guild), ref: pl.ref ?? '', own: Boolean(pl.own), ...(pl.own ? { stock: pl.stock } : {}), paise: sale(pl, floorPaise(pl, rate)) })).filter(pl => pl.paise > 0);
     // Off in the main shop counts as maintenance here, whatever the bot owner's own switch says.
     const maintenance = Boolean(p.disabled || f?.maintenance);
     const shown = { id: p.id, name: shownName(f, p), color: shownColor(f), emoji: f?.emoji_id ?? '', maintenance };
-    return { ...shown, known: has(p), full: fullLine(layout), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };
+    return { ...shown, known: has(p) && !p.left, full: fullLine(layout), available: !(maintenance || f?.stock_out || soldOut(plans)), plans };
   }).filter(p => p.plans.length || (p.maintenance && p.known))   // a product of this bot that is under maintenance stays on the list (red button)
     .map(({ known, ...p }) => p);
 }
@@ -73,9 +75,9 @@ export function productRows(list) {
 }
 
 // One plan of this bot as this customer sees it, or null when it is not on sale to them.
-export async function findPlan(pool, bot, user, planId) {
+export async function findPlan(pool, bot, user, planId, options) {
   if (!/^[0-9a-f-]{36}$/.test(String(planId))) return null;
-  for (const product of await botCatalog(pool, bot, user)) {
+  for (const product of await botCatalog(pool, bot, user, options)) {
     const plan = product.plans.find(p => p.id === planId);
     // One own-stock plan with no key left is out of stock even while the product's other plans still sell.
     if (plan) return { product: plan.own && plan.stock === 0 ? { ...product, available: false } : product, plan };

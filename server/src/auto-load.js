@@ -3,7 +3,7 @@ import { syncCatalog, upstreamConfig } from './upstream.js';
 import { BANTI, bantiConfig, bantiConnected, bantiSync } from './banti.js';
 import { NOTICE, systemNotice } from './notices.js';
 import { publicSettings, readSettings } from './settings.js';
-import { costRupees, logEvent, shopCatalog, toPaise } from './routes/bot-shop.js';
+import { costRupees, logEvent, settleStock, shopCatalog, toPaise } from './routes/bot-shop.js';
 import { directOn, loadDirect } from './bot/direct.js';
 import { syncPrices } from './bot/plan-margins.js';
 
@@ -103,7 +103,7 @@ export async function refreshBot(pool, fetcher, bot, settings) {
     const seen = new Set((await client.query('SELECT product_id FROM bot_seen_products WHERE bot_id=$1', [bot.id])).rows.map(r => r.product_id));
     const unseen = catalog.filter(p => !seen.has(p.id));
     for (const p of unseen) await client.query('INSERT INTO bot_seen_products(bot_id,product_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [bot.id, p.id]);
-    const added = seen.size ? unseen.filter(p => !p.plans.some(pl => Number(prices.get(pl.id)?.price_paise) > 0)) : [];
+    const added = seen.size ? unseen.filter(p => !p.plans.some(pl => !pl.own && Number(prices.get(pl.id)?.price_paise) > 0)) : [];
     for (const p of added) await client.query(`INSERT INTO bot_products(bot_id,product_id,hidden,is_new) VALUES ($1,$2,true,true)
       ON CONFLICT(bot_id,product_id) DO UPDATE SET hidden=true,is_new=true`, [bot.id, p.id]);
     const fresh = added.map(p => p.name);
@@ -129,6 +129,9 @@ export async function runAutoLoad(pool, fetcher = fetch) {
   for (const bot of (await pool.query('SELECT * FROM hosted_bots WHERE expires_at>now() ORDER BY created_at,id')).rows) {
     try { const r = await refreshBot(pool, fetcher, bot, settings); if (r.changes.length || r.fresh.length) bots++; }
     catch (error) { failed++; console.warn(`Automatic load: bot ${bot.id} failed:`, error?.message ?? error); }
+    // Keys whose plan came back under a new id join it by themselves (bot/kept-stock.js), for every bot, with or without an API key.
+    try { await settleStock(pool, bot); }
+    catch (error) { failed++; console.warn(`Automatic load: saved keys of bot ${bot.id} failed:`, error?.message ?? error); }
   }
   return `${moved} supplier price(s) changed, ${added} product(s) added, ${bots} bot(s) told, ${failed} problem(s)`;
 }

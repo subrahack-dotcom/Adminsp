@@ -4,11 +4,13 @@
 // per-product switches (bot_products) are saved under those ids and are never removed by a delete, so they fit again by themselves.
 // Products made by hand ("stock") have nothing to load again and are not remembered.
 import { randomUUID } from 'node:crypto';
+import { keepPlanNames, keepProductNames } from './bot/kept-stock.js';
 
 const FROM_SUPPLIER = "p.source<>'stock' AND p.source_ref<>''";
 /** Before plans are deleted: remembers each one's id and margins. */
 export async function rememberPlans(client, planIds) {
   if (!planIds.length) return;
+  await keepPlanNames(client, planIds);   // bot owners with keys of their own on these plans keep selling them
   await client.query(`INSERT INTO deleted_plans(source,source_ref,source_plan_id,plan_id,margins)
     SELECT DISTINCT ON (p.source,p.source_ref,pl.source_plan_id) p.source,p.source_ref,pl.source_plan_id,pl.id,pl.margins
       FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE pl.id = ANY($1::uuid[]) AND ${FROM_SUPPLIER} AND pl.source_plan_id<>''
@@ -17,6 +19,7 @@ export async function rememberPlans(client, planIds) {
 /** Before products are deleted: remembers each one's id and margins, and those of its plans. */
 export async function rememberProducts(client, ids) {
   if (!ids.length) return;
+  await keepProductNames(client, ids);
   await client.query(`INSERT INTO deleted_products(source,source_ref,product_id,margins)
     SELECT DISTINCT ON (p.source,p.source_ref) p.source,p.source_ref,p.id,p.margins FROM products p WHERE p.id = ANY($1::uuid[]) AND ${FROM_SUPPLIER}
     ON CONFLICT(source,source_ref) DO UPDATE SET product_id=EXCLUDED.product_id,margins=EXCLUDED.margins,deleted_at=now()`, [ids]);

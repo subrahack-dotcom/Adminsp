@@ -1,7 +1,7 @@
 import { Ic } from "@/components/icon";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { SaveSwitches, Toggle, sendTogether, useAdmin, useAdminQuery, useSwitches } from "@/components/admin/core";
-import { OwnStock, YourStockBox } from "./bot-own-stock";
+import { MoveKeysBox, OwnStock, YourStockBox } from "./bot-own-stock";
 import { PricePresets } from "./bot-price-presets";
 import { em, Ei } from "./emoji";
 import { Busy, EmptyBox, LoadError, Loading, PriceMoveTag, priceText, rupee, useShopAction } from "./shared";
@@ -9,20 +9,24 @@ import { EmojiPickButton } from "./bot-emojis";
 import { LoadBox } from "./bot-load";
 import { UserDetailsPage } from "./bot-user-details";
 import { boxForPrice, boxForTypedPrice, marginBox, planPrice, priceBox, priceBoxValue, readBox, type PlanBox } from "@/lib/bot-margins";
+import { planProblem, typedPrice } from "@/lib/own-stock";
 import type { Margin } from "@/lib/margins";
 import { DESIGN_COLORS } from "@/lib/bot-design";
 
 // margin / reseller_margin come from a server that prices a bot by margin, for every plan with a cost; an older server sends none and the margin is worked out from the price.
-type ShopPlan = { id: string; duration: string; price: number; reseller_price: number; visible: boolean; cost: number; sold: number; stock?: number; default_reseller?: number; change?: string; margin?: Margin | null; reseller_margin?: Margin | null };
+// own: sold only from the bot owner's own keys, at a plain price: custom = a plan they added to a shop product, left = the shop no longer has it.
+type ShopPlan = { own?: boolean; custom?: boolean; left?: boolean; id: string; duration: string; price: number; reseller_price: number; visible: boolean; cost: number; sold: number; stock?: number; default_reseller?: number; change?: string; margin?: Margin | null; reseller_margin?: Margin | null };
 type PlanDraft = [PlanBox, PlanBox];
 type Drafts = Record<string, PlanDraft>;
 // fresh: new from the shop, put into the bot hidden until its owner shows it.
 // name is what the bot shows; shop_name is the shop's own name and color the button color (both from a server that knows product_look).
-type ShopProduct = { pid: string; name: string; shop_name?: string; color?: string; own?: boolean; fresh?: boolean; change?: string; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; hidden?: boolean; plans: ShopPlan[] };
+// left: the shop no longer has the product; it is sold from own stock alone.
+type ShopProduct = { pid: string; name: string; shop_name?: string; color?: string; own?: boolean; left?: boolean; fresh?: boolean; change?: string; emoji_id: string; disabled: boolean; maintenance: boolean; stock_out: boolean; hidden?: boolean; plans: ShopPlan[] };
 // key_history comes from a server that knows "Your stock"; an older server sends none and the button stays away.
 // product_look comes from a server that lets the owner rename and recolor a product in their bot; an older server sends none and the boxes stay away.
 type ProductLook = { max_name: number; colors: string[] };
-type Products = { key_history?: boolean; product_look?: ProductLook; products: ShopProduct[] };
+// own_plans comes from a server that takes a plan of the owner's own on a shop product; an older server sends none and the form stays away.
+type Products = { key_history?: boolean; own_plans?: boolean; product_look?: ProductLook; products: ShopProduct[] };
 type Category = { id: string; name: string; emoji_id: string; pids: string[]; count: number };
 type Categories = { mode: boolean; max: number; other: { name: string; emoji_id: string }; products: { pid: string; name: string; visible: boolean }[]; categories: Category[] };
 type BotUser = { user_id: string; name: string; username: string; wallet_inr: number; is_reseller: boolean; is_banned: boolean; phone?: string };
@@ -54,7 +58,7 @@ function WaitingOrders({ base }: { base: string }) {
   </div>;
 }
 /** A plan from the shop is priced by margin: the owner's cost + a margin in rupees. The owner's own products have no cost and take a plain price. */
-const byMargin = (p: ShopProduct, x: ShopPlan) => !p.own && x.cost > 0;
+const byMargin = (p: ShopProduct, x: ShopPlan) => !p.own && !x.own && x.cost > 0;
 const saved = (p: ShopProduct, x: ShopPlan): PlanDraft => (byMargin(p, x) ? [marginBox(x.margin, x.price, x.cost), marginBox(x.reseller_margin, x.reseller_price, x.cost)] : [priceBox(x.price), priceBox(x.reseller_price)]);
 const same = (a: PlanDraft, b: PlanDraft) => JSON.stringify(a) === JSON.stringify(b);
 const money = (rupees: number) => +rupees.toFixed(2);
@@ -78,8 +82,28 @@ function MarginCell({ title, label, cost, box, empty, onChange }: { title: strin
 }
 type CardProps = {
   base: string; product: ShopProduct; open: boolean; onToggle: (pid: string, open: boolean) => void; stockOn: boolean;
-  draft: Drafts; setDraft: Dispatch<SetStateAction<Drafts>>; look?: ProductLook | undefined;
+  draft: Drafts; setDraft: Dispatch<SetStateAction<Drafts>>; look?: ProductLook | undefined; ownPlans: boolean;
 };
+/** A plan of the owner's own on a product from the shop: a plain price, sold only from the keys they upload. */
+function OwnPlanForm({ base, product: p }: { base: string; product: ShopProduct }) {
+  const { call, toast } = useAdmin();
+  const { act, busy } = useShopAction();
+  const [add, setAdd] = useState({ label: "", price: "", reseller: "" });
+  async function addPlan() {
+    const problem = planProblem(add.label, add.price, add.reseller) ?? (p.plans.some((x) => norm(x.duration.trim()) === norm(add.label.trim())) ? "This product already has a plan with this name" : null);
+    if (problem) return toast(problem, "bad");
+    if (await act("own-plan", () => call("POST", `${base}/ctl/products/${p.pid}/plans`, { body: { label: add.label.trim(), price: typedPrice(add.price), reseller_price: typedPrice(add.reseller) } }), "Plan added. Now add its keys.")) setAdd({ label: "", price: "", reseller: "" });
+  }
+  return <div data-testid="own-plan-form" style={{ paddingTop: 14, borderTop: "1px solid var(--line)" }}>
+    <span className="lbl" style={{ marginTop: 0 }}>Add your own plan</span>
+    <div className="note" style={{ marginBottom: 8 }}>This plan is sold only from <b>your own stock</b>, never from the shop. Add its keys with <b>Your stock</b> after you add the plan.</div>
+    <input className="tx" style={{ height: 38 }} placeholder="Plan name, like 3 Days" aria-label={`Own plan name for ${p.name}`} maxLength={60} autoComplete="off" value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })} />
+    <div className="row" style={{ marginTop: 6, gap: 6 }}>
+      <input className="tx" {...numInput} style={{ height: 38 }} placeholder="User ₹" aria-label={`Own plan user price for ${p.name}`} value={add.price} onChange={(e) => setAdd({ ...add, price: e.target.value })} />
+      <input className="tx" {...numInput} style={{ height: 38 }} placeholder="Reseller ₹" aria-label={`Own plan reseller price for ${p.name}`} value={add.reseller} onChange={(e) => setAdd({ ...add, reseller: e.target.value })} />
+      <button className="ib g" style={{ flex: "none", height: 38, padding: "0 12px" }} disabled={busy !== null} onClick={() => void addPlan()}><Busy on={busy === "own-plan"}>Add plan</Busy></button></div>
+  </div>;
+}
 /** The inside of an open product: built only while the product is open, so a long list stays light. */
 /** The owner's own name and button color for a product, in their bot only. The shop's product is not changed, so loading products,
  *  margins and orders work the same under any name. An empty name puts the shop's name back. */
@@ -106,7 +130,7 @@ function ProductLookBox({ base, product: p, look }: { base: string; product: Sho
     <div className="note" style={{ marginTop: 6 }}>{color === "yellow" ? "Telegram has no yellow button, so a yellow dot is shown before the name. " : ""}A product under maintenance is always red.</div>
   </div>;
 }
-function ProductBody({ base, product: p, draft, setDraft, stockOn, look }: Pick<CardProps, "base" | "product" | "draft" | "setDraft" | "stockOn" | "look">) {
+function ProductBody({ base, product: p, draft, setDraft, stockOn, look, ownPlans }: Pick<CardProps, "base" | "product" | "draft" | "setDraft" | "stockOn" | "look" | "ownPlans">) {
   const { call, toast, openModal } = useAdmin();
   const { act, busy } = useShopAction();
   const [emoji, setEmoji] = useState(showEmoji(p.emoji_id));
@@ -138,11 +162,12 @@ function ProductBody({ base, product: p, draft, setDraft, stockOn, look }: Pick<
   return <div className="pbody">
     {p.fresh ? <div className="note pnew">{em("🆕")} <b>New from the shop.</b> Set your margin or selling price below and save, then tap <b>Hidden</b> to show it in your bot.</div>
       : p.hidden ? <div className="note">{em("🙈")} This product is hidden: customers do not see it in your bot. Its prices are kept. Tap Hidden to show it again.</div> : null}
+    {p.left ? <div className="note">{em("📦")} The main shop no longer has this product. Your bot sells it only from <b>your own stock</b>. A plan with no key left is not shown to customers until you add keys.</div> : null}
     {p.disabled ? <div className="note">{em("🛠")} This product is switched off in the main shop, so your bot shows it as under maintenance until it is back.</div> : null}
     <div className="pflags">{p.disabled ? null : flag("maintenance", p.maintenance, "🛠 Maintenance ON", "🛠 Maintenance off")}{flag("stock_out", p.stock_out, "📭 Out of stock", "📦 In stock")}{typeof p.hidden === "boolean" ? flag("hidden", p.hidden, "🙈 Hidden", "👁 Hide") : null}</div>
     <div>{p.plans.map((x) => { const d = draft[x.id] ?? saved(p, x), name = `${p.name} ${x.duration}`; return <div className="plan" key={x.id}>
-      <div className="plan-h"><b>{x.duration}</b><span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "Live" : "Hidden"}</span>{x.change ? <PriceMoveTag change={x.change} /> : null}</div>
-      <div className="note">{p.own ? `${x.stock ?? 0} in stock · ` : <>Your cost <b data-testid="original-price" aria-label={`${name} original price`} style={{ color: "var(--warn)" }}>{rupee(x.cost)}</b> · </>}sold {x.sold}{(x.default_reseller ?? 0) > 0 ? ` · default reseller ${rupee(x.default_reseller ?? 0)}` : ""}</div>
+      <div className="plan-h"><b>{x.duration}</b><span className={`tag ${x.visible ? "g" : "r"}`}>{x.visible ? "Live" : "Hidden"}</span>{x.custom ? <span className="tag p">Own stock only</span> : x.left ? <span className="tag p">Left main shop</span> : null}{x.change ? <PriceMoveTag change={x.change} /> : null}</div>
+      <div className="note">{p.own || x.own ? `${x.stock ?? 0} in stock · ` : <>Your cost <b data-testid="original-price" aria-label={`${name} original price`} style={{ color: "var(--warn)" }}>{rupee(x.cost)}</b> · </>}sold {x.sold}{(x.default_reseller ?? 0) > 0 ? ` · default reseller ${rupee(x.default_reseller ?? 0)}` : ""}</div>
       <div className="mrow">{byMargin(p, x) ? <>
         <MarginCell title="User margin" label={`${name} user margin`} cost={x.cost} box={d[0]} empty="Not on sale" onChange={(next) => set(x, 0, next)} />
         <MarginCell title="Reseller margin" label={`${name} reseller margin`} cost={x.cost} box={d[1]} empty="Same as user price" onChange={(next) => set(x, 1, next)} /></> : <>
@@ -150,9 +175,13 @@ function ProductBody({ base, product: p, draft, setDraft, stockOn, look }: Pick<
         <PlanCell title="Reseller price" label={`${name} reseller price`} lead="₹" value={d[1].value} onChange={(value) => set(x, 1, { ...d[1], value })}><span className="mcell-p">{d[1].value.trim() ? "What a reseller pays" : "Same as user price"}</span></PlanCell></>}</div>
       {/* Your stock: on every plan that delivers a key, the owner's own or the shop's. */}
       {stockOn && typeof x.stock === "number" ? <button className={x.stock ? "ib g" : "ib"} style={{ marginTop: 10, fontSize: 12 }} aria-label={`Your stock for ${name}`}
-        onClick={() => openModal(<YourStockBox base={base} product={{ id: p.pid, name: p.name, plans: [] }} plan={{ id: x.id, label: x.duration, price: x.price, stock: x.stock ?? 0, sold: x.sold }} own={Boolean(p.own)} />)}>{em("📦")} Your stock · {x.stock}</button> : null}
+        onClick={() => openModal(<YourStockBox base={base} product={{ id: p.pid, name: p.name, plans: [] }} plan={{ id: x.id, label: x.duration, price: x.price, stock: x.stock ?? 0, sold: x.sold }} own={Boolean(p.own || x.own)} />)}>{em("📦")} Your stock · {x.stock}</button> : null}
+      {x.custom || x.left ? <div className="row" style={{ marginTop: 6, gap: 6 }}>
+        {x.left && x.stock ? <button className="ib" style={{ height: 34 }} aria-label={`Move keys of ${name}`} onClick={() => openModal(<MoveKeysBox base={base} from={{ id: x.id, product: p.shop_name ?? p.name, label: x.duration, stock: x.stock ?? 0 }} />)}>Move keys</button> : null}
+        <button className="ib r" style={{ height: 34 }} aria-label={`Remove plan ${name}`} disabled={busy !== null} onClick={() => { if (window.confirm(`Remove the plan "${x.duration}" from your bot?${x.stock ? ` Its ${x.stock} unsold key${x.stock === 1 ? "" : "s"} will be deleted too.` : ""} Keys already delivered stay with the customers.`)) void act(`del-${x.id}`, () => call("DELETE", `${base}/ctl/own/plans/${x.id}`), "Plan removed"); }}><Busy on={busy === `del-${x.id}`}>Remove plan</Busy></button></div> : null}
     </div>; })}</div>
     <button className="btn" style={{ marginTop: 4 }} disabled={busy !== null} onClick={() => void savePrices()}><Busy on={busy === "prices"}>{em("💾")} {margins ? "Save margins" : "Save prices"}{dirty ? <> <b>•</b></> : null}</Busy></button>
+    {ownPlans && (!p.own || p.left) ? <OwnPlanForm base={base} product={p} /> : null}
     {look ? <ProductLookBox base={base} product={p} look={look} /> : null}
     <div className="pemoji"><input className="tx" placeholder="An emoji, or tap the star" aria-label={`Emoji for ${p.name}`} value={emoji} autoComplete="off" onChange={(e) => setEmoji(e.target.value)} />
       <EmojiPickButton base={base} onPick={(e) => setEmoji(e.id)} />
@@ -160,15 +189,15 @@ function ProductBody({ base, product: p, draft, setDraft, stockOn, look }: Pick<
   </div>;
 }
 // A card is drawn again only when its own product, its open state or one of its own typed boxes changed: typing in one product leaves the rest alone.
-const ProductCard = memo(function ProductCard({ base, product: p, open: shown, onToggle, draft, setDraft, stockOn, look }: CardProps) {
+const ProductCard = memo(function ProductCard({ base, product: p, open: shown, onToggle, draft, setDraft, stockOn, look, ownPlans }: CardProps) {
   const live = p.plans.filter((x) => x.visible).length, hidden = p.plans.length - live;
   return <details className="card pcard" style={{ padding: 0 }} open={shown}>
     <summary aria-expanded={shown} onClick={(e) => { e.preventDefault(); onToggle(p.pid, !shown); }}>
-      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b>{p.fresh ? <> <span className="tag g">New</span></> : null}{p.own ? <> <span className="tag p">My own</span></> : null}{p.change ? <> <PriceMoveTag change={p.change} /></> : null}<span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.hidden ? em(" · 🙈 hidden from bot") : ""}{p.maintenance ? em(" · 🛠 maintenance") : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}{p.shop_name && p.shop_name !== p.name ? ` · shop name ${p.shop_name}` : ""}</span></span>
+      <span style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{p.name}</b>{p.fresh ? <> <span className="tag g">New</span></> : null}{p.own ? <> <span className="tag p">{p.left ? "Left main shop" : "My own"}</span></> : null}{p.change ? <> <PriceMoveTag change={p.change} /></> : null}<span className="note" style={{ display: "block" }}>{p.plans.length} plan{p.plans.length === 1 ? "" : "s"} · {live} live{hidden ? ` · ${hidden} hidden` : ""}{p.hidden ? em(" · 🙈 hidden from bot") : ""}{p.maintenance ? em(" · 🛠 maintenance") : ""}{p.stock_out ? em(" · 📭 out of stock") : ""}{p.shop_name && p.shop_name !== p.name ? ` · shop name ${p.shop_name}` : ""}</span></span>
       <span className="note">▾</span></summary>
-    {shown ? <ProductBody base={base} product={p} draft={draft} setDraft={setDraft} stockOn={stockOn} look={look} /> : null}
+    {shown ? <ProductBody base={base} product={p} draft={draft} setDraft={setDraft} stockOn={stockOn} look={look} ownPlans={ownPlans} /> : null}
   </details>;
-}, (a, b) => a.base === b.base && a.product === b.product && a.open === b.open && a.stockOn === b.stockOn && a.look === b.look && a.onToggle === b.onToggle
+}, (a, b) => a.base === b.base && a.product === b.product && a.open === b.open && a.stockOn === b.stockOn && a.look === b.look && a.ownPlans === b.ownPlans && a.onToggle === b.onToggle
   && a.product.plans.every((x) => a.draft[x.id] === b.draft[x.id]));
 export function ProductsTab({ base }: { base: string }) {
   const q = useAdminQuery<Products>(`${base}/ctl/products`);
@@ -215,7 +244,7 @@ export function ProductsTab({ base }: { base: string }) {
     <OwnStock base={base} />
     <div className="sec">All products in your bot</div>
     <div className="inp" style={{ marginBottom: 12 }}><input placeholder="Search product or plan…" aria-label="Search product or plan" autoComplete="off" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
-    <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} stockOn={q.data?.key_history === true} look={q.data?.product_look} open={open.has(p.pid)} draft={draft} setDraft={setDraft} onToggle={onToggle} />)
+    <div>{rows.length ? rows.map((p) => <ProductCard key={p.pid} base={base} product={p} stockOn={q.data?.key_history === true} look={q.data?.product_look} ownPlans={q.data?.own_plans === true} open={open.has(p.pid)} draft={draft} setDraft={setDraft} onToggle={onToggle} />)
       : all.length ? <EmptyBox title="No product found">Try a different word.</EmptyBox> : <EmptyBox title="No products yet">The shop has no products for you right now.</EmptyBox>}</div>
   </>;
 }
