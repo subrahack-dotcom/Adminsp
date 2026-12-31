@@ -1,9 +1,9 @@
 import { ThemeToggle } from "./theme-toggle";
 import { formText } from "@/lib/json";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { lazy, Suspense, useState, type FormEvent } from "react";
-import { Ban, Eye, EyeOff, LifeBuoy, Lock, LogIn, ShieldCheck, User, Wrench } from "lucide-react";
+import { Ban, Eye, EyeOff, LifeBuoy, Lock, LogIn, Plug, ShieldCheck, User, Wrench } from "lucide-react";
 import { CodeRain } from "@/components/fx";
 import { BrandMark } from "@/components/shell";
 import { unlockAdmin } from "@/lib/admin-auth.functions";
@@ -15,7 +15,7 @@ const GuestComplaint = lazy(() => import("./guest-complaint"));
 // mode "maintenance" is the admin-only sign-in at /maintenance; "closed" shows the maintenance notice instead of the form.
 export type LoginMode = "normal" | "maintenance" | "closed";
 
-export function LoginPage({ mode, message }: { mode: LoginMode; message: string }) {
+export function LoginPage({ mode, message, connected = true }: { mode: LoginMode; message: string; connected?: boolean }) {
   const [showPassword, setShowPassword] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -105,6 +105,16 @@ export function LoginPage({ mode, message }: { mode: LoginMode; message: string 
         <BrandMark />
         <h1>Admin Shops</h1>
         <p>{mode === "maintenance" ? "Maintenance is on. Only the admin can sign in here." : step === "code" ? "Enter the 6-digit code from your authenticator app." : step === "password" ? "Sign in to your dashboard." : ""}</p>
+        {connected ? null : (
+          <div className="login-note login-sample" role="status" data-testid="not-connected">
+            <h2><Plug aria-hidden="true" /> Not connected yet</h2>
+            <p>Sign-in starts working once your shop server is connected. Until then you can look around with made-up data.</p>
+            <div>
+              <Link className="btn sm" to="/dashboard" search={{ sample: "admin" }}>Admin sample</Link>
+              <Link className="btn sm ghost" to="/dashboard" search={{ sample: "seller" }}>Seller sample</Link>
+            </div>
+          </div>
+        )}
         {mode === "closed" ? (
           <div className="login-note" role="status" data-testid="maintenance-notice">
             <h2><Wrench aria-hidden="true" /> Under maintenance</h2>

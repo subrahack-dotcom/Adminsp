@@ -148,6 +148,9 @@
   --glow-soft: 0 0 26px -10px color-mix(in oklab, var(--acc) 55%, transparent);
   --cut: 4px 16px 4px 16px;
   --aqua: oklch(0.56 0.12 215);
+  /* Behind a premium emoji, the same in both looks: every part is deep enough for a white emoji, and the edge outlines a dark one. */
+  --emoji-tile: linear-gradient(135deg, oklch(0.5 0.11 205), oklch(0.42 0.2 285) 48%, oklch(0.52 0.22 350));
+  --emoji-edge: oklch(1 0 0 / 92%);
   /* Card face and its lit top edge; the page backdrop (colour blooms) and grid lines drawn by src/styles/cyber.css. */
   --face: linear-gradient(160deg, color-mix(in oklab, var(--card) 92%, var(--acc)), var(--card) 42%, color-mix(in oklab, var(--card) 86%, var(--bg)));
   --edge: oklch(1 0 0 / 5%);

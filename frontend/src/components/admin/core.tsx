@@ -6,6 +6,8 @@ import { Ban, Box, CircleCheck, ClipboardList, Clock3, Coins, CreditCard, FileTe
 import { PAGE_ICONS } from "./page-icons";
 import { PageIcon } from "@/components/icon";
 import { adminApi, portalApi } from "@/lib/admin-auth.functions";
+import type { SampleView } from "@/lib/sample";
+import { sampleApi } from "@/lib/sample.functions";
 import { inFlight } from "@/lib/live";
 import { isRecord } from "@/lib/json";
 
@@ -47,16 +49,19 @@ export function AdminProvider(props: {
   connected: boolean;
   role: string;
   portal?: boolean;
+  /** Reads made-up data instead of the shop server and saves nothing. */
+  sample?: SampleView | null;
   go: (page: string) => void;
   children: ReactNode;
 }) {
   const sendAdmin = useServerFn(adminApi);
   const sendPortal = useServerFn(portalApi);
+  const sendSample = useServerFn(sampleApi);
   const navigate = useNavigate();
   const [toastState, setToastState] = useState<{ message: string; kind: "ok" | "bad" | ""; on: boolean }>({ message: "", kind: "", on: false });
   const [modal, setModal] = useState<ReactNode>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const portal = props.portal ?? false;
+  const portal = props.portal ?? false, sample = props.sample ?? null;
 
   const toast = useCallback((message: string, kind?: "ok" | "bad") => {
     setToastState({ message, kind: kind ?? "", on: true });
@@ -68,7 +73,8 @@ export function AdminProvider(props: {
       const send = portal ? sendPortal : sendAdmin;
       const write = method !== "GET";
       if (write) inFlight.count += 1;
-      const result = await send({ data: { method, path, ...(options?.query ? { query: options.query } : {}), ...(options?.body !== undefined ? { body: options.body } : {}) } })
+      const data = { method, path, ...(options?.query ? { query: options.query } : {}), ...(options?.body !== undefined ? { body: options.body } : {}) };
+      const result = await (sample ? sendSample({ data: { ...data, view: sample } }) : send({ data }))
         .finally(() => { if (write) inFlight.count -= 1; });
       if (result.ok) {
         const parsed: T = JSON.parse(result.json);
@@ -78,7 +84,7 @@ export function AdminProvider(props: {
       if (result.status === 401) void navigate({ to: "/", replace: true });
       throw new ApiError(result.status, result.error);
     },
-    [portal, sendAdmin, sendPortal, navigate],
+    [portal, sample, sendAdmin, sendPortal, sendSample, navigate],
   );
   const open = modal !== null;
   useEffect(() => {
@@ -179,7 +185,7 @@ export function Ei({ n }: { n: IconName; p?: boolean }) {
 /** Every admin screen: its name in the menu and on the page, and one line on what it is for. */
 export const ADMIN_PAGES: Record<PageId, { title: string; text: string }> = {
   "a-home": { title: "Home", text: "" },
-  "a-prod": { title: "Products", text: "What your shop sells: switch products on or off and add keys of your own (Your stock) to any product." },
+  "a-prod": { title: "Products", text: "What your shop sells: hide products from the shop and add keys of your own (Your stock) to any product." },
   "a-price": { title: "Pricing", text: "Selling price = supplier price + your margin. A load never changes a margin." },
   "a-src": { title: "Suppliers", text: "Where products and their prices come from." },
   "a-keys": { title: "Orders and keys", text: "Orders waiting for you and every key sold." },

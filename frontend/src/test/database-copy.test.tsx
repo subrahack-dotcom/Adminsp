@@ -56,4 +56,21 @@ describe("Settings: database copy", () => {
     cleanup(); mocks.role = "manager";
     expect(show().container.innerHTML).toBe("");
   });
+  it("saved strings are used without typing, show only the address, and one can be changed by itself", async () => {
+    const saved = { from: "old.example/shop", to: "new.example/shop" };
+    mocks.call.mockImplementation((method: string, path: string) => Promise.resolve(
+      method === "GET" ? { job: null, saved } : method === "PUT" ? { saved: { ...saved, to: "third.example/shop" } } : path === "/db-copy/check" ? { sourceTables: 4, sourceBytes: 2048, targetTables: 0, from: saved.from, to: "third.example/shop" } : { job }));
+    show();
+    expect((await screen.findByTestId("saved-to")).textContent).toContain("new.example/shop");
+    fireEvent.click(screen.getByRole("button", { name: "Change Copy to" }));
+    fireEvent.change(screen.getByLabelText("Copy to"), { target: { value: TO } });
+    fireEvent.click(screen.getByRole("button", { name: /Save string/ }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("PUT", "/db-copy/strings", { body: { to: TO } }));
+    await waitFor(() => expect(screen.getByTestId("saved-to").textContent).toContain("third.example/shop"));
+    fireEvent.click(screen.getByRole("button", { name: "Copy all data" }));
+    await waitFor(() => expect(mocks.modal).not.toBeNull());
+    render(<>{mocks.modal}</>);
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("POST", "/db-copy/start", { body: { replace: false, expect: { from: "old.example/shop", to: "third.example/shop" } } }));
+  });
 });

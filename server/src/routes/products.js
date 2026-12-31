@@ -8,9 +8,12 @@ import { audit, idSchema, money, one, paged, pagination, text, toCents } from '.
 import { markTold } from '../shop-news.js';
 
 export const SOURCE_IDS = ['stock','upstream','bantibhaiya','haxxcker','license','apex','seller','elitehaxx','dolphin'];
-// The Products list and its "delete all" share one match: the search text ($1) and, when given, one key source ($2).
-const MATCH = '(strpos(lower(name),$1)>0 OR strpos(lower(badge),$1)>0) AND ($2::text IS NULL OR source=$2)';
+// The Products list and its "select all" share one match: the search text ($1), one key source ($2, when given) and only the products not in the shop ($3).
+const MATCH = '(strpos(lower(name),$1)>0 OR strpos(lower(badge),$1)>0) AND ($2::text IS NULL OR source=$2) AND ($3::boolean IS FALSE OR NOT active)';
 const sourceFilter = z.enum(SOURCE_IDS).optional();
+// The ticked products, or with all:true every product the search and the filters match.
+const picking = { ids: z.array(idSchema).min(1).max(5000).optional(), all: z.literal(true).optional(), q: z.string().trim().max(200).optional(), source: sourceFilter, hidden: z.literal(true).optional() };
+const pickedIds = async (client, input) => input.ids ?? (await client.query(`SELECT id FROM products WHERE ${MATCH}`, [(input.q ?? '').toLowerCase(), input.source ?? null, Boolean(input.hidden)])).rows.map(r => r.id);
 const planSchema = z.object({ id: idSchema.optional(), label: z.string().trim().min(1).max(60), price: money,
   resellerPrice: money.nullable().optional(), proPrice: money.nullable().optional(), sourcePlanId: z.string().trim().max(100).default('') }).strict();
 const fields = { name: text, badge: z.string().trim().max(60), source: z.enum(SOURCE_IDS), sourceRef: z.string().trim().max(100),
@@ -26,7 +29,8 @@ async function withPlans(db, products, owner = true) {
     FROM product_plans pl WHERE pl.product_id = ANY($1) ORDER BY pl.position,pl.cost_cents,pl.created_at`, [products.map(p => p.id)]);
   const plansOf = id => plans.rows.filter(pl => pl.product_id === id).map(pl => { if (owner) return pl; const { cost_cents, source_plan_id, margins, ...rest } = pl; return rest; });
   return products.map(p => ({ id: p.id, name: p.name, badge: p.badge, source: p.source, ...(owner ? { source_ref: p.source_ref } : {}), active: p.active,
-    reset_enabled: p.reset_enabled, created_at: p.created_at, plans: plansOf(p.id) }));
+    // Why it is not in the shop: the admin hid it, the supplier no longer offers it (hideGone), or it waits for the first default margin.
+    off: p.active ? null : p.gone_at ? 'supplier' : p.awaiting_margin ? 'margin' : 'admin', reset_enabled: p.reset_enabled, created_at: p.created_at, plans: plansOf(p.id) }));
 }
 async function savePlans(client, productId, plans) {
   const keep = plans.filter(p => p.id).map(p => p.id);
@@ -46,6 +50,14 @@ async function savePlans(client, productId, plans) {
   }
 }
 
+/**
+ * Owner's rule (2026-12-31): the admin hides products from the shop, and no Load, by hand or automatic, shows them again. Hidden by the admin is
+ * active=false with neither gone_at (the Load would show it when the supplier has it again) nor awaiting_margin (the first default margin would).
+ */
+const setShown = async (client, ids, show) => (await client.query(show
+  ? 'UPDATE products SET active=true,awaiting_margin=false,updated_at=now() WHERE id = ANY($1::uuid[]) AND NOT active RETURNING name'
+  : 'UPDATE products SET active=false,awaiting_margin=false,gone_at=NULL,updated_at=now() WHERE id = ANY($1::uuid[]) AND (active OR awaiting_margin OR gone_at IS NOT NULL) RETURNING name', [ids])).rows;
+
 async function deleteProducts(client, ids) {
   // A supplier product loaded again later comes back with its margins (deleted-products.js).
   await rememberProducts(client, ids);
@@ -60,9 +72,9 @@ export function productsRouter(pool) {
     const p = pagination(req.query);
     // source=<id> lists only the products of one key source (Parent shop, Bantibhaiya Shop, Own stock, ...).
     const source = sourceFilter.parse(req.query.source);
-    const filter = `WHERE ${MATCH}`, values = [p.q.toLowerCase(), source ?? null];
+    const filter = `WHERE ${MATCH}`, values = [p.q.toLowerCase(), source ?? null, req.query.hidden === 'yes'];
     const count = await pool.query(`SELECT count(*) AS total FROM products ${filter}`, values);
-    const result = await pool.query(`SELECT * FROM products ${filter} ORDER BY created_at DESC,id LIMIT $3 OFFSET $4`, [...values, p.limit, p.offset]);
+    const result = await pool.query(`SELECT * FROM products ${filter} ORDER BY created_at DESC,id LIMIT $4 OFFSET $5`, [...values, p.limit, p.offset]);
     res.json(paged(await withPlans(pool, result.rows, req.admin.role === 'admin'), count, p));
   });
   router.get('/:id', async (req, res) => res.json(await getProduct(idSchema.parse(req.params.id))));
@@ -84,8 +96,9 @@ export function productsRouter(pool) {
     const { silent, ...input } = z.object({ ...fields, silent: z.boolean() }).partial().strict().refine(v => Object.keys(v).some(k => k !== 'silent')).parse(req.body);
     await transaction(pool, async client => {
       const old = one(await client.query('SELECT * FROM products WHERE id=$1 FOR UPDATE', [id]));
-      await client.query('UPDATE products SET name=$2,badge=$3,source=$4,source_ref=$5,active=$6,reset_enabled=$7,awaiting_margin=awaiting_margin AND NOT $6,updated_at=now() WHERE id=$1',
-        [id, input.name ?? old.name, input.badge ?? old.badge, input.source ?? old.source, input.sourceRef ?? old.source_ref, input.active ?? old.active, input.resetEnabled ?? old.reset_enabled]);
+      await client.query('UPDATE products SET name=$2,badge=$3,source=$4,source_ref=$5,active=$6,reset_enabled=$7,updated_at=now() WHERE id=$1',
+        [id, input.name ?? old.name, input.badge ?? old.badge, input.source ?? old.source, input.sourceRef ?? old.source_ref, old.active, input.resetEnabled ?? old.reset_enabled]);
+      if (input.active !== undefined) await setShown(client, [id], input.active);
       if (input.plans) await savePlans(client, id, input.plans);
       if (silent && input.plans) await markTold(client, (await client.query('SELECT id FROM product_plans WHERE product_id=$1', [id])).rows.map(r => r.id));
       const action = input.active !== undefined && Object.keys(input).length === 1 ? (input.active ? 'product_enable' : 'product_disable')
@@ -103,13 +116,22 @@ export function productsRouter(pool) {
     });
     res.status(204).end();
   });
-  // Deletes the ticked products, or with all:true every product matching the search and the source filter (every product when both are empty).
+  // Hides or shows many products at once.
+  router.post('/visibility', async (req, res) => {
+    const input = z.object({ ...picking, show: z.boolean() }).strict().refine(v => Boolean(v.ids) !== Boolean(v.all), 'Choose the products first').parse(req.body);
+    const changed = await transaction(pool, async client => {
+      const done = await setShown(client, await pickedIds(client, input), input.show);
+      if (done.length) await audit(client, req, input.show ? 'product_enable' : 'product_disable', 'product', null, { changed: done.length, names: done.slice(0, 20).map(r => r.name) });
+      return done.length;
+    });
+    res.json({ changed });
+  });
+  // Deletes the ticked products, or with all:true every product the search and the filters match (every product when there are none).
   router.post('/bulk-delete', async (req, res) => {
-    const input = z.object({ ids: z.array(idSchema).min(1).max(5000).optional(), all: z.literal(true).optional(), q: z.string().trim().max(200).optional(), source: sourceFilter }).strict()
+    const input = z.object(picking).strict()
       .refine(v => Boolean(v.ids) !== Boolean(v.all), 'Choose the products to delete').parse(req.body);
     const deleted = await transaction(pool, async client => {
-      const q = (input.q ?? '').toLowerCase();
-      const ids = input.ids ?? (await client.query(`SELECT id FROM products WHERE ${MATCH}`, [q, input.source ?? null])).rows.map(r => r.id);
+      const ids = await pickedIds(client, input);
       const gone = ids.length ? await deleteProducts(client, ids) : [];
       await audit(client, req, 'product_bulk_delete', 'product', null, { deleted: gone.length, names: gone.slice(0, 20).map(r => r.name) });
       return gone.length;

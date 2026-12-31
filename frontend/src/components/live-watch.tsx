@@ -25,7 +25,7 @@ function reload(): boolean {
  *  whether a new release is live. Signed out elsewhere, password changed or maintenance: back to the sign-in page.
  *  New release: the page reloads by itself as soon as nothing would be lost; until then it offers a button. */
 export function LiveWatch() {
-  const onDashboard = useLocation({ select: (location) => location.pathname.startsWith("/dashboard") });
+  const onDashboard = useLocation({ select: (location) => location.pathname.startsWith("/dashboard") && !new URLSearchParams(location.searchStr).has("sample") });
   const dashboard = useRef(onDashboard);
   const [waiting, setWaiting] = useState(false);
   useEffect(() => { dashboard.current = onDashboard; }, [onDashboard]);

@@ -2,10 +2,13 @@ import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
+import { transaction } from './db/pool.js';
 import { ApiError } from './errors.js';
+import { readSettings, writeSetting } from './settings.js';
+import { audit } from './validation.js';
 
-// Owner's rule (2026-12-31): the main admin types two connection strings and presses a button; everything in the first PostgreSQL
-// database is copied into the second. Nothing is saved, nothing runs by itself, and this shop's own database is never the one written to.
+// Owner's rule (2026-12-31): the main admin gives two connection strings and presses a button; everything in the first PostgreSQL
+// database is copied into the second. The strings can be kept (settings, write-only) and changed; nothing runs by itself, and this shop's own database is never the one written to.
 // The copy is a snapshot of the source (one read-only transaction) written in one transaction: it arrives whole or not at all.
 
 const q = name => `"${String(name).replaceAll('"', '""')}"`;
@@ -24,7 +27,7 @@ export function place(text) {
   if (!/^postgres(ql)?:$/.test(url.protocol) || !url.hostname || !database) throw new ApiError(400, 'Enter a full PostgreSQL connection string (postgresql://user:password@host/database)');
   // Neon gives one database two addresses: with and without "-pooler".
   const host = url.hostname.toLowerCase().replace('-pooler.', '.');
-  return { url, key: `${host}:${url.port || 5432}/${database}`, label: `${url.hostname}/${database}` };
+  return { url, key: `${host}:${url.port || 5432}/${database}`, label: `${url.hostname}${url.port && url.port !== '5432' ? `:${url.port}` : ''}/${database}` };
 }
 
 async function open(text, what) {
@@ -214,32 +217,65 @@ export async function copyDatabase(from, to, { replace = false, onProgress = () 
   }
 }
 
-/** `/api/admin/db-copy`: main admin only. One copy at a time; its progress lives in memory and the strings are never stored, logged or sent back. */
-export function dbCopyRouter(config, { copy = copyDatabase, look = inspect } = {}) {
+/** `/api/admin/db-copy`: main admin only. One copy at a time; its progress lives in memory. Saved strings stay on this server: only where they point (`label`) is ever sent back or logged. */
+export function dbCopyRouter(pool, config, { copy = copyDatabase, look = inspect } = {}) {
   const router = Router();
   let job = null;
-  const strings = z.object({ from: z.string().trim().min(1).max(2000), to: z.string().trim().min(1).max(2000) });
+  const KEYS = { from: 'db_copy_from', to: 'db_copy_to' };
+  const string = z.string().trim().min(1).max(2000).optional();
+  const strings = z.object({ from: string, to: string });
+  const kept = async db => { const s = await readSettings(db, Object.values(KEYS)); return { from: s[KEYS.from], to: s[KEYS.to] }; };
+  const labels = saved => ({ from: saved.from ? place(saved.from).label : null, to: saved.to ? place(saved.to).label : null });
+  // What was typed now, else the saved string.
+  const chosen = async input => {
+    const saved = await kept(pool), from = input.from ?? saved.from, to = input.to ?? saved.to;
+    if (!from || !to) throw new ApiError(400, 'Enter both connection strings first');
+    return { from, to };
+  };
   const checked = input => {
-    const from = place(input.from), to = place(input.to);
-    if (from.key === to.key) throw new ApiError(400, 'Both strings point at the same database');
+    const from = input.from && place(input.from), to = input.to && place(input.to);
+    if (from && to && from.key === to.key) throw new ApiError(400, 'Both strings point at the same database');
     // Emptying the database this server is running on would stop the shop.
-    if (to.key === place(config.databaseUrl).key) throw new ApiError(400, 'The target is the database this shop is running on. Copy into another database.');
+    if (to && to.key === place(config.databaseUrl).key) throw new ApiError(400, 'The target is the database this shop is running on. Copy into another database.');
     return { from, to };
   };
   const shown = () => job && { ...job };
   router.use((req, res, next) => { if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can copy a database'); next(); });
-  router.get('/', (req, res) => res.json({ job: shown() }));
+  router.get('/', async (req, res) => res.json({ job: shown(), saved: labels(await kept(pool)) }));
+  // Saves one or both strings; the one that is left out stays as it is.
+  router.put('/strings', async (req, res) => {
+    const input = strings.strict().refine(v => v.from || v.to, 'Enter a connection string').parse(req.body);
+    const saved = await transaction(pool, async client => {
+      const next = { ...(await kept(client)), ...input };
+      checked(next);
+      for (const side of ['from', 'to']) if (input[side]) await writeSetting(client, KEYS[side], input[side]);
+      await audit(client, req, 'db_copy_strings', 'setting', 'db_copy', { changed: Object.keys(input) });
+      return next;
+    });
+    res.json({ saved: labels(saved) });
+  });
+  router.delete('/strings', async (req, res) => {
+    await transaction(pool, async client => {
+      for (const key of Object.values(KEYS)) await writeSetting(client, key, undefined);
+      await audit(client, req, 'db_copy_strings', 'setting', 'db_copy', { removed: true });
+    });
+    res.json({ saved: { from: null, to: null } });
+  });
   router.post('/check', async (req, res) => {
-    const input = strings.strict().parse(req.body); const { from, to } = checked(input);
+    const input = await chosen(strings.strict().parse(req.body)), { from, to } = checked(input);
     res.json({ ...(await look(input.from, input.to)), from: from.label, to: to.label });
   });
   router.post('/start', async (req, res) => {
-    const input = strings.extend({ replace: z.boolean().default(false) }).strict().parse(req.body); const { from, to } = checked(input);
+    const { replace, expect, ...typed } = strings.extend({ replace: z.boolean().default(false), expect: z.object({ from: z.string().max(2000), to: z.string().max(2000) }).strict().optional() }).strict().parse(req.body);
+    const input = await chosen(typed), { from, to } = checked(input);
+    // `expect` is what the owner was shown and said yes to. A saved string changed since then (another tab, another phone) must never send the copy elsewhere.
+    if ((!typed.from || !typed.to) && !expect) throw new ApiError(400, 'Check the copy first');
+    if (expect && (expect.from !== from.label || expect.to !== to.label)) throw new ApiError(409, 'The saved strings were changed meanwhile. Press the button again.');
     if (job?.state === 'running') throw new ApiError(409, 'A copy is already running');
     const mine = job = { id: randomUUID(), state: 'running', step: 'Connecting', table: null, tablesDone: 0, tablesTotal: 0, rowsDone: 0, rowsTotal: 0,
       from: from.label, to: to.label, startedAt: new Date().toISOString(), finishedAt: null, error: null };
     console.log(`db_copy_started by=${req.admin.username ?? req.admin.role}`);
-    copy(input.from, input.to, { replace: input.replace, onProgress: update => Object.assign(mine, update) })
+    copy(input.from, input.to, { replace, onProgress: update => Object.assign(mine, update) })
       .then(() => Object.assign(mine, { state: 'done', step: 'Done' }), error => Object.assign(mine, { state: 'failed', error: reason(error) }))
       .finally(() => { mine.finishedAt = new Date().toISOString(); console.log(`db_copy_${mine.state} tables=${mine.tablesDone} rows=${mine.rowsDone}`); });
     res.status(202).json({ job: shown() });

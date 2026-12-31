@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
-import { backendFetch } from "@/lib/admin-backend.server";
+import { backendFetch, backendUrl } from "@/lib/admin-backend.server";
 import { adminSession, closedForMaintenance } from "@/lib/admin-session.server";
 import type { AssistantEvent } from "@/lib/assistant-pricing";
 import { runAssistant } from "@/lib/assistant.server";
@@ -21,6 +21,7 @@ export const Route = createFileRoute("/api/assistant")({
       POST: async ({ request }) => {
         // The session cookie is sent from other sites too (the preview runs in a frame), so the page that asks must be this site.
         if (!sameSite(request)) return refuse(403, "Not allowed.");
+        if (!backendUrl()) return refuse(503, "The shop server is not connected yet, so the assistant cannot answer.");
         if (!process.env["SESSION_SECRET"]) return refuse(401, "Sign in again.");
         const session = await adminSession();
         const token = session.data.token;

@@ -1,12 +1,20 @@
-import { createFileRoute, Link, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
+import { createFileRoute, Link, retainSearchParams, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { lazy, Suspense } from "react";
 import { getAdminDashboardData } from "@/lib/admin-auth.functions";
 import { readDashboard } from "@/lib/dashboard-loading";
+import { sampleView, type SampleView } from "@/lib/sample";
+import { getSampleDashboard } from "@/lib/sample.functions";
 
 export const Route = createFileRoute("/dashboard")({
   // The open screen. An unknown or missing name opens the first screen.
-  validateSearch: (search: Record<string, unknown>): { page?: string } => (typeof search["page"] === "string" && search["page"] ? { page: search["page"] } : {}),
-  loader: () => readDashboard(() => getAdminDashboardData()),
+  // `sample` shows made-up data while no shop server is connected; it stays while moving between screens.
+  validateSearch: (search: Record<string, unknown>): { page?: string; sample?: SampleView } => {
+    const sample = sampleView(search["sample"]);
+    return { ...(typeof search["page"] === "string" && search["page"] ? { page: search["page"] } : {}), ...(sample ? { sample } : {}) };
+  },
+  search: { middlewares: [retainSearchParams(["sample"])] },
+  loaderDeps: ({ search }) => ({ sample: search.sample }),
+  loader: ({ deps: { sample } }) => readDashboard(async () => (sample ? getSampleDashboard({ data: { view: sample } }) : getAdminDashboardData())),
   // Moving between screens asks nothing again; leaving forgets the account, so the next person never sees it.
   shouldReload: ({ cause }) => cause !== "stay",
   gcTime: 0,

@@ -16,6 +16,7 @@ import { NotificationBell, NotificationPopups } from "./user-notifications";
 import { PushCard } from "./push-card";
 import { AuthenticatorSetup } from "./authenticator-setup";
 import { OrderHistory } from "./order-history";
+import { SampleBar } from "@/components/sample-bar";
 import { closeSecureAccess, lockAdmin } from "@/lib/admin-auth.functions";
 import { DevicesCard } from "./user-devices";
 import {
@@ -539,8 +540,8 @@ function PortalFrame({ current }: { current: UserPageId }) {
     <Shell title={data.title} name={data.name} avatar={data.avatar} line={balance} menuLabel="User menu" groups={groups} current={current} go={go}
       bottom={[entry("home"), entry("shop", "Buy"), user?.can_add_funds ? entry("funds", "Add funds") : entry("transactions", "Balance"), entry("hosting", "Bot")]}
       top={<><div className="pill"><Ei n="wallet" /><span id="t-bal">{balance}</span></div><NotificationBell /></>}
-      signOut={async () => { await lock(); await queryClient.cancelQueries(); queryClient.clear(); await navigate({ to: "/", replace: true }); }}
-      banner={data.secureAccess ? (
+      signOut={async () => { if (!data.sample) await lock(); await queryClient.cancelQueries(); queryClient.clear(); await navigate({ to: "/", replace: true }); }}
+      banner={data.sample ? <SampleBar /> : data.secureAccess ? (
         <div role="status" className="access-bar" data-testid="secure-access-bar">
           <span>You are viewing <b>{data.name}</b>’s dashboard. This visit is not shown in their devices.{problem ? ` ${problem}` : ""}</span>
           <button type="button" className="btn sm ghost" disabled={leaving} onClick={() => void returnToAdmin()}>{leaving ? "Returning…" : "Return to admin"}</button>
@@ -559,7 +560,7 @@ export function UserDashboard() {
   const go = useCallback((id: string) => { void navigate({ to: "/dashboard", search: id === "home" || !isUserPage(id) ? {} : { page: id } }); }, [navigate]);
   return (
     <div style={mark}>
-      <AdminProvider portal connected={data.connected} role={data.role} go={go}>
+      <AdminProvider portal connected={data.connected} role={data.role} sample={data.sample} go={go}>
         <PortalFrame current={page && isUserPage(page) ? page : "home"} />
         <NotificationPopups />
       </AdminProvider>

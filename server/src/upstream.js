@@ -122,8 +122,9 @@ export async function hideGone(client, source, offered) {
   const names = new Set(offered), gone = have.filter(p => p.active && !p.gone_at && !names.has(p.source_ref));
   if (!gone.length) return { hidden: [], held: 0 };
   if (gone.length > GONE_MAX && gone.length * 2 > have.length) return { hidden: [], held: gone.length };
-  await client.query('UPDATE products SET active=false,gone_at=now(),updated_at=now() WHERE id = ANY($1::uuid[])', [gone.map(p => p.id)]);
-  return { hidden: gone.map(p => p.name), held: 0 };
+  // Still on sale at this moment: a product the admin hid meanwhile stays the admin's.
+  const hid = await client.query('UPDATE products SET active=false,gone_at=now(),updated_at=now() WHERE id = ANY($1::uuid[]) AND active RETURNING name', [gone.map(p => p.id)]);
+  return { hidden: hid.rows.map(p => p.name), held: 0 };
 }
 
 // Pulls the parent catalog: one local product per product_name, one plan per parent product_id (duration). Only the supplier's price
@@ -154,7 +155,7 @@ export async function syncCatalog(client, cfg, fetcher, { only = null, mode = 'c
         product = { id, awaiting_margin: !gate.priced }; added.add(id); fresh.push(name);
       }
       // Hidden by hideGone and offered again: back on sale with the margins it had.
-      if (product.gone_at) { await client.query('UPDATE products SET active=true,gone_at=NULL,updated_at=now() WHERE id=$1', [product.id]); product.gone_at = null; back.push(name); }
+      if (product.gone_at) { if ((await client.query('UPDATE products SET active=true,gone_at=NULL,updated_at=now() WHERE id=$1 AND gone_at IS NOT NULL', [product.id])).rowCount) back.push(name); product.gone_at = null; }
       productState.set(product.id, (productState.get(product.id) ?? true) && off);
       const label = neatDuration(String(item.duration ?? ref)).slice(0, 60) || ref;
       const plan = (await client.query('SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.source_plan_id=$2', ['upstream', ref])).rows[0];

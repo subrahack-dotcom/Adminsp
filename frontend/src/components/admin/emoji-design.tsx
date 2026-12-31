@@ -2,7 +2,7 @@
 // premium emoji stands for it; nothing is picked by itself (server/src/bot/auto-emojis.js, table emoji_choices).
 import { useState } from "react";
 import { Ic } from "@/components/icon";
-import { EmojiGrid, EmojiPic, useBotEmojis } from "@/components/hosting/bot-emojis";
+import { EmojiGrid, EmojiTile, useBotEmojis } from "@/components/hosting/bot-emojis";
 import { useShopAction } from "@/components/hosting/shared";
 import type { BotEmoji } from "@/lib/bot-design";
 import { Modal, useAdmin, useAdminQuery } from "./core";
@@ -81,7 +81,7 @@ export function EmojiDesign() {
       return <li key={emojiKey(normal)} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) auto", alignItems: "center", gap: 8, borderTop: "1px solid var(--line)", padding: "6px 0" }}>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
           <span style={{ fontSize: 22, lineHeight: 1 }}>{normal}</span><span aria-hidden="true">→</span>
-          {n !== null ? <>{emoji ? <EmojiPic emoji={emoji} size={26} /> : null}<b>Premium #{n}</b></> : <span className="note">Normal</span>}
+          {n !== null ? <>{emoji ? <EmojiTile emoji={emoji} size={26} /> : null}<b>Premium #{n}</b></> : <span className="note">Normal</span>}
           {draft.has(emojiKey(normal)) ? <span className="note">Not saved yet</span> : null}
         </span>
         {main ? <span style={{ display: "inline-flex", gap: 6 }}>

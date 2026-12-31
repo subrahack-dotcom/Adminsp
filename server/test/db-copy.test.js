@@ -126,3 +126,35 @@ test('only the main admin copies, never into the database the shop runs on, and 
   for (let i = 0; i < 200; i++) { job = (await agent.get('/api/admin/db-copy').expect(200)).body.job; if (job.state !== 'running') break; await new Promise(r => setTimeout(r, 100)); }
   assert.equal(job.state, 'failed'); assert.match(job.error, /already has tables/);
 });
+
+test('the two strings can be saved, changed and removed; they never come back, and a copy goes only where the owner said yes', { skip: !REAL }, async () => {
+  const { agent, api, pool, config } = await harness();
+  const secret = url => { const next = new URL(url); next.password = 'never-shown-2'; return next.toString(); };
+  const from = secret(await database()), to = secret(await database()), later = secret(await database());
+  const base = '/api/admin/db-copy', said = [];
+  const send = async (method, path, body, status) => { const r = await write(agent, method, `${base}${path}`, body).expect(status); said.push(r.body); return r.body; };
+  await using(from, db => db.query('CREATE TABLE mine (id int PRIMARY KEY); INSERT INTO mine VALUES (1),(2)'));
+  await send('post', '/check', {}, 400);
+  await send('put', '/strings', { from }, 200);
+  await send('put', '/strings', { to: from }, 400);                 // both the same database
+  await send('put', '/strings', { to: config.databaseUrl }, 400);   // the shop's own database
+  assert.deepEqual((await send('put', '/strings', { to }, 200)).saved, { from: place(from).label, to: place(to).label });
+  await api.put(`${base}/strings`).send({ to }).expect(401);
+
+  const seen = await send('post', '/check', {}, 200), expect = { from: seen.from, to: seen.to };
+  await send('post', '/start', {}, 400);                            // a saved string is used only with what the owner was shown
+  await send('put', '/strings', { to: later }, 200);
+  await send('post', '/start', { expect }, 409);                    // changed since the owner said yes
+  await send('put', '/strings', { to }, 200);
+  await send('post', '/start', { expect }, 202);
+  let job;
+  for (let i = 0; i < 200; i++) { job = (await agent.get(base).expect(200)).body.job; if (job.state !== 'running') break; await new Promise(r => setTimeout(r, 50)); }
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(await using(to, async db => (await db.query('SELECT count(*)::int AS n FROM mine')).rows[0].n), 2);
+  assert.equal(await using(later, async db => (await db.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'")).rows[0].n), 0);
+
+  const everything = JSON.stringify([said, (await agent.get(base)).body, (await agent.get('/api/admin/settings')).body, (await agent.get('/api/admin/logs')).body, (await pool.query('SELECT * FROM admin_logs')).rows]);
+  assert.ok(!everything.includes('never-shown-2'));
+  await write(agent, 'delete', `${base}/strings`, {}).expect(200);
+  assert.deepEqual((await agent.get(base).expect(200)).body.saved, { from: null, to: null });
+});

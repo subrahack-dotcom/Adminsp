@@ -6,10 +6,12 @@ import { Confirm } from "./users";
 
 /**
  * Owner's rule (2026-12-31): two connection strings and one button; everything in the first PostgreSQL database is copied into the second.
- * Only by hand, nothing is saved, and it has nothing to do with the database the shop runs on. Server side: server/src/db-copy.js; change both together.
+ * Only by hand. The strings can be saved and changed: the server keeps them and sends back only the database's address, never the string. Server side: server/src/db-copy.js; change both together.
  */
 type Job = { state: "running" | "done" | "failed"; step: string; table: string | null; tablesDone: number; tablesTotal: number; rowsDone: number; rowsTotal: number;
   from: string; to: string; startedAt: string; finishedAt: string | null; error: string | null };
+type Saved = { from: string | null; to: string | null };
+type Status = { job: Job | null; /** missing on a server that cannot keep the strings */ saved?: Saved };
 type Check = { sourceTables: number; sourceBytes: number; targetTables: number; from: string; to: string };
 const KEY = ["admin", "/db-copy", {}];
 const count = (n: number) => n.toLocaleString("en-IN");
@@ -26,8 +28,10 @@ export function DatabaseCopy() {
   const queryClient = useQueryClient();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [changing, setChanging] = useState<{ from?: boolean; to?: boolean }>({});
   const [checking, setChecking] = useState(false);
-  const status = useQuery<{ job: Job | null }>({
+  const [saving, setSaving] = useState(false);
+  const status = useQuery<Status>({
     queryKey: KEY, queryFn: () => call("GET", "/db-copy"), enabled: connected && role === "admin", retry: false,
     // Asked again only while a copy is running.
     refetchInterval: (query) => (query.state.data?.job?.state === "running" ? 2000 : false),
@@ -35,32 +39,65 @@ export function DatabaseCopy() {
   if (role !== "admin") return null;
   const job = status.data?.job ?? null;
   const running = job?.state === "running";
+  const saved = status.data?.saved;
+  const typed = { ...(from.trim() ? { from: from.trim() } : {}), ...(to.trim() ? { to: to.trim() } : {}) };
+  const some = Boolean(typed.from || typed.to);
+
+  async function keep(send: () => Promise<{ saved: Saved }>, done: string) {
+    setSaving(true);
+    try {
+      const answer = await send();
+      queryClient.setQueryData<Status>(KEY, (old) => ({ job: old?.job ?? null, saved: answer.saved }));
+      setFrom(""); setTo(""); setChanging({});
+      toast(done, "ok");
+    } catch (error) { toast(said(error), "bad"); } finally { setSaving(false); }
+  }
 
   async function start(seen: Check) {
     try {
-      queryClient.setQueryData(KEY, await call<{ job: Job }>("POST", "/db-copy/start", { body: { from: from.trim(), to: to.trim(), replace: seen.targetTables > 0 } }));
+      const made = await call<{ job: Job }>("POST", "/db-copy/start", { body: { ...typed, replace: seen.targetTables > 0, ...(saved ? { expect: { from: seen.from, to: seen.to } } : {}) } });
+      queryClient.setQueryData<Status>(KEY, (old) => ({ ...old, job: made.job }));
     } catch (error) { toast(said(error), "bad"); }
   }
   async function check() {
-    if (!from.trim() || !to.trim()) return toast("Paste both connection strings", "bad");
+    if (!(typed.from ?? saved?.from) || !(typed.to ?? saved?.to)) return toast("Paste both connection strings", "bad");
     setChecking(true);
     try {
-      const seen = await call<Check>("POST", "/db-copy/check", { body: { from: from.trim(), to: to.trim() } });
+      const seen = await call<Check>("POST", "/db-copy/check", { body: typed });
       openModal(<Confirm title="Copy database" yes={seen.targetTables ? "Erase and copy" : "Copy"} danger={seen.targetTables > 0} onYes={() => start(seen)}
         text={<>Copy <b>{seen.sourceTables} tables</b> ({size(seen.sourceBytes)}) from <b>{seen.from}</b> to <b>{seen.to}</b>?
           {seen.targetTables ? <><br /><br /><b>{seen.to}</b> already has {seen.targetTables} tables. Everything in it is erased first.</> : null}</>} />);
     } catch (error) { toast(said(error), "bad"); } finally { setChecking(false); }
   }
 
+  const side = (which: "from" | "to", name: string, value: string, set: (text: string) => void) => {
+    const now = saved?.[which];
+    const edit = (on: boolean) => { set(""); setChanging((old) => ({ ...old, [which]: on })); };
+    return (
+      <>
+        <span className="lbl">{name} (connection string)</span>
+        {now && !changing[which] ? (
+          <div className="sw" data-testid={`saved-${which}`}><span style={{ minWidth: 0, overflowWrap: "anywhere" }}><span className="tag g">SAVED</span> <b>{now}</b></span>
+            <button type="button" className="ib" style={{ flex: "none" }} aria-label={`Change ${name}`} disabled={running} onClick={() => edit(true)}>Change</button></div>
+        ) : (
+          <div className="row">
+            <input className="tx" aria-label={name} placeholder="postgresql://user:password@host/database" autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={2000} value={value} onChange={(e) => set(e.target.value)} />
+            {now ? <button type="button" className="ib" style={{ flex: "none" }} aria-label={`Keep the saved ${name}`} onClick={() => edit(false)}>Cancel</button> : null}
+          </div>
+        )}
+      </>
+    );
+  };
+
   return (
     <div className="card" data-testid="database-copy">
       <h3><Ic n="refresh" /> Database copy</h3>
-      <div className="note">Copies every table and all data from one PostgreSQL database into another. It runs only when you press the button, and the strings are not saved anywhere.</div>
-      <span className="lbl">Copy from (connection string)</span>
-      <input className="tx" aria-label="Copy from" placeholder="postgresql://user:password@host/database" autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={2000} value={from} onChange={(e) => setFrom(e.target.value)} />
-      <span className="lbl">Copy to (connection string)</span>
-      <input className="tx" aria-label="Copy to" placeholder="postgresql://user:password@host/database" autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={2000} value={to} onChange={(e) => setTo(e.target.value)} />
-      <button className="btn" disabled={checking || running} onClick={() => void check()}>{checking ? "Checking…" : running ? "Copying…" : "Copy all data"}</button>
+      <div className="note">Copies every table and all data from one PostgreSQL database into another. It runs only when you press the button.{saved ? " Saved strings stay on your server; only the database address is shown here, never the password." : ""}</div>
+      {side("from", "Copy from", from, setFrom)}
+      {side("to", "Copy to", to, setTo)}
+      {saved && some ? <button type="button" className="btn ghost" disabled={saving || running} onClick={() => void keep(() => call("PUT", "/db-copy/strings", { body: typed }), "Strings saved")}><Ic n="save" /> {saving ? "Saving…" : typed.from && typed.to ? "Save both strings" : "Save string"}</button> : null}
+      <button className="btn" disabled={checking || running || saving} onClick={() => void check()}>{checking ? "Checking…" : running ? "Copying…" : "Copy all data"}</button>
+      {saved && (saved.from || saved.to) ? <button type="button" className="lnk" style={{ marginTop: 10 }} disabled={saving || running} onClick={() => void keep(() => call("DELETE", "/db-copy/strings"), "Saved strings removed")}>Remove saved strings</button> : null}
       {job ? (
         <div style={{ marginTop: 12 }} role="status" data-testid="database-copy-status">
           <div className="h2"><b style={{ minWidth: 0, overflowWrap: "anywhere" }}>{job.from} → {job.to}</b>

@@ -129,7 +129,7 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   app.use('/api/admin/inbox', allow(), noticesRouter(pool, { admin: true }));
   app.use('/api/admin/managers', allow(), managersRouter(pool));
   app.use('/api/admin/sources', allow(), sourcesRouter(pool, process.env, fetcher));
-  app.use('/api/admin/db-copy', allow(), dbCopyRouter(config));
+  app.use('/api/admin/db-copy', allow(), dbCopyRouter(pool, config));
   // Profit of one sale = what the buyer paid - the bonus paid to their seller - what the supplier charged (kept with the sale; an older sale uses the plan's cost of today; own stock costs nothing).
   const PROFIT = "COALESCE(sum(s.price_cents-s.bonus_cents-COALESCE(s.cost_cents,CASE WHEN p.source='stock' THEN 0 ELSE pl.cost_cents END,0)),0)";
   const PLAN = 'LEFT JOIN product_plans pl ON pl.id=s.plan_id LEFT JOIN products p ON p.id=pl.product_id';

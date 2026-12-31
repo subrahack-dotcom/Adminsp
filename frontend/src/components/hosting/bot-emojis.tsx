@@ -21,14 +21,9 @@ export function EmojiPic({ emoji, size = 20 }: { emoji: BotEmoji; size?: number 
     : <span style={{ fontSize: size * 0.85, lineHeight: 1 }}>{emoji.fallback}</span>;
 }
 
-// A small checkered tile behind an emoji in a list or a picker, mixed from the theme's own text and card colours, so an
-// all-white or all-black emoji still shows in the light theme and in the dark one. Not used inside message text.
-const squares = "color-mix(in oklab, var(--txt) 38%, var(--card))";
-const gaps = "color-mix(in oklab, var(--txt) 14%, var(--card))";
-/** One premium emoji on the checkered tile. */
+/** One premium emoji on its gradient tile (.emoji-tile in src/styles/app.css): a deep gradient shows a light emoji, a light edge around the emoji shows a dark one or one of the gradient's own colours. Not used inside message text. */
 export function EmojiTile({ emoji, size = 24, faded = false }: { emoji: BotEmoji; size?: number; faded?: boolean }) {
-  return <span data-testid="emoji-tile" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "none", width: size + 8, height: size + 8, borderRadius: 6, opacity: faded ? 0.3 : 1,
-    background: `repeating-conic-gradient(${squares} 0% 25%, ${gaps} 0% 50%) 50% / 10px 10px` }}><EmojiPic emoji={emoji} size={size} /></span>;
+  return <span data-testid="emoji-tile" className="emoji-tile" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "none", width: size + 8, height: size + 8, borderRadius: 8, opacity: faded ? 0.3 : 1 }}><EmojiPic emoji={emoji} size={size} /></span>;
 }
 
 /** How many saved emojis one page shows; a list can hold hundreds. */

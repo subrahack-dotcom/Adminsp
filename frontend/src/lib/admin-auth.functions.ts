@@ -20,11 +20,12 @@ export const getLoginStatus = createServerFn({ method: "GET" }).handler(async ()
 export const getSignInPage = createServerFn({ method: "GET" }).handler(async () => {
   setResponseHeader("Cache-Control", "private, no-store");
   const status = await readLoginStatus();
-  if (!process.env["SESSION_SECRET"]) return { ...status, signedIn: false };
+  const connected = Boolean(backendUrl());
+  if (!process.env["SESSION_SECRET"]) return { ...status, connected, signedIn: false };
   const session = await adminSession();
   // During maintenance only the main admin keeps a session; everyone else sees the notice.
   const signedIn = Boolean(session.data.unlocked) && (session.data.role === "admin" || !status.maintenance);
-  return { ...status, signedIn };
+  return { ...status, connected, signedIn };
 });
 
 export const unlockAdmin = createServerFn({ method: "POST" })
@@ -33,9 +34,8 @@ export const unlockAdmin = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<UnlockResult> => {
     setResponseHeader("Cache-Control", "private, no-store");
-    if (!process.env["SESSION_SECRET"]) throw new Error("Admin login is not configured");
-
     if (backendUrl()) {
+      if (!process.env["SESSION_SECRET"]) throw new Error("Admin login is not configured");
       // The API server is the single source of truth for passwords, 2FA and managers.
       const result = await backendFetch("/api/auth/login", {
         method: "POST",
@@ -136,6 +136,8 @@ export const getAdminDashboardData = createServerFn({ method: "GET" }).handler(a
     secureAccess: Boolean(session.data.admin),
     // Public seller API address for the user's API documentation; not a secret.
     apiBase: `${(process.env["BACKEND_URL"] ?? "").replace(/\/+$/, "")}/api/v1`,
+    // Set only by getSampleDashboard (sample.functions.ts).
+    sample: null,
   };
 });
 
