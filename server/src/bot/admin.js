@@ -5,6 +5,7 @@ import { transaction } from '../db/pool.js';
 import { logEvent } from '../routes/bot-shop.js';
 import { emojiList } from './emojis.js';
 import { escapeHtml, header, istDay, rupees } from './format.js';
+import { richHtml } from './rich-text.js';
 import { TICKET_ID, adminReply, closeTicket, isTicketId, replyPrompt, ticketView, ticketsScreen } from './tickets.js';
 import { TelegramError } from './telegram.js';
 import { BACK_MENU, blue, green, red, send, show } from './ui.js';
@@ -167,7 +168,7 @@ async function broadcastTyped(ctx, text) {
   const body = text.slice(0, 3500);
   await savePending(ctx, { adm_broadcast: body });
   const preview = body.length > 1200 ? `${body.slice(0, 1200)}…` : body;
-  return send(ctx, [header('📣', 'CONFIRM BROADCAST'), `👥 Goes to <b>${await audience(ctx)}</b> customers.`, '', escapeHtml(preview)].join('\n'), CONFIRM_KEYS);
+  return send(ctx, [header('📣', 'CONFIRM BROADCAST'), `👥 Goes to <b>${await audience(ctx)}</b> customers.`, '', richHtml(preview)].join('\n'), CONFIRM_KEYS);
 }
 /** Whether a message the admin sent while the bot waits for a broadcast is something to copy to every customer (anything but typed text). */
 // A typed text that carries premium emojis is copied too (owner's rule, 2026-12-30): typed text is kept as plain letters, which would lose them.

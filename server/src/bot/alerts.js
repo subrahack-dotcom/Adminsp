@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { rupees } from './format.js';
+import { plainValue, tagsOf } from './rich-text.js';
 
 export const ALERT_KINDS = [
   { id: 'deposit', label: 'New deposit (waiting for payment)' },
@@ -140,13 +141,19 @@ export function alertValues(kind, user, d = {}, at = new Date()) {
     reason: String(d.reason || (kind === 'pending' ? PENDING_REASON : '')).slice(0, 200), time: istStamp(at),
   };
 }
-/** The admin's text with the real values in it. A line that names a value this event does not have is left out; another {word} stays as typed. */
+/**
+ * The admin's text with the real values in it. A line that names a value this event does not have is left out; another {word} stays as typed.
+ * A text style that such a line opened or closed (rich-text.js) still opens or closes: its tags move to the next line that stays.
+ */
 export function renderAlert(template, values) {
-  return String(template).split('\n').flatMap(line => {
+  const kept = []; let carry = '';
+  for (const line of String(template).split('\n')) {
     let empty = false;
-    const filled = line.replace(/\{(\w+)\}/g, (all, key) => { if (!Object.hasOwn(values, key)) return all; if (values[key] === '') empty = true; return values[key]; });
-    return empty ? [] : [filled];
-  }).join('\n').slice(0, 2500);
+    const filled = line.replace(/\{(\w+)\}/g, (all, key) => { if (!Object.hasOwn(values, key)) return all; if (values[key] === '') empty = true; return plainValue(values[key]); });
+    if (empty) carry += tagsOf(line); else { kept.push(carry + filled); carry = ''; }
+  }
+  if (carry && kept.length) kept[kept.length - 1] += carry;
+  return kept.join('\n').slice(0, 2500);
 }
 const HEAD = ['👤 User Id: {user_id}', '👤 User Name: {username}', '👤 Name: {name}'];
 const page = (title, lines) => [title, ALERT_LINE, ...HEAD, ...lines, '🕒 {time}', ALERT_LINE].join('\n');
@@ -181,7 +188,7 @@ export async function alertDesign(db) {
 }
 /** Everything the Alert design page shows: each alert as it is sent now, its standard text, its {words} and a made-up value for each. */
 export function alertDesignView(design) {
-  return { max_text: MAX_ALERT_TEXT, emoji_tokens: true, kinds: ALERT_KINDS.map(k => {
+  return { max_text: MAX_ALERT_TEXT, emoji_tokens: true, text_styles: true, kinds: ALERT_KINDS.map(k => {
     const sample = alertValues(k.id, SAMPLE_USER, SAMPLES[k.id]);
     return { id: k.id, label: k.label, text: design[k.id] ?? STANDARD[k.id], custom: Boolean(design[k.id]), default_text: STANDARD[k.id],
       fields: ALERT_FIELDS[k.id].map(key => ({ key, help: ALERT_FIELD_HELP[key], sample: sample[key] })) };

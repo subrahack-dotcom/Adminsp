@@ -1,5 +1,6 @@
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { checkedFetch } from "@/lib/human-check";
 import { inFlight, LIVE_EVERY_MS, liveAction, mayReload, parseLive } from "@/lib/live";
 
 const RELOAD_KEY = "shop-reloaded-at";
@@ -36,7 +37,7 @@ export function LiveWatch() {
       if (asking || gone || document.hidden) return;
       asking = true; askedAt = Date.now();
       try {
-        const response = await fetch("/api/live", { cache: "no-store", credentials: "same-origin" });
+        const response = await checkedFetch("/api/live", { cache: "no-store", credentials: "same-origin" });
         const live = response.ok ? parseLive(await response.json()) : null;
         if (live && !gone) {
           const action = liveAction(live, seen, dashboard.current);
@@ -46,7 +47,7 @@ export function LiveWatch() {
           else if (action === "update") update = true;
         }
       } catch {
-        // Offline or a release in progress: ask again next time.
+        // Offline, a release in progress, or a human check (the page reloads by itself): ask again next time.
       } finally { asking = false; }
       if (update && !gone) tryUpdate();
     };

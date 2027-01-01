@@ -2,7 +2,8 @@
 import { floorPaise, shopCatalog } from '../routes/bot-shop.js';
 import { publicSettings } from '../settings.js';
 import { productsLayout } from './layout.js';
-import { livePrices } from './plan-margins.js';
+import { botDiscounts } from './discounts.js';
+import { discountBadge, discountCut, discountPrice, livePrices, pickDiscount } from './plan-margins.js';
 
 // What one customer pays for a plan: their own price, else the reseller price for resellers, else the normal price. 0 = not on sale.
 export function customerPricePaise(set, user, ownPaise) {
@@ -48,12 +49,22 @@ export async function botCatalog(pool, bot, user, { ended = false } = {}) {
   const rate = (await publicSettings(pool)).inr_per_usd;
   // The bot's price is its owner's cost now + their margin (plan-margins.js), so it follows the cost by itself.
   const sale = (pl, floor) => { const paise = customerPricePaise(livePrices(prices.get(pl.id), floor), user, own.get(pl.id)); return paise > 0 ? Math.max(paise, floor) : 0; };
+  // Event discount: off the normal or the reseller price, for all products or this product. A customer's personal price is already
+  // their own deal and is left alone. `was` is the price before it, `badge` its words, `short` when the cost stopped it short.
+  const discounts = await botDiscounts(pool, bot.id);
+  const offer = (pl, floor, d) => {
+    const full = sale(pl, floor);
+    if (!d || !(full > 0) || Number(own.get(pl.id) ?? 0) > 0) return { paise: full };
+    const cut = discountPrice(full, floor, d), short = cut.off < discountCut(full, d);
+    return cut.off > 0 ? { paise: cut.paise, was: full, badge: discountBadge(d, full, cut.off), event: d.label, ...(short ? { short: true } : {}) } : { paise: full, short: true };
+  };
   const layout = productsLayout(bot);
   const has = p => flags.has(p.id) || loaded.has(p.id) || p.plans.some(pl => Number(prices.get(pl.id)?.price_paise ?? 0) > 0);
   // A product its bot owner hid is not on the list at all, so it can be neither seen nor bought, whatever its price or maintenance state.
   return catalog.filter(p => !flags.get(p.id)?.hidden).map(p => ended ? p : { ...p, plans: p.plans.filter(pl => !(pl.ends && pl.stock === 0)) }).map(p => {
     const f = flags.get(p.id);
-    const plans = p.plans.map(pl => ({ floor: floorPaise(pl, rate), id: pl.id, label: pl.label, guild: Boolean(pl.guild), ref: pl.ref ?? '', own: Boolean(pl.own), ...(pl.own ? { stock: pl.stock } : {}), paise: sale(pl, floorPaise(pl, rate)) })).filter(pl => pl.paise > 0);
+    const discount = pickDiscount(discounts.all, discounts.byProduct.get(p.id));
+    const plans = p.plans.map(pl => ({ floor: floorPaise(pl, rate), id: pl.id, label: pl.label, guild: Boolean(pl.guild), ref: pl.ref ?? '', own: Boolean(pl.own), ...(pl.own ? { stock: pl.stock } : {}), ...offer(pl, floorPaise(pl, rate), discount) })).filter(pl => pl.paise > 0);
     // Off in the main shop counts as maintenance here, whatever the bot owner's own switch says.
     const maintenance = Boolean(p.disabled || f?.maintenance);
     const shown = { id: p.id, name: shownName(f, p), color: shownColor(f, bot.settings), emoji: f?.emoji_id ?? '', maintenance };

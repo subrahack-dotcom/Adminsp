@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { maskName, rupees } from './format.js';
+import { plainValue } from './rich-text.js';
 
 const NOTICE_LINE = '━━━━━━━━━━━━━━━━━━';
 /** The starter message, in the layout the owner asked for. */
@@ -119,7 +120,8 @@ export const noticeButtons = (cfg, bot) => cfg.buttons.map(b => ({ ...buttonLook
 
 /** Puts the purchase into the owner's message. A {word} that is not one of NOTICE_FIELDS stays as typed. */
 export function renderNotice(template, values) {
-  return String(template).replace(/\{(\w+)\}/g, (all, key) => (Object.hasOwn(values, key) ? String(values[key]) : all)).slice(0, 1500);
+  // A value never starts a text style of its own (plainValue); only what the owner wrote does.
+  return String(template).replace(/\{(\w+)\}/g, (all, key) => (Object.hasOwn(values, key) ? plainValue(values[key]) : all)).slice(0, 1500);
 }
 /** A key with everything but its last 3 characters starred, so an announcement never gives a key away. */
 export function maskKey(key) {
@@ -192,7 +194,7 @@ export async function queueNotices(client, purchase) {
   }
 }
 
-/** A message as Telegram wants it: plain text (what the owner typed is never read as formatting) with the link buttons under it. */
+/** A message as Telegram wants it: the owner's words as written (tgPremium reads their text styles, rich-text.js) with the link buttons under it. */
 export const noticeMessage = (chatId, body, buttons, topic) => ({ chat_id: chatId, ...(topic ? { message_thread_id: Number(topic) } : {}), text: body,
   link_preview_options: { is_disabled: true }, ...(buttons?.length ? { reply_markup: { inline_keyboard: [buttons] } } : {}) });
 /** A group or channel is addressed by its number, a public one also by @username. */

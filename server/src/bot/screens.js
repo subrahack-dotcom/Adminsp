@@ -87,14 +87,23 @@ async function shopScreen(ctx, categoryId = '') {
   return shopList(ctx, `${title}${list.length ? '' : '\n\n<i>No products here yet.</i>'}`, keyboard, back);
 }
 
+// A price under an event discount. On a button (plain text only): the old price struck through with combining strokes, the new price
+// and the badge, "₹1̶0̶0̶ ₹90 🔥 10% OFF"; the bot's button font then redraws its letters and digits like any other button name.
+// In a message: the same with real strikethrough. Without a discount both are the plain price, as before.
+const strike = text => [...String(text)].map(ch => `${ch}\u0336`).join('');
+export const salePriceLabel = plan => (plan.was ? `${strike(plainRupees(plan.was))} ${plainRupees(plan.paise)} 🔥 ${plan.badge}` : rupees(plan.paise));
+export const salePriceHtml = plan => (plan.was ? `<s>${rupees(plan.was)}</s> <b>${rupees(plan.paise)}</b> 🔥 <b>${escapeHtml(plan.event ? `${plan.event}: ` : '')}${escapeHtml(plan.badge)}</b>` : rupees(plan.paise));
+
 async function productScreen(ctx, productId) {
   const product = (await botCatalog(ctx.pool, ctx.bot, ctx.user)).find(p => p.id === productId);
   if (!product) return shopScreen(ctx);
   if (product.maintenance) return shopScreen(ctx);
   // Owner's rule: stock is never shown here. Every plan can be picked; a plan with nothing left answers "Out of Stock" after the customer paid.
   // The bot owner's own design (the Product screen): {plans} in the text is this list, and the plan button is repeated once for each plan.
-  const plans = product.plans.map(plan => ({ values: { plan: plan.label, price: rupees(plan.paise) }, target: { callback_data: `plan:${plan.id}` } }));
-  const list = plans.map(p => `✅ <b>${escapeHtml(p.values.plan)}</b>\n— 💰 Price: ${p.values.price}\n`).join('\n');
+  // A plan under an event discount shows its old price struck through, the new price and the badge, on the button and in the list.
+  const plans = product.plans.map(plan => ({ values: { plan: plan.label, price: salePriceLabel(plan) }, target: { callback_data: `plan:${plan.id}` } }));
+  const event = product.plans.find(plan => plan.was && plan.event)?.event;
+  const list = `${event ? `🎉 <b>${escapeHtml(event.toUpperCase())}</b>\n\n` : ''}${product.plans.map(plan => `✅ <b>${escapeHtml(plan.label)}</b>\n— 💰 Price: ${salePriceHtml(plan)}\n`).join('\n')}`;
   return paint(ctx, 'product', { product: product.name, PRODUCT: product.name.toUpperCase() }, { raw: { plans: list }, repeat: { plan: plans } });
 }
 
@@ -446,7 +455,7 @@ async function planScreen(ctx, planId) {
   const coupon = await bestCoupon(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
   const total = rupees(coupon ? couponPricePaise(plan.paise, coupon.percent, plan.floor) : plan.paise);
   const nonce = await newBuyNonce(ctx.pool, ctx.bot.id, ctx.user.tg_user_id);
-  const price = rupees(plan.paise); const wallet = rupees(ctx.user.wallet_paise);
+  const price = salePriceHtml(plan); const wallet = rupees(ctx.user.wallet_paise);
   const text = [`🎮 <b>${escapeHtml(product.name.toUpperCase())}</b>`, DIVIDER, `— 🔹 ${escapeHtml(plan.label)}`, '— 📊 Status: ✅ Online', `— 💵 Price: ${price}`, '',
     ...(guild ? [`🛡 Guild ID: <code>${guild}</code>`, '📦 Quantity: <b>1 launch</b>'] : ['📦 Quantity: <b>1 key</b>']), ...(coupon ? [`🎟️ Coupon: <code>${escapeHtml(coupon.code)}</code> (−${coupon.percent}%)`] : []), `💰 Your total: <b>${total}</b>`, `👛 Wallet: ${wallet}`, '', 'Choose a payment method:'].join('\n');
   return show(ctx, text, [[blue(`Pay with Wallet (${total})`, `buy:${plan.id}:${nonce}`)], [green('Pay with UPI (INR)', `payu:${plan.id}`)],

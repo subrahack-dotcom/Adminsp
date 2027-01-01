@@ -2,6 +2,7 @@
 // button does all come from the server (`designView` in server/src/bot/design.js); the server checks the same rules again on
 // save (`cleanDesign` there). Keep the two in step.
 import { BUTTON_COLORS } from "./purchase-notify";
+import { richParts, type RichPart } from "./rich-text";
 
 export type DesignColor = "none" | "red" | "green" | "blue" | "yellow";
 /** `icon` is the short number of one of the owner's own premium emojis, shown before the button's name. */
@@ -31,7 +32,9 @@ export type DesignScreen = {
 /** `button_font`: the owner's one letter style for every button name of the bot, and `button_fonts` the styles the server knows (`src/lib/bot-fonts.ts`; both missing on a server that does not have the setting yet). */
 export type DesignData = { max_label: number; max_per_row: number; colors: string[]; screens: DesignScreen[]; products_full_line?: boolean; products_layout?: ProductLayout; wide_messages?: boolean; button_font?: string; button_fonts?: string[];
   /** How many link buttons of their own an owner may add to one screen (missing on a server that does not have them yet). */
-  max_links?: number };
+  max_links?: number;
+  /** true when the server reads every text style of rich-text.ts in a screen's message; an older server reads bold, italic, underline, strikethrough and monospace only */
+  text_styles?: boolean };
 
 export type ProductLayout = "auto" | "half" | "full";
 
@@ -147,42 +150,21 @@ export const screenBody = (d: ScreenDraft) => ({ text: d.text.trim(), rows: rows
 /** True while the screen looks exactly as a reset would leave it. */
 export const isStandard = (s: DesignScreen, d: ScreenDraft): boolean => JSON.stringify(screenBody(d)) === JSON.stringify(screenBody(standardDraft(s)));
 
-export type TextPart = { text: string; emoji?: number; bold?: true; italic?: true; underline?: true; strike?: true; code?: true };
-const STYLE = { b: "bold", i: "italic", u: "underline", s: "strike", code: "code" } as const;
-type Tag = keyof typeof STYLE;
-const TAGS: Tag[] = ["b", "i", "u", "s", "code"];
+export type TextPart = RichPart & { emoji?: number };
 /**
- * The message as the bot will show it, with the {words} of the screen filled in with made-up values. Only <b>, <i>, <u>, <s>
- * and <code> format text, and only when they are closed in order; anything else shows as typed (`designHtml` on the server).
- * A premium emoji ({e12}) is a part of its own that carries the emoji's number.
+ * A written message as it will look: its text styles (rich-text.ts), and each premium emoji ({e12}) as a part of its own that
+ * carries the emoji's number. `fill` changes the words between the emojis (the {words} of a screen); `all: false` reads only the
+ * styles an older server knows.
  */
-export function previewParts(text: string, fields: DesignField[]): TextPart[] {
-  const sample = new Map(fields.map((f) => [f.key, f.sample]));
-  const fill = (plain: string) => plain.replace(/\{(\w+)\}/g, (all, key: string) => sample.get(key) ?? all);
-  const parts: TextPart[] = [];
-  const open: Tag[] = [];
-  const add = (part: TextPart) => { for (const tag of open) part[STYLE[tag]] = true; parts.push(part); };
-  const push = (plain: string) => {
+export function textParts(text: string, fill: (plain: string) => string = (plain) => plain, all = true): TextPart[] {
+  return richParts(text, all).flatMap(({ text: plain, ...style }) =>
     // Split on {e12}: the odd pieces are emoji numbers.
-    plain.split(/\{e(\d{1,6})\}/).forEach((piece, i) => {
-      if (i % 2) add({ text: "", emoji: Number(piece) });
-      else if (piece) add({ text: fill(piece) });
-    });
-  };
-  const tag = /<(\/?)(b|i|u|s|code)>/g;
-  let last = 0;
-  for (let m = tag.exec(text); m; m = tag.exec(text)) {
-    const name = TAGS.find((t) => t === m[2]);
-    if (!name) continue;
-    const closing = m[1] === "/", top = open[open.length - 1];
-    const counts = closing ? top === name : top !== "code" && !open.includes(name);
-    push(text.slice(last, counts ? m.index : tag.lastIndex));
-    last = tag.lastIndex;
-    if (!counts) continue;
-    if (closing) open.pop(); else open.push(name);
-  }
-  push(text.slice(last));
-  return parts;
+    plain.split(/\{e(\d{1,6})\}/).flatMap((piece, i): TextPart[] => (i % 2 ? [{ ...style, text: "", emoji: Number(piece) }] : piece ? [{ ...style, text: fill(piece) }] : [])));
+}
+/** The message as the bot will show it, with the {words} of the screen filled in with made-up values (`designHtml` on the server). */
+export function previewParts(text: string, fields: DesignField[], all = true): TextPart[] {
+  const sample = new Map(fields.map((f) => [f.key, f.sample]));
+  return textParts(text, (plain) => plain.replace(/\{(\w+)\}/g, (whole, key: string) => sample.get(key) ?? whole), all);
 }
 
 /** Emoji offered with one tap. Any other emoji can be typed into the name from the keyboard. */

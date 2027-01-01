@@ -11,6 +11,7 @@ import {
 } from "@/lib/bot-design";
 import { BUTTON_FONTS, fontText } from "@/lib/bot-fonts";
 import { EmojiGrid, EmojiPic, EmojisCard, useBotEmojis } from "./bot-emojis";
+import { FormatBar, RichView } from "./rich-text";
 import { Busy, LoadError, Loading, useShopAction } from "./shared";
 
 const shadeOf = (color: DesignColor) => DESIGN_COLORS.find((c) => c.id === (color === "yellow" ? "none" : color))?.shade ?? "#3b4a5a";
@@ -32,15 +33,14 @@ const pill = (label: string, color: DesignColor, key: string, extra: { onClick?:
       style={{ flex: "1 1 0", minWidth: 0, border: 0, borderRadius: 8, padding: "9px 6px", background: shadeOf(color), color: "#fff", fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
         opacity: extra.dim ? 0.55 : 1, cursor: extra.onClick ? "pointer" : "default" }}>{extra.icon ? <><EmojiPic emoji={extra.icon} size={16} />{" "}</> : null}{label}{extra.onClick ? " ›" : ""}</button>);
 /** The screen as it will look in Telegram. Tapping a button that leads to another screen of the list opens that screen here. */
-function Preview({ screen, draft, emojis, font, known, onOpen }: { screen: DesignScreen; draft: ScreenDraft; emojis: BotEmoji[]; font: string | undefined; known: (id: string) => boolean; onOpen: (id: string) => void }) {
+function Preview({ screen, draft, emojis, styles, font, known, onOpen }: { screen: DesignScreen; draft: ScreenDraft; emojis: BotEmoji[]; /** false on an older server, which reads fewer text styles */ styles: boolean; font: string | undefined; known: (id: string) => boolean; onOpen: (id: string) => void }) {
   const emojiOf = (n: number | undefined) => (n ? emojis.find((e) => e.n === n) : undefined);
   const name = (b: ReturnType<typeof previewRows>[number][number]) => designLabel(b).replace(/\{(\w+)\}/g, (all, key: string) => b.values[key] ?? screen.fields.find((f) => f.key === key)?.sample ?? all);
   const rows = previewRows(screen, draft.items);
   const long = tooWide([...screen.sample_rows, ...rows.map((row) => row.map((b) => ({ label: name(b), icon: b.icon })))]);
   return <><div data-testid="design-preview" style={{ background: "#0e1621", borderRadius: 14, padding: 10 }}>
     <div data-testid="design-preview-text" style={{ background: "#182533", color: "#fff", borderRadius: 12, padding: "9px 11px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 13.5, lineHeight: 1.4 }}>
-      {previewParts(draft.text, screen.fields).map((p, i) => p.emoji ? (() => { const e = emojiOf(p.emoji); return e ? <span key={i} data-emoji={e.n}><EmojiPic emoji={e} size={18} /></span> : null; })() : <span key={i} style={{ fontWeight: p.bold ? 800 : 400, fontStyle: p.italic ? "italic" : "normal",
-        textDecoration: [p.underline ? "underline" : "", p.strike ? "line-through" : ""].join(" ").trim() || "none", ...(p.code ? { fontFamily: "monospace", color: "#7ec8f5" } : {}) }}>{p.text}</span>)}
+      <RichView parts={previewParts(draft.text, screen.fields, styles)} emojis={emojis} />
       {draft.text.trim() ? null : "…"}
     </div>
     {screen.sample_rows.map((row, r) => <div key={`s${r}`} style={{ display: "flex", gap: 4, marginTop: 4 }}>{row.map((b, i) => {
@@ -193,15 +193,16 @@ function DesignForm({ base, data, shared }: { base: string; data: DesignData; sh
     </div>
 
     <div className="card"><h3><Ic n="eye" /> How it looks: {screen.title}</h3>
-      <Preview screen={screen} draft={draft} emojis={emojis} font={data.button_font} known={(id) => data.screens.some((s) => s.id === id)} onOpen={go} />
+      <Preview screen={screen} draft={draft} emojis={emojis} styles={data.text_styles === true} font={data.button_font} known={(id) => data.screens.some((s) => s.id === id)} onOpen={go} />
       <div className="note" style={{ marginTop: 8 }}>{screen.no_buttons ? "This message has no buttons under it." : <>Buttons with › open another screen you can design: tap one to go there.{screen.sample_rows.length ? " The faded buttons are examples of what your bot adds by itself." : ""}</>}</div>
     </div>
 
     <div className="card"><h3><Ic n="chat" /> Message</h3>
       <textarea ref={box} className="tx" aria-label="Screen message" maxLength={screen.max_text} style={{ minHeight: 170, paddingTop: 10 }} value={draft.text} onChange={(e) => set({ text: e.target.value })} />
       <div className="note" style={{ textAlign: "right", margin: "4px 0 8px" }}>{draft.text.length} / {screen.max_text}</div>
-      <button type="button" className="ib" style={small} onClick={() => insert("<b>", "</b>")}><b>B</b>&nbsp; Make bold</button>
-      <div className="note" style={{ marginTop: 6 }}>Select some words and press Make bold. Words between &lt;b&gt; and &lt;/b&gt; are shown bold.</div>
+      {data.text_styles === true ? <FormatBar box={box} text={draft.text} max={screen.max_text} onChange={(text) => set({ text })} /> : <>
+        <button type="button" className="ib" style={small} onClick={() => insert("<b>", "</b>")}><b>B</b>&nbsp; Make bold</button>
+        <div className="note" style={{ marginTop: 6 }}>Select some words and press Make bold. Words between &lt;b&gt; and &lt;/b&gt; are shown bold.</div></>}
       {emojis.length ? <>
         <div className="note" style={{ margin: "10px 0 6px" }}>Tap a premium emoji to add it where your cursor is. It appears in the message as a short code like {emojiToken(emojis[0]?.n ?? 1)}; the picture above shows how it really looks:</div>
         <EmojiGrid emojis={emojis} label="Add a premium emoji to the message" onPick={(e) => insert(emojiToken(e.n))} />

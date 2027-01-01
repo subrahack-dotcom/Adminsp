@@ -235,11 +235,11 @@ test('a broadcast with nobody to send to finishes at once; with users it waits f
   const { as, base, pool, bot } = await shopWithBot();
   assert.equal((await as.get(`${base}/broadcast`).expect(200)).body.state, 'idle');
   await as.post(`${base}/broadcast`, { text: 'Hello' }).expect(201);
-  assert.deepEqual((await as.get(`${base}/broadcast`).expect(200)).body, { state: 'done', total: 0, sent: 0, failed: 0, blocked: 0, max_buttons: 2, button_colors: ['red', 'green', 'blue', 'yellow'], can_test: true, emoji_tokens: true });
+  assert.deepEqual((await as.get(`${base}/broadcast`).expect(200)).body, { state: 'done', total: 0, sent: 0, failed: 0, blocked: 0, max_buttons: 2, button_colors: ['red', 'green', 'blue', 'yellow'], can_test: true, emoji_tokens: true, text_styles: true });
   await pool.query("INSERT INTO bot_users(bot_id,tg_user_id) VALUES ($1,700001),($1,700002)", [bot.id]);
   await as.post(`${base}/broadcast`, { text: 'x'.repeat(3501) }).expect(400);
   await as.post(`${base}/broadcast`, { text: 'Sale today' }).expect(201);
-  assert.deepEqual((await as.get(`${base}/broadcast`).expect(200)).body, { state: 'running', total: 2, sent: 0, failed: 0, blocked: 0, max_buttons: 2, button_colors: ['red', 'green', 'blue', 'yellow'], can_test: true, emoji_tokens: true });
+  assert.deepEqual((await as.get(`${base}/broadcast`).expect(200)).body, { state: 'running', total: 2, sent: 0, failed: 0, blocked: 0, max_buttons: 2, button_colors: ['red', 'green', 'blue', 'yellow'], can_test: true, emoji_tokens: true, text_styles: true });
   await as.post(`${base}/broadcast`, { text: 'Again' }).expect(409);
 });
 

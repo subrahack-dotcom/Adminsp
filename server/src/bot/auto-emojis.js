@@ -4,6 +4,7 @@
 // It is done here, at the one place every message of a hosted bot passes (runtime.js `call`), so no screen has to ask for it. In a
 // text the normal emoji stays inside the premium one as its stand-in, so a bot whose maker has no Telegram Premium shows exactly
 // the normal emojis, with the rest of the message the same.
+import { hasStyle, richHtml, richPlain } from './rich-text.js';
 import { tg } from './telegram.js';
 
 const TTL_MS = 30000;        // how long the list is trusted before it is read again
@@ -127,20 +128,25 @@ export async function tokenBook(pool, botId, numbers) {
   return book;
 }
 const typedFields = body => [['text', 'entities'], ['caption', 'caption_entities']].filter(([field]) => typeof body?.[field] === 'string');
+// A plain-text message of a method that takes formatting: what a person wrote, not yet read as anything.
+const written = (body, method) => FORMATTED.has(method) && !body?.parse_mode && !typedFields(body).some(([, marks]) => body[marks]);
 /** The short numbers a plain-text message names as {e<n>}; none for a message that is formatted already, or of a method that takes no formatting. */
 export function tokenNumbers(body, method) {
-  if (!FORMATTED.has(method) || body?.parse_mode || typedFields(body).some(([, marks]) => body[marks])) return [];
+  if (!written(body, method)) return [];
   return [...new Set(typedFields(body).flatMap(([field]) => [...body[field].matchAll(TOKEN)].map(m => Number(m[1]))))].sort((a, b) => a - b);
 }
+/** Whether a plain-text message uses a text style (bold, monospace, a quote …: rich-text.js). */
+export const styledText = (body, method) => written(body, method) && typedFields(body).some(([field]) => hasStyle(body[field]));
 /**
- * A plain-text message that names saved emojis, twice: `rich` shows each as the premium emoji (as HTML, everything else escaped),
- * `plain` shows the normal emoji that stands in for it, for a bot Telegram refuses. A number that is not saved shows nothing.
+ * A written plain-text message, twice: `rich` shows its text styles and each named emoji as the premium emoji (as HTML, everything
+ * else escaped), `plain` is the same words without styles and with the normal emoji that stands in, for a bot Telegram refuses.
+ * A number that is not saved shows nothing.
  */
 export function tokenBodies(body, book) {
   const rich = { ...body, parse_mode: 'HTML' }; const plain = { ...body };
   for (const [field] of typedFields(body)) {
-    rich[field] = escapeHtml(body[field]).replace(TOKEN, (all, n) => { const e = book.get(Number(n)); return e ? `<tg-emoji emoji-id="${e.id}">${escapeHtml(e.fallback)}</tg-emoji>` : ''; });
-    plain[field] = body[field].replace(TOKEN, (all, n) => book.get(Number(n))?.fallback ?? '');
+    rich[field] = richHtml(body[field]).replace(TOKEN, (all, n) => { const e = book.get(Number(n)); return e ? `<tg-emoji emoji-id="${e.id}">${escapeHtml(e.fallback)}</tg-emoji>` : ''; });
+    plain[field] = richPlain(body[field]).replace(TOKEN, (all, n) => book.get(Number(n))?.fallback ?? '');
   }
   return { rich, plain };
 }
@@ -154,9 +160,9 @@ export function tokenBodies(body, book) {
 export async function tgPremium(pool, fetcher, token, method, body, { botId = null } = {}) {
   const has = typeof body?.text === 'string' || typeof body?.caption === 'string' || Array.isArray(body?.reply_markup?.inline_keyboard);
   if (!has) return tg(fetcher, token, method, body);
-  // The emojis its writer named as {e<n>} first. The emoji list not being readable must never stop a message.
+  // The text styles and the emojis its writer named as {e<n>} first. The emoji list not being readable must never stop a message.
   const numbers = tokenNumbers(body, method);
-  const named = numbers.length ? tokenBodies(body, await tokenBook(pool, botId, numbers).catch(() => new Map())) : null;
+  const named = numbers.length || styledText(body, method) ? tokenBodies(body, numbers.length ? await tokenBook(pool, botId, numbers).catch(() => new Map()) : new Map()) : null;
   const safe = named?.plain ?? body;
   const book = await premiumBook(pool).catch(() => null);
   const rich = premiumEverywhere(named?.rich ?? body, book, { icons: botId === null || !iconsBlocked(botId), method });

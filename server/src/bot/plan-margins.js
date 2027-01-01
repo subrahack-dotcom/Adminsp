@@ -60,3 +60,36 @@ export async function syncPrices(db, botId, costs) {
   }
   return changed;
 }
+
+/* ---- Event discount (owner's request 2027-01-01) ----
+ * A bot owner takes a percentage or a fixed rupee amount off the bot's prices, for all products or for one product (bot_discounts).
+ * `discountCut` / `discountPrice` / `discountBadge` / `pickDiscount` are mirrored in src/lib/bot-margins.ts; change both together. */
+/** The product id that stands for "all products" in bot_discounts. */
+export const ALL_PRODUCTS = '00000000-0000-0000-0000-000000000000';
+export const MAX_DISCOUNT_LABEL = 24, MAX_DISCOUNT_PCT = 99;
+export const discountInput = z.object({ kind: z.enum(['pct', 'fixed']), value: z.number().positive().max(9999999),
+  label: z.string().trim().max(MAX_DISCOUNT_LABEL).default(''), active: z.boolean().default(true) }).strict()
+  .refine(d => d.kind === 'fixed' || d.value <= MAX_DISCOUNT_PCT, `A percentage discount can be at most ${MAX_DISCOUNT_PCT}%`)
+  .refine(d => Math.abs(Math.round(d.value * 100) - d.value * 100) < 1e-6, 'Use at most 2 decimal places');
+/** The discount that counts for a product: its own while it is on, else the all-products one while that is on, else none. */
+export const pickDiscount = (all, own) => (own?.active ? own : all?.active ? all : null);
+/** What a discount takes off a price, in paise, before the cost is looked at. */
+export const discountCut = (pricePaise, d) => (!d ? 0 : d.kind === 'pct' ? Math.round(Number(pricePaise) * Number(d.value) / 100) : Math.round(Number(d.value) * 100));
+/**
+ * A price after a discount: { paise, off }. Never below `floorPaise` (what the bot owner pays for the plan), never below ₹1
+ * (an own-stock plan has no cost, and a price of 0 would mean "not on sale"), and never above the price itself.
+ */
+export function discountPrice(pricePaise, floorPaise, d) {
+  const price = Number(pricePaise);
+  if (!d || !(price > 0)) return { paise: price, off: 0 };
+  const least = Math.min(price, Math.max(Number(floorPaise ?? 0), 100));
+  const paise = Math.max(price - discountCut(price, d), least);
+  return { paise, off: price - paise };
+}
+const plainMoney = paise => (Number(paise) % 100 === 0 ? `₹${Number(paise) / 100}` : `₹${(Number(paise) / 100).toFixed(2)}`);
+/** The words of the badge: "10% OFF" or "₹5 OFF". When the cost stopped the discount short, the rupees really taken off; '' when nothing is. */
+export function discountBadge(d, pricePaise, offPaise) {
+  if (!d || !(offPaise > 0)) return '';
+  if (offPaise !== discountCut(pricePaise, d)) return `${plainMoney(offPaise)} OFF`;
+  return d.kind === 'pct' ? `${+Number(d.value)}% OFF` : `${plainMoney(Math.round(Number(d.value) * 100))} OFF`;
+}

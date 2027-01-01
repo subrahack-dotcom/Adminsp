@@ -1,6 +1,7 @@
 import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/react-start";
 
 import { renderErrorPage } from "./lib/error-page";
+import { checkedFetch } from "./lib/human-check";
 
 const errorMiddleware = createMiddleware().server(async ({ next }) => {
   try {
@@ -32,4 +33,6 @@ const csrfMiddleware = createCsrfMiddleware({
 // project did not intentionally replace it.
 export const startInstance = createStart(() => ({
   requestMiddleware: [errorMiddleware, csrfMiddleware],
+  // Every server function call from an open page: Cloudflare's human check becomes a reload instead of raw HTML on screen.
+  serverFns: { fetch: checkedFetch },
 }));

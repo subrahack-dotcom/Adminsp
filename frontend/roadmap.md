@@ -1,17 +1,12 @@
 # Roadmap
 
-Imported from `admin-shops_v12.zip` on 2027-01-01 (v8 import: 2026-12-31). Migration record: `.lovable/migrate-external-project/ledger.json`. Earlier history: `docs/handoff/roadmap-before-this-import.md`.
+Imported from `archive-to-app-studio-997-main.zip` on 2027-01-01. Migration record: `.lovable/migrate-external-project/ledger.json`. Earlier history: `docs/handoff/`.
 
-- [x] Website at the project root, shop server in `server/`; 354 website tests pass and the sign-in page opens in this project (2027-01-01). Server tests not run here (need a PostgreSQL).
-- [x] Sample view removed from the website at the owner's request (2027-01-01); the sign-in page and dashboards are as in the owner's archive.
-- [ ] Asked owner again in this project (2027-01-01): keep data, accounts and bots on the owner's own server, or move to Lovable Cloud. Built as own server until answered.
-- [ ] Waiting on owner: BACKEND_URL (SESSION_SECRET is generated in this project), optional WEBSITE_KEY and GROQ_API_KEY, in this project's secrets; then check live sign-in and screens.
-- [ ] Waiting on owner: redeploy `server/` (version notice-cloudinary-1, migrations 086 to 088 run by themselves) before the website is published; then publish and connect the domain.
-- [ ] After connecting, not checked from here: Telegram bots, FamGateway/PanelPay payments, supplier loads, assistant answers, browser push.
-- [x] Database copy: button that keeps the two connection strings saved; they can be changed (owner, 2026-12-31).
-- [x] Premium emojis: unique gradient instead of the checkerboard, every colour of emoji visible (owner, 2026-12-31).
-- [x] Products: option to hide chosen products from the shop; an automatic load never shows them again (owner, 2026-12-31).
-- [x] Hosted bots: products, prices and the wallet that pays follow the account whose Shop Collection API key is saved in the bot (owner, 2027-01-01).
-- [x] Hosted bots: purchase message can be posted in a channel and carry an optional image; second ready-made design (owner, 2027-01-01). Checked with a stand-in for Telegram, not a real channel.
-- [x] Purchase notification banner: the picture is kept on Cloudinary, not in the database (owner, 2027-01-01). Checked with a stand-in for Cloudinary and Telegram, not the real accounts.
-- [ ] Waiting on owner: CLOUDINARY_URL in the shop server's variables (Railway), then redeploy `server/`; until then no banner can be saved.
+- [x] Owner chose (2027-01-01): data, accounts and bots stay on the owner's own server, never Lovable Cloud.
+- [ ] Waiting on owner: BACKEND_URL (optional WEBSITE_KEY, GROQ_API_KEY, GROQ_MODEL) in this project's secrets; then check live sign-in and the signed-in screens.
+- [ ] Waiting on owner: the shop server's ALLOWED_ORIGINS must list this project's address before the website is published.
+- [ ] After connecting, not checked from here: Telegram bots, FamGateway/PanelPay payments, supplier loads, assistant answers, browser push, Cloudinary banners.
+- [x] Re-checked after import (2027-01-01): 365 website tests and all 411 server tests pass on a temporary PostgreSQL; the four message editors show the formatting toolbar and a live preview in a browser against a local copy of the server. The Broadcast editor had no toolbar and got one.
+- [x] Event Discount for bot owners: all products or one product, percent or fixed rupees, label, on/off, never below cost; shown on the bot's price buttons and used at checkout (owner, 2027-01-01). Checked with tests and in a browser; not seen in real Telegram.
+- [ ] Waiting on owner: redeploy `server/` (version event-discount-1, migration 089 runs by itself) with CLOUDINARY_URL set; until then the Event discount card stays away on the website.
+- [ ] Waiting on owner: the shop server's address is behind a Cloudflare check that refuses the website; turn it off for the API or use the server's direct address in BACKEND_URL.

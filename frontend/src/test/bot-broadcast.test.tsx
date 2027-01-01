@@ -60,4 +60,17 @@ describe("Manage My Shop → Broadcast", () => {
     fireEvent.click(screen.getByRole("button", { name: /Add a button/ }));
     expect(screen.queryByRole("button", { name: "Green" })).toBeNull();
   });
+  it("shows the style buttons and the styled preview on a server that sends styles, and neither on an older one", () => {
+    show({ ...idle, text_styles: true });
+    const bar = screen.getByRole("toolbar", { name: "Text style" });
+    expect([...bar.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["B", "I", "U", "S", "Mono", "Block", "Quote", "Expand quote", "Spoiler", "Link"]);
+    fireEvent.change(screen.getByLabelText("Broadcast message"), { target: { value: "Sale <b>today</b>" } });
+    const preview = screen.getByTestId("broadcast-preview");
+    expect(preview.textContent).toBe("Sale today");          // the tags are shown as the style, not as text
+    const word = (t: string) => [...preview.querySelectorAll<HTMLElement>("span")].find((el) => el.textContent === t);
+    expect([word("today")?.style.fontWeight, word("Sale ")?.style.fontWeight]).toEqual(["800", "400"]);
+    cleanup();
+    show(idle);
+    expect(screen.queryByRole("toolbar", { name: "Text style" })).toBeNull();
+  });
 });

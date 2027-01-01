@@ -6,7 +6,8 @@ import { AlertsTab } from "./bot-alerts";
 import { DesignTab } from "./bot-design";
 import { useBotEmojis } from "./bot-emojis";
 import { AddPremiumEmoji, PremiumNote, TokenText, insertAtCursor } from "./emoji-tokens";
-import { emojiToken } from "@/lib/bot-design";
+import { emojiToken, textParts } from "@/lib/bot-design";
+import { FormatBar, RichView } from "./rich-text";
 import { NotifyTab } from "./bot-notify";
 import { OwnersCard } from "./bot-owners";
 import { ButtonsEditor, ButtonsPreview } from "./message-buttons";
@@ -26,7 +27,7 @@ type Dashboard = {
   recent: { item: string; user_id: string; date: string; price_inr: number; order_no?: number | null }[];
 };
 type Settings = { settings: Record<string, string>; famgateway?: boolean; api_auto: boolean; direct_allowed: boolean; direct_on: boolean; api_payer?: string; api_problem?: string };
-type BroadcastState = { state: "idle" | "running" | "done"; total: number; sent: number; failed: number; blocked: number; max_buttons?: number; button_colors?: string[]; can_test?: boolean; /** true when the server shows {e<n>} in the message as that saved premium emoji; missing on an older server */ emoji_tokens?: boolean };
+type BroadcastState = { state: "idle" | "running" | "done"; total: number; sent: number; failed: number; blocked: number; max_buttons?: number; button_colors?: string[]; can_test?: boolean; /** true when the server shows {e<n>} in the message as that saved premium emoji; missing on an older server */ emoji_tokens?: boolean; /** true when the server sends the text styles (bold, monospace, a quote …) a message carries; missing on an older server */ text_styles?: boolean };
 type TabId = "dash" | "prod" | "cat" | "users" | "pay" | "dsg" | "bc" | "ntf" | "alr" | "ctl";
 const TABS: [TabId, string][] = [["dash", "Sales"], ["prod", "Products"], ["cat", "Categories"], ["users", "Users"], ["pay", "Payment"], ["dsg", "Design"], ["bc", "Broadcast"], ["ntf", "Notify"], ["alr", "Alerts"], ["ctl", "Control"]];
 /** The Notify tab exists only on bots the admin opened purchase notifications for, the Alerts tab only on bots the admin opened admin alerts for. */
@@ -140,6 +141,8 @@ export function BroadcastTab({ base }: { base: string }) {
   const x = status.data;
   // {e<n>} in the message is a saved premium emoji; only a server that says so understands it. The pictures are read once one is named.
   const tokens = x?.emoji_tokens === true;
+  // The style buttons and the styled preview: only for a server that sends the styles, so an older one never posts raw tags.
+  const styles = x?.text_styles === true;
   const box = useRef<HTMLTextAreaElement>(null);
   const premium = useBotEmojis(base, tokens && /\{e\d{1,6}\}/.test(text));
   const running = x?.state === "running";
@@ -163,13 +166,16 @@ export function BroadcastTab({ base }: { base: string }) {
     <div className="note" style={{ marginBottom: 8 }}>Your message goes to all <b>{users}</b> users of your bot, as a normal message from your bot.</div>
     <textarea ref={box} className="tx" maxLength={3500} placeholder="Write your message…" aria-label="Broadcast message" style={{ minHeight: 150 }} value={text} onChange={(e) => setText(e.target.value)} />
     <div className="note" style={{ textAlign: "right", margin: "4px 0 8px" }}>{text.length} / 3500</div>
+    {styles ? <div style={{ marginBottom: 10 }}><FormatBar box={box} text={text} max={3500} onChange={setText} /></div> : null}
+    {styles && !tokens && text.trim() ? <div style={{ marginBottom: 10 }}><span className="lbl">Preview</span>
+      <div className="card" style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }} data-testid="broadcast-preview"><RichView parts={textParts(text.trim())} emojis={[]} /></div></div> : null}
     {tokens ? <div style={{ marginBottom: 10 }}><AddPremiumEmoji base={base} disabled={busy !== null} onPick={(e) => {
       const next = insertAtCursor(box, text, emojiToken(e.n));
       if (next.length > 3500) return toast("This message can have at most 3500 characters", "bad");
       setText(next);
     }} /><PremiumNote />
       {text.trim() ? <><span className="lbl" style={{ marginTop: 10 }}>Preview</span>
-        <div className="card" style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }} data-testid="broadcast-preview"><TokenText text={text.trim()} emojis={premium.emojis} loaded={Boolean(premium.data)} /></div></> : null}</div> : null}
+        <div className="card" style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }} data-testid="broadcast-preview">{styles ? <RichView parts={textParts(text.trim())} emojis={premium.emojis} loaded={Boolean(premium.data)} /> : <TokenText text={text.trim()} emojis={premium.emojis} loaded={Boolean(premium.data)} />}</div></> : null}</div> : null}
     <ButtonsPreview buttons={buttons} testId="broadcast-buttons-preview" style={{ marginBottom: 10 }} />
     {x?.can_test ? <><button className="ib" style={{ height: 38, padding: "0 12px", marginBottom: 6 }} disabled={busy !== null} onClick={() => {
       const body = ready(); if (body) void act("test", () => call("POST", `${base}/broadcast/test`, { body }), "Test sent to your bot admin Telegram");

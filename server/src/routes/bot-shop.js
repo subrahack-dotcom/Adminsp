@@ -18,6 +18,7 @@ import { applyDefaultCategories, defaultCategories, defaultCategoriesOf } from '
 import { keepPlan, keptCatalog } from '../bot/kept-stock.js';
 import { OWN_LIMITS, ownCatalog, ownStockRoutes } from '../bot/own-stock.js';
 import { pricePresetRoutes } from '../bot/price-presets.js';
+import { discountRoutes } from '../bot/discounts.js';
 import { asMargin, livePrices, ownerSave, planMarginInput, syncPrices } from '../bot/plan-margins.js';
 import { resellerEvent, sendRoleBanner } from '../bot/role-banner.js';
 import { MAX_OWNERS, cleanOwners, extraOwners } from '../bot/owners.js';
@@ -468,6 +469,8 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken, env = process
 
   // ---- The bot owner's own products and their uploaded keys ----
   ownStockRoutes(router, pool, { logEvent, shopCatalog, settled });
+  // ---- Event discount: a percentage or rupees off, for all products or one ----
+  discountRoutes(router, pool, { logEvent, shopCatalog });
   // ---- Saved price lists (presets) of the bot's own user and reseller prices ----
   pricePresetRoutes(router, pool, { logEvent, plans: async bot => { const rate = (await publicSettings(pool)).inr_per_usd;
     return (await shopCatalog(pool, bot)).flatMap(p => p.plans.map(pl => ({ id: pl.id, product: p.name, label: pl.label, floor: floorPaise(pl, rate) }))); } });
@@ -732,7 +735,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken, env = process
       FROM bot_purchases p WHERE p.bot_id=$1 AND p.status='completed' ORDER BY p.settled_at DESC NULLS LAST LIMIT 1`, [id])).rows[0];
     return p ? { item: p.item, at: p.settled_at, sent: p.sent, old_server: p.old_server === true, note: table === 'bot_admin_alerts' ? '' : p.notice_note } : null;
   };
-  router.get('/ctl/notify', async (req, res) => res.json({ allowed: Boolean(req.bot.notify_allowed), ...savedNotify(req.bot), fields: NOTICE_FIELDS, max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, default_text: DEFAULT_TEXT, card_text: CARD_TEXT, can_test_me: true, emoji_tokens: true, channels: true,
+  router.get('/ctl/notify', async (req, res) => res.json({ allowed: Boolean(req.bot.notify_allowed), ...savedNotify(req.bot), fields: NOTICE_FIELDS, max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, default_text: DEFAULT_TEXT, card_text: CARD_TEXT, can_test_me: true, emoji_tokens: true, text_styles: true, channels: true,
     image_id: req.bot.notify_allowed ? await noticeImageId(pool, req.bot.id) : '', max_caption: MAX_CAPTION,
     ...(req.bot.notify_allowed ? { recent: await recent('bot_purchase_notices', req.bot.id), last_sale: await lastSale('bot_purchase_notices', req.bot.id) } : { recent: [] }) }));
   router.post('/ctl/notify', async (req, res) => {
@@ -837,7 +840,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken, env = process
 
   // ---- Broadcast ----
   const lastBroadcast = async id => (await pool.query('SELECT state,total,sent,failed,blocked FROM bot_broadcasts WHERE bot_id=$1 ORDER BY created_at DESC,id LIMIT 1', [id])).rows[0];
-  router.get('/broadcast', async (req, res) => res.json({ ...((await lastBroadcast(req.bot.id)) ?? { state: 'idle', total: 0, sent: 0, failed: 0, blocked: 0 }), max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, can_test: true, emoji_tokens: true }));
+  router.get('/broadcast', async (req, res) => res.json({ ...((await lastBroadcast(req.bot.id)) ?? { state: 'idle', total: 0, sent: 0, failed: 0, blocked: 0 }), max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, can_test: true, emoji_tokens: true, text_styles: true }));
   const broadcastSchema = z.object({ text: z.string().trim().min(1).max(3500), buttons: z.array(z.unknown()).optional() }).strict();
   // Sends the typed message to the bot admin alone, as a trial; nothing is queued and no customer gets it.
   router.post('/broadcast/test', async (req, res) => {

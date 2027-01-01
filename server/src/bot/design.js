@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { DIVIDER, escapeHtml } from './format.js';
+import { richHtml } from './rich-text.js';
 import { BUTTON_COLORS, buttonLook } from './notify.js';
 import { emojiChoices, emojiHtml, emojiIcon, emojiView, EMOJI_LIMIT_LOW, fetchMissingPictures, loadEmojiPack, pictureCount, removeEmojis, setEmojiChoices, setEmojiMax } from './emojis.js';
 import { emojisIn } from './auto-emojis.js';
@@ -301,23 +302,10 @@ export function screenLook(bot, id, forceStandard = false) {
 }
 
 /**
- * The owner's text as Telegram takes it. Only <b>, <i>, <u>, <s> and <code> format text, and only when they are closed in order;
+ * The owner's text as Telegram takes it: only the styles of rich-text.js format text, and only when they are closed in order;
  * everything else is plain text, so nothing a bot owner types can make Telegram refuse the message.
  */
-export function designHtml(raw) {
-  const src = String(raw); const out = []; const open = [];
-  const tag = /<(\/?)(b|i|u|s|code)>/g; let last = 0; let m;
-  while ((m = tag.exec(src))) {
-    out.push(escapeHtml(src.slice(last, m.index))); last = tag.lastIndex;
-    const [all, closing, name] = m;
-    if (!closing && open.at(-1) !== 'code' && !open.includes(name)) { open.push(name); out.push(all); }
-    else if (closing && open.at(-1) === name) { open.pop(); out.push(all); }
-    else out.push(escapeHtml(all));
-  }
-  out.push(escapeHtml(src.slice(last)));
-  while (open.length) out.push(`</${open.pop()}>`);
-  return out.join('');
-}
+export const designHtml = richHtml;
 /**
  * The screen's message with its {words} filled in. A {word} this screen does not know stays as typed. `book` holds the owner's
  * premium emojis ({e<n>} in the text); they are put in before the customer's own values, so a customer's name can never add one.
@@ -363,7 +351,7 @@ export function designView(bot, base = null, products = null) {
   const full = layout === 'full';
   return { max_label: MAX_LABEL, max_per_row: MAX_PER_ROW, colors: DESIGN_COLORS, products_full_line: full, products_layout: layout, wide_messages: bot.wide_messages === true,
     // The owner's one letter style for every button name of the bot, and the styles on offer.
-    max_links: MAX_LINKS,
+    max_links: MAX_LINKS, text_styles: true,
     button_font: BUTTON_FONT_IDS.includes(bot.button_font) ? bot.button_font : 'none', button_fonts: BUTTON_FONT_IDS,
     screens: SCREENS.map(s => {
       const look = screenLook(bot, s.id);

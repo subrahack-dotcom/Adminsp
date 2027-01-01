@@ -366,7 +366,7 @@ test('a bot goes offline when its plan ends, when switched off, and when deleted
   await t.app.locals.botRuntime.sweep();
   const sale = t.fetcher.of('sendMessage').filter(c => c.body.text === 'Sale today');
   assert.equal(sale.length, 1); assert.equal(sale[0].body.chat_id, t.from.id);
-  assert.deepEqual((await t.as.get(`/api/me/hosting/bots/${t.bot.id}/broadcast`).expect(200)).body, { state: 'done', total: 1, sent: 1, failed: 0, blocked: 0, max_buttons: 2, button_colors: ['red', 'green', 'blue', 'yellow'], can_test: true, emoji_tokens: true });
+  assert.deepEqual((await t.as.get(`/api/me/hosting/bots/${t.bot.id}/broadcast`).expect(200)).body, { state: 'done', total: 1, sent: 1, failed: 0, blocked: 0, max_buttons: 2, button_colors: ['red', 'green', 'blue', 'yellow'], can_test: true, emoji_tokens: true, text_styles: true });
   assert.equal(sale[0].body.reply_markup, undefined);   // no buttons were asked for
   await t.app.locals.botRuntime.sweep();
   assert.equal(t.fetcher.of('sendMessage').filter(c => c.body.text === 'Sale today').length, 1);

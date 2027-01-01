@@ -3,6 +3,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState, type
 import { SaveSwitches, Toggle, sendTogether, useAdmin, useAdminQuery, useSwitches } from "@/components/admin/core";
 import { MoveKeysBox, OwnStock, YourStockBox } from "./bot-own-stock";
 import { PricePresets } from "./bot-price-presets";
+import { EventDiscounts } from "./bot-discounts";
 import { em, Ei } from "./emoji";
 import { Busy, EmptyBox, LoadError, Loading, PriceMoveTag, priceText, rupee, useShopAction } from "./shared";
 import { EmojiPickButton } from "./bot-emojis";
@@ -261,6 +262,7 @@ export function ProductsTab({ base }: { base: string }) {
       <button className="btn ghost" style={{ margin: "0 0 6px" }} disabled={busy !== null} onClick={() => void applyDefault()}><Busy on={busy === "reseller-default"}>{em("🏷")} Use default reseller price</Busy></button>
       <div className="note">Sets the reseller price of every plan to the default the shop gives it ({withDefault.length} plan{withDefault.length === 1 ? "" : "s"}), in one tap. You can still type your own reseller price for any plan afterwards.</div></div> : null}
     <PricePresets base={base} unsaved={Object.keys(draft).length > 0} onUsed={() => setDraft({})} />
+    <EventDiscounts base={base} products={all.filter((p) => !p.hidden).map((p) => ({ pid: p.pid, name: p.name, plans: p.plans.map((pl) => ({ price: pl.price, cost: pl.cost, own: pl.own })) }))} />
     <OwnStock base={base} />
     <div className="sec">All products in your bot</div>
     {q.data.product_look?.all_colors ? <AllColorBox base={base} look={q.data.product_look} products={all} /> : null}

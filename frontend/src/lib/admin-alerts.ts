@@ -1,5 +1,6 @@
 // Admin alerts of a hosted bot (the owner's second bot that privately reports deposits, payments and purchases), as the website
 // shows and edits them. The server checks the same rules again on save (`cleanAlerts` in server/src/bot/alerts.js); keep the two in step.
+import { tagsOf } from "./rich-text";
 export type AlertKind = { id: string; label: string };
 export type AlertsForm = { on: boolean; token: string; send_admin: boolean; extra_ids: string[]; events: Record<string, boolean> };
 /** One real event the bot queued and how it ended; a test message is never in this list. */
@@ -42,16 +43,22 @@ export function alertsProblem(f: AlertsForm, hasToken: boolean, maxIds = 5): str
 // Admin → Telegram bots → Alert design: what the server tells about each alert (`alertDesignView` in server/src/bot/alerts.js).
 export type AlertField = { key: string; help: string; sample: string };
 export type AlertDesignKind = { id: string; label: string; text: string; custom: boolean; default_text: string; fields: AlertField[] };
-export type AlertDesignData = { max_text?: number; emoji_tokens?: boolean; kinds: AlertDesignKind[] };
+export type AlertDesignData = { max_text?: number; emoji_tokens?: boolean; /** true when the server reads text styles (rich-text.ts) in an alert */ text_styles?: boolean; kinds: AlertDesignKind[] };
 /**
  * An alert's text with the made-up values in it, as `renderAlert` on the server does with the real ones: a line that names a value
  * this event does not have is left out, and another {word} stays as typed.
  */
 export function alertPreview(text: string, fields: AlertField[]): string {
   const values = new Map(fields.map((f) => [f.key, f.sample]));
-  return text.split("\n").flatMap((line) => {
+  const kept: string[] = [];
+  // A text style that a left-out line opened or closed still opens or closes: its tags move to the next line that stays (`renderAlert` on the server).
+  let carry = "";
+  for (const line of text.split("\n")) {
     let empty = false;
     const filled = line.replace(/\{(\w+)\}/g, (all, key: string) => { const value = values.get(key); if (value === undefined) return all; if (value === "") empty = true; return value; });
-    return empty ? [] : [filled];
-  }).join("\n");
+    if (empty) carry += tagsOf(line); else { kept.push(carry + filled); carry = ""; }
+  }
+  const lastLine = kept.length - 1;
+  if (carry && lastLine >= 0) kept[lastLine] = `${kept[lastLine] ?? ""}${carry}`;
+  return kept.join("\n");
 }

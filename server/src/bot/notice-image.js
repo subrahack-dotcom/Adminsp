@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { ApiError } from '../errors.js';
 import { TelegramError } from './telegram.js';
+import { richPlain } from './rich-text.js';
 
 /** The website makes a picture smaller before it sends it (src/lib/notice-image.ts): keep the two limits in step. */
 export const MAX_IMAGE_BYTES = 700 * 1024;
@@ -67,8 +68,8 @@ export async function loadNoticeImage(pool, cloud, botId) {
   return row ? { botId, id: row.id, source: row.image ?? row.image_url, fileId: row.file_id, busy: null, refused: false } : null;
 }
 
-/** How long a text is for Telegram: a premium emoji written as {e<n>} counts as the emoji, not as its code. */
-export const captionLength = text => String(text).replace(/\{e\d{1,6}\}/g, '⭐️').length;
+/** How long a text is for Telegram: a premium emoji written as {e<n>} counts as the emoji, not as its code, and a text style's tags do not count. */
+export const captionLength = text => richPlain(text).replace(/\{e\d{1,6}\}/g, '⭐️').length;
 // Telegram does not take the picture (or its saved name): the chat itself is fine.
 const aboutPicture = error => error instanceof TelegramError && error.status === 400 && /photo|image|file|media/i.test(error.description);
 
