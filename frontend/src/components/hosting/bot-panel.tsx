@@ -12,7 +12,7 @@ import { OwnersCard } from "./bot-owners";
 import { ButtonsEditor, ButtonsPreview } from "./message-buttons";
 import { buttonsProblem, tidyButtons, type NotifyButton } from "@/lib/purchase-notify";
 import { em, Ei } from "./emoji";
-import { REMOVE_SHOP_KEY_FIRST, apiKeyBoxes } from "@/lib/bot-load-source";
+import { REMOVE_SHOP_KEY_FIRST, apiKeyBoxes, keyStatus } from "@/lib/bot-load-source";
 import { paymentGateway, paymentKeys } from "@/lib/bot-payment";
 import { Busy, LoadError, Loading, rupee, useShopAction } from "./shared";
 
@@ -25,7 +25,7 @@ type Dashboard = {
   top: { item: string; orders: number; revenue_inr: number }[];
   recent: { item: string; user_id: string; date: string; price_inr: number; order_no?: number | null }[];
 };
-type Settings = { settings: Record<string, string>; famgateway?: boolean; api_auto: boolean; direct_allowed: boolean; direct_on: boolean };
+type Settings = { settings: Record<string, string>; famgateway?: boolean; api_auto: boolean; direct_allowed: boolean; direct_on: boolean; api_payer?: string; api_problem?: string };
 type BroadcastState = { state: "idle" | "running" | "done"; total: number; sent: number; failed: number; blocked: number; max_buttons?: number; button_colors?: string[]; can_test?: boolean; /** true when the server shows {e<n>} in the message as that saved premium emoji; missing on an older server */ emoji_tokens?: boolean };
 type TabId = "dash" | "prod" | "cat" | "users" | "pay" | "dsg" | "bc" | "ntf" | "alr" | "ctl";
 const TABS: [TabId, string][] = [["dash", "Sales"], ["prod", "Products"], ["cat", "Categories"], ["users", "Users"], ["pay", "Payment"], ["dsg", "Design"], ["bc", "Broadcast"], ["ntf", "Notify"], ["alr", "Alerts"], ["ctl", "Control"]];
@@ -111,7 +111,7 @@ function PaymentForm({ base, data }: { base: string; data: Settings }) {
       {save("rewards", ["referral_pct", "top_buyer_prize", "spin_balance_pct", "spin_balance_min", "spin_balance_max", "spin_coupon_pct", "spin_coupon_min", "spin_coupon_max"])}
       <div className="note" style={{ marginTop: 10 }}>How To Buy video: open your bot in Telegram from the admin account and send it the video. The bot asks before using it.</div></div>
     {boxes.shop ? <div className="card"><h3><Ic n="key" /> Shop Collection API key</h3>
-      <div className="note" style={{ marginBottom: 6 }}>{data.api_auto ? "Not set yet." : em(data.direct_on ? "✅ Saved, but not used while the Real Admin Shop token below is set. Keep only one of the two." : "✅ Set. Your bot loads this shop's products at your price here.")} Paste your API key and save: every product then goes on sale in your bot at the shop's default price by itself, and you can change any price in Products. Without a key here, your bot shows no shop product.</div>
+      <div className="note" style={{ marginBottom: 6 }}>{data.api_auto ? "Not set yet." : em(data.direct_on ? "✅ Saved, but not used while the Real Admin Shop token below is set. Keep only one of the two." : keyStatus(data))} Paste your API key and save: every product then goes on sale in your bot at the shop's default price by itself, and you can change any price in Products. Without a key here, your bot shows no shop product.</div>
       {inp("store_api_key", "API key", "Paste your API key", "Empty and saved = no key set.")}{save("API key", ["store_api_key"])}</div> : null}
     {boxes.real === "hidden" ? null : <div className="card"><h3><Ic n="plug" /> Real Admin Shop API</h3>
       {boxes.real === "locked" ? <>

@@ -20,12 +20,11 @@ export const getLoginStatus = createServerFn({ method: "GET" }).handler(async ()
 export const getSignInPage = createServerFn({ method: "GET" }).handler(async () => {
   setResponseHeader("Cache-Control", "private, no-store");
   const status = await readLoginStatus();
-  const connected = Boolean(backendUrl());
-  if (!process.env["SESSION_SECRET"]) return { ...status, connected, signedIn: false };
+  if (!process.env["SESSION_SECRET"]) return { ...status, signedIn: false };
   const session = await adminSession();
   // During maintenance only the main admin keeps a session; everyone else sees the notice.
   const signedIn = Boolean(session.data.unlocked) && (session.data.role === "admin" || !status.maintenance);
-  return { ...status, connected, signedIn };
+  return { ...status, signedIn };
 });
 
 export const unlockAdmin = createServerFn({ method: "POST" })
@@ -136,8 +135,6 @@ export const getAdminDashboardData = createServerFn({ method: "GET" }).handler(a
     secureAccess: Boolean(session.data.admin),
     // Public seller API address for the user's API documentation; not a secret.
     apiBase: `${(process.env["BACKEND_URL"] ?? "").replace(/\/+$/, "")}/api/v1`,
-    // Set only by getSampleDashboard (sample.functions.ts).
-    sample: null,
   };
 });
 

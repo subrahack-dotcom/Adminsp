@@ -511,7 +511,6 @@ textarea.bulk-text { height: 160px; margin-bottom: 10px; font-family: ui-monospa
 .login-link { display: block; margin: 14px auto 0; font-size: 14px; }
 .login-note { padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); } .login-note h2 { margin: 0 0 6px; font-size: 18px; font-weight: 700; } .login-note p { margin: 0; color: var(--mut); white-space: pre-line; overflow-wrap: anywhere; }
 .login-note.stop { border-color: var(--bad); } .login-note.stop p + p { margin-top: 10px; color: var(--txt); }
-.login-sample { margin-bottom: 18px; text-align: left; } .login-sample > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } .login-sample .btn { flex: 1 1 130px; width: auto; padding-inline: 8px; font-size: 13px; text-decoration: none; white-space: nowrap; }
 .login-err { min-height: 20px; margin-top: 12px; color: var(--bad); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; scroll-behavior: auto !important; } }

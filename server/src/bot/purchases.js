@@ -1,7 +1,7 @@
 // Buying a key inside a hosted bot. Order of events, so money can never be lost or taken twice:
 //  1. reserve: the customer's rupee wallet is debited and a 'pending' purchase is saved, in one committed step.
-//  2. fulfil: a key the bot owner uploaded for the plan ("Your stock") is given first and nothing is ordered; otherwise the key is ordered through the bot owner's own seller account (placeOrder: own stock or the API),
-//     which debits the owner's wallet at the owner's price.
+//  2. fulfil: a key the bot owner uploaded for the plan ("Your stock") is given first and nothing is ordered; otherwise the key is ordered through the account the bot's API key belongs to (shop-key.js; placeOrder: own stock or the API),
+//     which debits that account's wallet at that account's price. The account is kept with the purchase (payer_id).
 //  3. the purchase is completed with the key, or refunded to the customer when the owner's order was refused.
 // A Guild Glory plan takes the same road with the customer's Guild ID and no key: it follows the real shop's states (pending, running,
 // done, failed): done completes it, failed with the real shop's own refund gives the money back, anything unclear waits for the shop owner.
@@ -21,6 +21,7 @@ import { directCall, directConfig, directOn } from './direct.js';
 import { queueNotices } from './notify.js';
 import { giveOwnKey, lockOwnKey, ownKeyOf } from './own-stock.js';
 import { payReferral } from './rewards.js';
+import { shopPayer } from './shop-key.js';
 
 const WALLET_MAX = 99999999999;
 /** The price after a coupon, never below `floor` (what the bot owner pays for the plan). */
@@ -60,6 +61,9 @@ export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildI
     // for it; only when none is left is the key ordered from the shop. The customer sees no difference.
     const ownKey = found.plan.guild ? null : await lockOwnKey(client, bot.id, found.plan.id);
     if (found.plan.own && !ownKey) return noStock();
+    // The account that will pay for a shop key: the one the plan's price came from just now.
+    const payer = ownKey || found.plan.ref ? null : await shopPayer(client, bot);
+    if (payer?.problem) return { problem: 'gone' };
     const coupon = await bestCoupon(client, bot.id, tgUserId);
     const price = coupon ? couponPricePaise(found.plan.paise, coupon.percent, found.plan.floor) : found.plan.paise;
     const wallet = Number(user.wallet_paise);
@@ -67,10 +71,10 @@ export async function reservePurchase(pool, bot, tgUserId, planId, nonce, guildI
     await client.query("UPDATE bot_users SET wallet_paise=$3,buy_nonce='',glory_plan_id=NULL,glory_guild_id='' WHERE bot_id=$1 AND tg_user_id=$2", [bot.id, tgUserId, wallet - price]);
     if (coupon) await client.query('UPDATE bot_coupons SET used_at=now() WHERE bot_id=$1 AND code=$2', [bot.id, coupon.code]);
     // nonce === null: the server buys right after a UPI payment made for this plan.
-    const purchase = (await client.query('INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,coupon_code,guild_id,direct_ref,paid_by,own_stock,cost_paise) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *',
+    const purchase = (await client.query('INSERT INTO bot_purchases(id,bot_id,tg_user_id,plan_id,item,price_paise,coupon_code,guild_id,direct_ref,paid_by,own_stock,cost_paise,payer_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *',
       [randomUUID(), bot.id, tgUserId, found.plan.id, `${found.product.name} — ${found.plan.label}`.slice(0, 300), price, coupon?.code ?? '', guild, found.plan.ref ?? '', nonce === null ? 'upi' : 'wallet', Boolean(ownKey),
         // What this sale costs the bot owner, kept for the profit figure: nothing for a key of their own, else what this shop charges them.
-        ownKey ? 0 : Number(found.plan.floor ?? 0)])).rows[0];
+        ownKey ? 0 : Number(found.plan.floor ?? 0), payer?.userId ?? null])).rows[0];
     if (ownKey) await giveOwnKey(client, ownKey.id, purchase.id);
     return { purchase, wallet: wallet - price };
   });
@@ -118,6 +122,8 @@ export async function refundPurchase(pool, id, reason, said = '') {
 }
 
 const sellerOrderKey = id => `bot-${id}`;
+/** The account that pays this shop for a purchase; one from before migration 086 was always the bot owner's. */
+const payerOf = (bot, purchase) => purchase.payer_id ?? bot.user_id;
 
 /** A sale from the bot owner's own stock: the key set aside when the customer paid is delivered. Nothing is ordered from this shop and the owner's wallet here is not used. */
 async function fulfilOwn(pool, bot, purchase) {
@@ -138,8 +144,9 @@ export async function fulfilPurchase(pool, fetcher, bot, purchase) {
 async function fulfil(pool, fetcher, bot, purchase) {
   if (purchase.own_stock) return fulfilOwn(pool, bot, purchase);
   if (purchase.direct_ref) return fulfilDirect(pool, fetcher, bot, purchase);
-  const seller = (await pool.query("SELECT * FROM users WHERE id=$1 AND status='active'", [bot.user_id])).rows[0];
-  if (!seller) return refundPurchase(pool, purchase.id, 'The shop account is not active');
+  const seller = (await pool.query("SELECT * FROM users WHERE id=$1 AND status='active'", [payerOf(bot, purchase)])).rows[0];
+  const own = payerOf(bot, purchase) === bot.user_id;
+  if (!seller) return refundPurchase(pool, purchase.id, own ? 'The shop account is not active' : 'The account your API key belongs to is not active');
   if ((await publicSettings(pool)).maintenance_on) return refundPurchase(pool, purchase.id, 'The shop is under maintenance');
   let result;
   try {
@@ -148,10 +155,11 @@ async function fulfil(pool, fetcher, bot, purchase) {
       // A purchase the customer was already refunded for must never be ordered afterwards.
       async db => { if ((await db.query('SELECT status FROM bot_purchases WHERE id=$1 FOR UPDATE', [purchase.id])).rows[0]?.status !== 'pending') throw new ApiError(409, 'This purchase is no longer waiting'); });
   } catch (error) {
-    // placeOrder refuses before it takes anything from the owner's wallet, so the customer simply gets their money back.
+    // placeOrder refuses before it takes anything from the paying wallet, so the customer simply gets their money back.
     if (error instanceof ApiError || error?.name === 'ZodError') {
       const low = error.message === 'Insufficient balance or balance limit exceeded';
-      return refundPurchase(pool, purchase.id, low ? 'Your own shop wallet is too low to buy this key. Add balance to your wallet.' : error.message);
+      return refundPurchase(pool, purchase.id, !low ? error.message : own ? 'Your own shop wallet is too low to buy this key. Add balance to your wallet.'
+        : 'The shop wallet of the account your API key belongs to is too low to buy this key. Balance has to be added to that account.');
     }
     console.error(`bot_purchase_unclear ${purchase.id} ${error.message}`);   // settled later by reconcile()
     return { state: 'pending', purchase, wallet: await walletOf(pool, purchase), reason: 'The shop gave no clear answer / manual review required' };
@@ -279,7 +287,7 @@ export async function reconcilePurchase(pool, fetcher, bot, purchase) {
   if (purchase.direct_ref) return reconcileDirect(pool, fetcher, bot, purchase);
   let order = purchase.seller_order_id
     ? (await pool.query('SELECT * FROM purchase_orders WHERE id=$1', [purchase.seller_order_id])).rows[0]
-    : (await pool.query('SELECT * FROM purchase_orders WHERE user_id=$1 AND idempotency_key=$2', [bot.user_id, sellerOrderKey(purchase.id)])).rows[0];
+    : (await pool.query('SELECT * FROM purchase_orders WHERE user_id=$1 AND idempotency_key=$2', [payerOf(bot, purchase), sellerOrderKey(purchase.id)])).rows[0];
   if (!order) {
     // Never reached the owner's account (the server stopped in between): after a safe wait the customer is refunded.
     if (Date.now() - new Date(purchase.created_at).getTime() < 2 * 60000) return { state: 'pending', changed: false };

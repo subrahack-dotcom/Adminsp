@@ -23,3 +23,14 @@ export function apiKeyBoxes(settings: { api_auto: boolean; direct_allowed: boole
   if (settings.api_auto) return { shop: false, real: "open" };
   return { shop: true, real: settings.direct_on ? "open" : "locked" };
 }
+
+/**
+ * Owner's rule: products, prices and the wallet that pays all belong to the account whose Shop Collection API key is saved in the bot.
+ * `api_payer` is another account's username ("" = the bot owner's own key); `api_problem` says why the saved key does not work.
+ */
+export function keyStatus(settings: { api_payer?: string; api_problem?: string }): string {
+  if (settings.api_problem) return `⚠ ${settings.api_problem} Until then your bot does not sell the shop's products.`;
+  return settings.api_payer
+    ? `✅ Set. This key belongs to ${settings.api_payer}: your bot sells that account's products at its price, and every sale is charged to that account's wallet.`
+    : "✅ Set. This is your own key: your bot sells this shop's products at your price, and every sale is charged to your wallet.";
+}

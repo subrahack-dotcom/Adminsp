@@ -8,7 +8,6 @@ import { ADMIN_PAGES, AdminProvider, useAdmin, type PageId } from "@/components/
 import { useUnreadComplaints } from "@/components/admin/complaints";
 import { HomePage } from "@/components/admin/home";
 import { NotificationBell, NotificationPopups } from "@/components/user-notifications";
-import { SampleBar } from "@/components/sample-bar";
 import { Shell, type MenuGroup, type MenuItem } from "@/components/shell";
 
 // Every page but the first loads when it is opened, so the dashboard itself opens fast.
@@ -71,8 +70,7 @@ function Frame({ current }: { current: PageId }) {
     <Shell title={data.title} name={data.name} avatar={data.avatar} line={data.connected ? (main ? "Main admin" : "Manager") : "Server offline"} menuLabel="Admin menu" groups={groups} current={current} go={go}
       bottom={[entry("a-home"), entry("a-users"), main ? entry("a-price") : entry("a-prod"), entry("a-keys", "Orders")]}
       top={main ? <NotificationBell /> : null}
-      banner={data.sample ? <SampleBar /> : null}
-      signOut={async () => { if (!data.sample) await lock(); await queryClient.cancelQueries(); queryClient.clear(); await navigate({ to: "/", replace: true }); }}>
+      signOut={async () => { await lock(); await queryClient.cancelQueries(); queryClient.clear(); await navigate({ to: "/", replace: true }); }}>
       <Suspense fallback={<div className="skeleton" role="status" aria-label="Loading"><i /><i /><i /></div>}><View /></Suspense>
     </Shell>
   );
@@ -84,7 +82,7 @@ export function AdminDashboardLayout() {
   const navigate = useNavigate();
   const go = useCallback((id: string) => { void navigate({ to: "/dashboard", search: id === "a-home" || !isPage(id) ? {} : { page: id } }); }, [navigate]);
   return (
-    <AdminProvider connected={data.connected} role={data.role} sample={data.sample} go={go}>
+    <AdminProvider connected={data.connected} role={data.role} go={go}>
       <Frame current={isPage(asked) ? asked : "a-home"} />
       {/* The main admin sees what the automatic Load found as a pop-up too, like a shop user sees theirs. */}
       {data.role === "admin" ? <NotificationPopups /> : null}

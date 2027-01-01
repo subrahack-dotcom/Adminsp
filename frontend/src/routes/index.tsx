@@ -24,5 +24,5 @@ export const Route = createFileRoute("/")({
 
 function Index() {
   const status = Route.useLoaderData();
-  return <LoginPage mode={status.maintenance ? "closed" : "normal"} message={status.message} connected={status.connected} />;
+  return <LoginPage mode={status.maintenance ? "closed" : "normal"} message={status.message} />;
 }

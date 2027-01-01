@@ -26,6 +26,7 @@ import { hiddenPaymentKeys } from '../bot/deposits.js';
 import { userDetails } from '../bot/user-details.js';
 import { completePurchase, refundPurchase } from '../bot/purchases.js';
 import { tg, TelegramError } from '../bot/telegram.js';
+import { KEY_PROBLEMS, shopPayer } from '../bot/shop-key.js';
 import { premiumBook, premiumCheck, tgPremium } from '../bot/auto-emojis.js';
 import { syncCatalog, upstreamConfig } from '../upstream.js';
 
@@ -131,11 +132,12 @@ export async function sellerCatalog(pool, userId) {
       guild: p.source === 'upstream' && Boolean(pl.needs_guild_id) })) }));   // guild: a Glory launch for a Guild ID, not a key
 }
 
-// What one bot sells: the seller's catalogue; or, when the admin switched the bot to the real admin shop's API and its owner saved a token,
-// the real shop's own catalogue (ordered straight there) together with this shop's own uploaded stock (still bought through the seller's account).
+// What one bot sells: the catalogue of the account its API key belongs to, at that account's prices (bot/shop-key.js; nothing while that key does not work); or, when the admin switched the bot to the real admin shop's API and its owner saved a token,
+// the real shop's own catalogue (ordered straight there) together with this shop's own uploaded stock (still bought through the bot owner's account).
 // Plans its owner still has keys for stay in it after they left the shop, sold from those keys alone (bot/kept-stock.js).
 async function keptShop(pool, bot) {
-  const own = await sellerCatalog(pool, bot.user_id);
+  const payer = await shopPayer(pool, bot);
+  const own = payer.problem ? [] : await sellerCatalog(pool, payer.userId);
   const fromShop = directOn(bot) ? [...await directCatalog(pool, bot.id), ...own.filter(p => p.source === 'stock')].sort((a, b) => a.name.localeCompare(b.name)) : own;
   return keptCatalog(pool, bot.id, fromShop);
 }
@@ -152,6 +154,8 @@ export async function shopCatalog(pool, bot) {
  */
 export async function settleStock(pool, bot) {
   if (!(await pool.query('SELECT 1 FROM bot_kept_plans WHERE bot_id=$1 AND NOT custom LIMIT 1', [bot.id])).rowCount) return 0;
+  // While the API key does not work the shop's list is empty: that says nothing about which plans left the shop.
+  if ((await shopPayer(pool, bot)).problem) return 0;
   if (!(await keptShop(pool, bot)).moves.length) return 0;
   return transaction(pool, async client => {
     // NO KEY: one stock change at a time per bot, without holding up a customer who is buying in this moment.
@@ -331,6 +335,8 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const direct = directOn(bot);
     // Owner's rule: products load only from an API whose key is set. Real Admin Shop token first, else this shop's API key, else nothing.
     if (!direct && !String(bot.settings?.store_api_key ?? '').trim()) throw new ApiError(400, bot.direct_api ? 'API key is not set, so products cannot be loaded. Add your Real Admin Shop API token or your Shop Collection API key in the Payment tab first.' : 'API key is not set, so products cannot be loaded. Add your Shop Collection API key in the Payment tab first.');
+    const { problem } = await shopPayer(pool, bot);
+    if (problem) throw new ApiError(400, KEY_PROBLEMS[problem]);
     if (direct) await loadDirect(pool, fetcher, bot);
     else await refreshMainShop(pool, fetcher);
     return { direct, catalog: await shopCatalog(pool, bot) };
@@ -598,7 +604,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   });
 
   // ---- Payment, shop details, switches, connection ----
-  router.get('/ctl/settings', (req, res) => {
+  router.get('/ctl/settings', async (req, res) => {
     const saved = req.bot.settings ?? {};
     const out = { payment_provider: saved.payment_provider === 'paytm' ? 'paytm' : 'fampay', store_display_name: saved.store_display_name ?? req.bot.name };
     for (const key of Object.keys(TEXT_KEYS)) if (key !== 'store_display_name') out[key] = saved[key] ?? '';
@@ -607,7 +613,9 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     // The real admin shop box exists only on bots the admin opened it for.
     if (!req.bot.direct_api) delete out[DIRECT_KEY];
     for (const key of hiddenPaymentKeys(req.bot)) delete out[key];
-    res.json({ settings: out, famgateway: Boolean(req.bot.famgateway), api_auto: !saved.store_api_key, direct_allowed: Boolean(req.bot.direct_api), direct_on: directOn(req.bot) });
+    const payer = await shopPayer(pool, req.bot);
+    // api_payer: the other account whose products, prices and wallet this bot uses ('' = the bot owner's own). api_problem: why the saved key does not work.
+    res.json({ api_payer: payer.own || payer.problem ? '' : payer.username, api_problem: payer.problem ? KEY_PROBLEMS[payer.problem] : '', settings: out, famgateway: Boolean(req.bot.famgateway), api_auto: !saved.store_api_key, direct_allowed: Boolean(req.bot.direct_api), direct_on: directOn(req.bot) });
   });
   router.post('/ctl/settings', async (req, res) => {
     const { values } = z.object({ values: z.record(z.string(), z.string().max(300)) }).strict().parse(req.body);
@@ -634,14 +642,19 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       if (next.store_api_key && merged[DIRECT_KEY]) throw new ApiError(400, 'Remove your Real Admin Shop API token first. Then you can set the Shop Collection API key.');
     } else if (next.store_api_key && merged[DIRECT_KEY]) next[DIRECT_KEY] = '';   // the Real Admin Shop box is closed: its old token goes when a Shop Collection key is saved
     if (Number(merged.spin_balance_pct || 0) + Number(merged.spin_coupon_pct || 0) > 100) throw new ApiError(400, 'The two Lucky Spin chances cannot add up to more than 100%');
-    await pool.query('UPDATE hosted_bots SET settings=settings||$2::jsonb WHERE id=$1', [req.bot.id, JSON.stringify(next)]);
+    const after = { ...req.bot, settings: { ...merged, ...next } };
+    const payer = await shopPayer(pool, after);
+    // A key nobody can be charged for is not saved (a key that was saved before stays as it is until it is replaced).
+    if (next.store_api_key && payer.problem) throw new ApiError(400, KEY_PROBLEMS[payer.problem]);
+    const was = await shopPayer(pool, req.bot);
+    await pool.query("UPDATE hosted_bots SET settings=settings||$2::jsonb,key_problem_told=CASE WHEN $3::boolean THEN '' ELSE key_problem_told END WHERE id=$1", [req.bot.id, JSON.stringify(next), 'store_api_key' in next]);
     // Owner's rule 2026-12-25: a bot shows no shop product until its API key is set; the moment the Shop Collection API key is saved for the first
     // time, every plan its owner can sell goes on sale at the default bot prices (never below the owner's cost) and into the default categories,
     // without a first Load. A price the owner already typed stays.
-    const after = { ...req.bot, settings: { ...merged, ...next } };
+    // The same happens when the key is changed to another account's: the bot now sells that account's products at that account's cost.
     let priced = 0;
-    if (!String(req.bot.settings?.store_api_key ?? '').trim() && String(after.settings.store_api_key ?? '').trim() && !directOn(after)) {
-      const catalog = (await sellerCatalog(pool, req.bot.user_id));
+    if (String(next.store_api_key ?? '').trim() && !directOn(after) && (!String(req.bot.settings?.store_api_key ?? '').trim() || was.userId !== payer.userId)) {
+      const catalog = (await sellerCatalog(pool, payer.userId));
       priced = await setDefaultPrices(pool, after, catalog.flatMap(p => p.plans), (await publicSettings(pool)).inr_per_usd);
       if (priced) await logEvent(pool, req.bot.id, `API key set. Default prices put on ${priced} plan(s)`);
       await applyDefaultCategories(pool, after, catalog, MAX_CATEGORIES);

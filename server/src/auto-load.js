@@ -6,6 +6,7 @@ import { publicSettings, readSettings } from './settings.js';
 import { costRupees, logEvent, setDefaultPrices, settleStock, shopCatalog, toPaise } from './routes/bot-shop.js';
 import { directOn, loadDirect } from './bot/direct.js';
 import { syncPrices } from './bot/plan-margins.js';
+import { KEY_PROBLEMS, shopPayer } from './bot/shop-key.js';
 
 // Automatic Load (owner's rules, 2026-12-21). Every AUTO_LOAD_MINUTES:
 //  1. from each connected supplier the shop takes the newest price of every product it has, and every selling price follows by its
@@ -77,6 +78,13 @@ export async function refreshBot(pool, fetcher, bot, settings) {
   const direct = directOn(bot);
   // Same rule as Load by hand: products come only from an API whose key is set.
   if (!direct && !String(bot.settings?.store_api_key ?? '').trim()) return { changes: [], fresh: [] };
+  // The key stopped working: nothing is read or sold with it, and the bot owner is told once.
+  const { problem } = await shopPayer(pool, bot);
+  if (problem !== (bot.key_problem_told ?? '')) await transaction(pool, async client => {
+    await client.query('UPDATE hosted_bots SET key_problem_told=$2 WHERE id=$1', [bot.id, problem]);
+    if (problem) await systemNotice(client, { userId: bot.user_id, title: `API key problem: ${bot.name}`.slice(0, NOTICE.titleMax), body: `${KEY_PROBLEMS[problem]} Until then your bot does not sell the shop's products.` });
+  });
+  if (problem) return { changes: [], fresh: [] };
   if (direct) await loadDirect(pool, fetcher, bot);
   const catalog = (await shopCatalog(pool, bot)).filter(p => !p.own);
   return transaction(pool, async client => {

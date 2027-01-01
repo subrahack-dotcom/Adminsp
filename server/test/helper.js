@@ -47,6 +47,9 @@ export async function apiToken(agent, userId) {
   return (await write(agent, 'post', '/api/admin/keys', { userId, name: 'Integration' }).expect(201)).body.token;
 }
 
+// A signed-in user's own Shop Collection API key, made the way they make it on the website.
+export const ownKey = async as => (await as.post('/api/me/keys').expect(201)).body.token;
+
 // Explicit real-API fixtures for new purchases; no production service is contacted.
 export async function mapUpstream(pool, product) {
   await pool.query("UPDATE products SET source='upstream' WHERE id=$1",[product.id]);

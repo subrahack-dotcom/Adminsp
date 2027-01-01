@@ -13,7 +13,7 @@ import { fontButtons, fontText } from '../src/bot/fonts.js';
 import { WIDE_LINE } from '../src/bot/layout.js';
 import { ALERT_LINE, alertText, istStamp } from '../src/bot/alerts.js';
 import { DEFAULT_TEXT, buttonUrl, cleanNotify, maskKey, noticeValues, renderNotice } from '../src/bot/notify.js';
-import { createProduct, createUser, closeAll, harness, mapUpstream, REAL, write } from './helper.js';
+import { createProduct, createUser, closeAll, harness, mapUpstream, REAL, write, ownKey } from './helper.js';
 
 after(closeAll);
 const test = (name, fn) => nodeTest(name, { skip: !REAL && 'set TEST_DATABASE_URL to a disposable PostgreSQL database' }, fn);
@@ -93,7 +93,7 @@ async function hostedBot(name = 'Raj Keys') {
   const as = await signIn(h.api, 'bot_owner');
   const bot = (await as.post('/api/me/hosting/bots', { planId: plan.id, name, token: TOKEN, adminId: '8200000001', idempotencyKey: 'run-buy-01' }).expect(201)).body.bot;
   // Load products needs an API key; these bots use this shop's own.
-  await as.post(`/api/me/hosting/bots/${bot.id}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
+  await as.post(`/api/me/hosting/bots/${bot.id}/ctl/settings`, { values: { store_api_key: await ownKey(as) } }).expect(200);
   const secret = fetcher.of('setWebhook')[0].body.secret_token;
   await h.pool.query('UPDATE hosted_bots SET wide_messages=false WHERE id=$1', [bot.id]);   // exact wording below; the width line has its own test
   let n = 0;
@@ -1505,7 +1505,7 @@ test('a bot on the Real Admin Shop API loads the real shop\'s products at the re
   assert.match((await t.as.post(`${base}/ctl/settings`, { values: { real_api_key: 'owner-real-token' } }).expect(400)).body.error, /Remove your Shop Collection API key first/);
   await t.as.post(`${base}/ctl/settings`, { values: { store_api_key: '' } }).expect(200);
   await t.as.post(`${base}/ctl/settings`, { values: { real_api_key: 'owner-real-token' } }).expect(200);
-  assert.match((await t.as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(400)).body.error, /Remove your Real Admin Shop API token first/);
+  assert.match((await t.as.post(`${base}/ctl/settings`, { values: { store_api_key: await ownKey(t.as) } }).expect(400)).body.error, /Remove your Real Admin Shop API token first/);
   settings = (await t.as.get(`${base}/ctl/settings`).expect(200)).body;
   assert.deepEqual([settings.direct_allowed, settings.direct_on, settings.settings.real_api_key], [true, true, '••••••••oken']);
   // Load: the real shop's list, at its own price x ₹25, with no margin of this shop. This shop's own product is no longer listed.
@@ -1561,7 +1561,7 @@ test('a bot on the Real Admin Shop API loads the real shop\'s products at the re
   assert.deepEqual((await t.as.get(`${base}/ctl/products`).expect(200)).body.products.map(p => p.name), ['Windows Key']);
   // Closed with no Shop Collection key: nothing loads. Saving a Shop Collection key now drops the old real token for good.
   assert.match((await t.as.post(`${base}/ctl/products/load`).expect(400)).body.error, /API key is not set/);
-  await t.as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
+  await t.as.post(`${base}/ctl/settings`, { values: { store_api_key: await ownKey(t.as) } }).expect(200);
   assert.equal((await t.as.post(`${base}/ctl/products/load`).expect(200)).body.source, 'shop');
   await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/direct`, { on: true }).expect(200);
   settings = (await t.as.get(`${base}/ctl/settings`).expect(200)).body;

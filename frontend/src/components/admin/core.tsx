@@ -6,8 +6,6 @@ import { Ban, Box, CircleCheck, ClipboardList, Clock3, Coins, CreditCard, FileTe
 import { PAGE_ICONS } from "./page-icons";
 import { PageIcon } from "@/components/icon";
 import { adminApi, portalApi } from "@/lib/admin-auth.functions";
-import type { SampleView } from "@/lib/sample";
-import { sampleApi } from "@/lib/sample.functions";
 import { inFlight } from "@/lib/live";
 import { isRecord } from "@/lib/json";
 
@@ -49,19 +47,16 @@ export function AdminProvider(props: {
   connected: boolean;
   role: string;
   portal?: boolean;
-  /** Reads made-up data instead of the shop server and saves nothing. */
-  sample?: SampleView | null;
   go: (page: string) => void;
   children: ReactNode;
 }) {
   const sendAdmin = useServerFn(adminApi);
   const sendPortal = useServerFn(portalApi);
-  const sendSample = useServerFn(sampleApi);
   const navigate = useNavigate();
   const [toastState, setToastState] = useState<{ message: string; kind: "ok" | "bad" | ""; on: boolean }>({ message: "", kind: "", on: false });
   const [modal, setModal] = useState<ReactNode>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const portal = props.portal ?? false, sample = props.sample ?? null;
+  const portal = props.portal ?? false;
 
   const toast = useCallback((message: string, kind?: "ok" | "bad") => {
     setToastState({ message, kind: kind ?? "", on: true });
@@ -73,8 +68,7 @@ export function AdminProvider(props: {
       const send = portal ? sendPortal : sendAdmin;
       const write = method !== "GET";
       if (write) inFlight.count += 1;
-      const data = { method, path, ...(options?.query ? { query: options.query } : {}), ...(options?.body !== undefined ? { body: options.body } : {}) };
-      const result = await (sample ? sendSample({ data: { ...data, view: sample } }) : send({ data }))
+      const result = await send({ data: { method, path, ...(options?.query ? { query: options.query } : {}), ...(options?.body !== undefined ? { body: options.body } : {}) } })
         .finally(() => { if (write) inFlight.count -= 1; });
       if (result.ok) {
         const parsed: T = JSON.parse(result.json);
@@ -84,7 +78,7 @@ export function AdminProvider(props: {
       if (result.status === 401) void navigate({ to: "/", replace: true });
       throw new ApiError(result.status, result.error);
     },
-    [portal, sample, sendAdmin, sendPortal, sendSample, navigate],
+    [portal, sendAdmin, sendPortal, navigate],
   );
   const open = modal !== null;
   useEffect(() => {

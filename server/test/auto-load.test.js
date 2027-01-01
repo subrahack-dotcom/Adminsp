@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { autoLoadTick, fitBody, refreshBot, refreshSupplier, runAutoLoad } from '../src/auto-load.js';
 import { saveUpstream, syncCatalog, upstreamConfig } from '../src/upstream.js';
 import { publicSettings } from '../src/settings.js';
-import { createProduct, createUser, closeAll, harness, REAL, write } from './helper.js';
+import { createProduct, createUser, closeAll, harness, REAL, write, ownKey } from './helper.js';
 
 after(closeAll);
 const test = (name, fn) => nodeTest(name, { skip: !REAL && 'set TEST_DATABASE_URL to a disposable PostgreSQL database' }, fn);
@@ -70,7 +70,7 @@ test('a bot keeps its own prices; its owner is told about cost changes of the pl
   const as = await signIn(api, 'shop_one');
   const made = (await as.post('/api/me/hosting/bots', { planId: plan.id, name: 'My Shop', token: TOKEN, adminId: '8200000001', idempotencyKey: 'auto-load-1' }).expect(201)).body.bot;
   const base = `/api/me/hosting/bots/${made.id}`;
-  await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
+  await as.post(`${base}/ctl/settings`, { values: { store_api_key: await ownKey(as) } }).expect(200);
   // Saving the key put every plan on sale; this bot's owner takes the second product off again.
   await pool.query('DELETE FROM bot_plan_prices WHERE bot_id=$1 AND plan_id=$2', [made.id, unsold.plans[0].id]);
   await as.post(`${base}/ctl/products/load`, { pids: [product.id] }).expect(200);
@@ -222,7 +222,7 @@ test('auto load: a lower cost never lowers a bot price or touches the saved mini
   const as = await signIn(api, 'shop_one');
   const made = (await as.post('/api/me/hosting/bots', { planId: plan.id, name: 'My Shop', token: TOKEN, adminId: '8200000001', idempotencyKey: 'auto-load-min' }).expect(201)).body.bot;
   const base = `/api/me/hosting/bots/${made.id}`, planId = product.plans[0].id;
-  await as.post(`${base}/ctl/settings`, { values: { store_api_key: 'ask_shop_key_1234' } }).expect(200);
+  await as.post(`${base}/ctl/settings`, { values: { store_api_key: await ownKey(as) } }).expect(200);
   await as.post(`${base}/ctl/products/load`, { pids: [product.id] }).expect(200);
   await as.post(`${base}/ctl/plans/${planId}`, { margin: { kind: 'fixed', value: 20 }, reseller_margin: { kind: 'fixed', value: 10 } }).expect(200);
   const bot = async () => (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [made.id])).rows[0];

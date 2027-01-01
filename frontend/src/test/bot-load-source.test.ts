@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apiKeyBoxes, botLoadSource } from "@/lib/bot-load-source";
+import { apiKeyBoxes, botLoadSource, keyStatus } from "@/lib/bot-load-source";
 
 describe("where a bot's Load Products reads from", () => {
   it("uses the Real Admin Shop when its token is set", () => {
@@ -24,5 +24,18 @@ describe("which API key boxes a bot owner sees (only one key at a time)", () => 
   });
   it("shows both but locks the Real Admin Shop while a Shop Collection key is saved", () => {
     expect(apiKeyBoxes({ api_auto: false, direct_allowed: true, direct_on: false })).toEqual({ shop: true, real: "locked" });
+  });
+});
+
+describe("whose wallet a saved Shop Collection API key charges", () => {
+  it("names the other account when the key is not the bot owner's", () => {
+    expect(keyStatus({ api_payer: "user_b", api_problem: "" })).toMatch(/belongs to user_b.*charged to that account's wallet/);
+  });
+  it("says the bot owner's own wallet pays with their own key", () => {
+    expect(keyStatus({ api_payer: "", api_problem: "" })).toMatch(/charged to your wallet/);
+  });
+  it("shows why a key does not work instead of saying it is set", () => {
+    const text = keyStatus({ api_payer: "", api_problem: "This key has expired." });
+    expect(text).toMatch(/This key has expired\./); expect(text).not.toMatch(/✅/);
   });
 });

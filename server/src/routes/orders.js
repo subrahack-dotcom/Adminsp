@@ -21,7 +21,7 @@ export function adminOrdersRouter(pool, fetcher = fetch) {
       CASE WHEN bp.id IS NOT NULL THEN 'bot' ELSE o.via END AS source,b.bot_username,b.name AS bot_name,bp.tg_user_id AS bot_customer_id
       FROM purchase_orders o JOIN users u ON u.id=o.user_id LEFT JOIN users par ON par.id=u.parent_id
       LEFT JOIN bot_purchases bp ON bp.id=CASE WHEN o.idempotency_key ~ '^bot-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN substr(o.idempotency_key,5)::uuid END
-      LEFT JOIN hosted_bots b ON b.id=bp.bot_id AND b.user_id=o.user_id
+      LEFT JOIN hosted_bots b ON b.id=bp.bot_id AND COALESCE(bp.payer_id,b.user_id)=o.user_id
       ${filter} ORDER BY o.created_at DESC,o.id LIMIT $4 OFFSET $5`,[...values,p.limit,p.offset]);
     res.json({ ...paged(rows.rows.map(row => ({ ...row, bot_customer_id: row.bot_customer_id == null ? null : String(row.bot_customer_id), pending_reason: pendingReason(row) })),count,p), spentCents: String(count.rows[0].spent) });
   });
