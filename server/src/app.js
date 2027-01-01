@@ -63,6 +63,8 @@ export function createApp({ pool, config, fetcher = fetch, env = process.env, re
   // The one request that carries a file: an old bot's backup, read by the main admin only. Who is asking is checked before the file is
   // read, so a stranger cannot make this server take in 12 MB again and again.
   app.use(/^\/api\/admin\/hosted-bots\/[0-9a-f-]{36}\/import-file$/, auth.authenticate, allow(), express.json({ limit: '12mb', strict: true }));
+  // The picture above a bot's purchase message (at most 700 KB, MAX_IMAGE_BYTES): the same, for any signed-in shop user.
+  app.use(/^\/api\/me\/hosting\/bots\/[0-9a-f-]{36}\/ctl\/notify\/image$/, auth.authenticate, express.json({ limit: '1mb', strict: true }));
   app.use(express.json({ limit: '64kb', strict: true }));
   // version changes with every server release so a redeploy can be confirmed from outside; commit comes from Railway when it builds from GitHub.
   app.get('/health', (req, res) => res.json({ ok: true, version: SERVER_VERSION, commit: String(env.RAILWAY_GIT_COMMIT_SHA ?? '').slice(0, 7),

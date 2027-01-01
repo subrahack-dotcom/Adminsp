@@ -3,7 +3,7 @@
 export type NotifyButtonKind = "bot" | "dm" | "link";
 export type ButtonColor = "red" | "green" | "blue" | "yellow";
 export type NotifyButton = { label: string; kind: NotifyButtonKind; value: string; color?: ButtonColor };
-export type NotifyConfig = { broadcast_on: boolean; group_on: boolean; text: string; group_chat: string; group_topic: string; buttons: NotifyButton[] };
+export type NotifyConfig = { broadcast_on: boolean; group_on: boolean; text: string; group_chat: string; group_topic: string; channel_on: boolean; channel_chat: string; buttons: NotifyButton[] };
 
 export const BUTTON_KINDS: [NotifyButtonKind, string][] = [["bot", "Open my bot (Start)"], ["dm", "Message a username (DM)"], ["link", "Custom link"]];
 /**
@@ -16,15 +16,26 @@ export const BUTTON_COLORS: { id: ButtonColor; label: string; shade: string }[] 
 /** The button's name as Telegram shows it. */
 export const buttonText = (b: NotifyButton): string => `${b.color === "yellow" ? "🟡 " : ""}${b.label || "Button"}`;
 export const FIELD_HELP: Record<string, string> = {
-  name: "buyer's name", masked_name: "buyer's name, partly hidden", username: "buyer's @username", product: "product name", plan: "plan / duration", price: "price paid", shop: "your shop name", masked_key: "the key, hidden except its last 3 characters", time: "delivery date and time (India)",
+  name: "buyer's name", masked_name: "buyer's name, partly hidden", username: "buyer's @username", user_id: "buyer's Telegram ID, partly hidden", product: "product name", plan: "plan / duration", price: "price paid", shop: "your shop name", masked_key: "the key, hidden except its last 3 characters", time: "delivery date and time (India)",
 };
+
+/** A channel as people paste it: @name, -100…, or the link of the channel or of one of its posts. Mirrors `channelChat` on the server. */
+export function isChannel(typed: string): boolean {
+  const v = typed.trim(), link = /^(?:https?:\/\/)?(?:www\.)?(?:t|telegram)\.me\/(.+)$/i.exec(v)?.[1];
+  if (!link) return /^(-?\d{5,16}|@[A-Za-z][A-Za-z0-9_]{3,31})$/.test(v);
+  return /^c\/\d{5,13}(?:\/\d+)*\/?(?:\?.*)?$/.test(link) || /^(?:s\/)?[A-Za-z][A-Za-z0-9_]{3,31}(?:\/\d+)?\/?(?:\?.*)?$/.test(link);
+}
+/** How long a message is for Telegram: a premium emoji written as {e<n>} counts as one emoji. Mirrors `captionLength` on the server. */
+export const captionLength = (text: string): number => text.replace(/\{e\d{1,6}\}/g, "⭐️").length;
 
 /** What is wrong with the form, in the owner's words, or null when it can be saved. */
 export function notifyProblem(c: NotifyConfig, maxButtons = 2): string | null {
-  if ((c.broadcast_on || c.group_on) && !c.text.trim()) return "Write the purchase message first";
+  if ((c.broadcast_on || c.group_on || c.channel_on) && !c.text.trim()) return "Write the purchase message first";
   if (c.group_on && !c.group_chat.trim()) return "Enter the Group ID first";
   if (c.group_chat.trim() && !/^(-?\d{5,16}|@[A-Za-z][A-Za-z0-9_]{3,31})$/.test(c.group_chat.trim())) return "Group ID must look like -1001234567890, or @groupusername for a public group";
   if (c.group_topic.trim() && !/^[1-9]\d{0,9}$/.test(c.group_topic.trim())) return "Topic ID must be a number";
+  if (c.channel_on && !c.channel_chat.trim()) return "Enter the channel first";
+  if (c.channel_chat.trim() && !isChannel(c.channel_chat)) return "Channel must look like @channelname, -1001234567890, or a link to one of its posts";
   return buttonsProblem(c.buttons, maxButtons);
 }
 
@@ -43,6 +54,6 @@ export const tidyButtons = (buttons: NotifyButton[]): NotifyButton[] => buttons.
 
 /** How the message will read for a made-up buyer, so the owner sees the {words} filled in. */
 export function notifyPreview(text: string, shop: string): string {
-  const sample: Record<string, string> = { name: "Rahul", masked_name: "Ra***l", username: "@rahul", product: "Sample Product", plan: "7 Days", price: "₹199.00", shop, masked_key: "**********************D35", time: "2026-12-15 17:24:54" };
+  const sample: Record<string, string> = { name: "Rahul", masked_name: "Ra***l", username: "@rahul", user_id: "85****57", product: "Sample Product", plan: "7 Days", price: "₹199.00", shop, masked_key: "**********************D35", time: "2026-12-15 17:24:54" };
   return text.replace(/\{(\w+)\}/g, (all, key: string) => sample[key] ?? all);
 }

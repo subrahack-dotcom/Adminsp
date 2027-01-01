@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buttonText, buttonsProblem, notifyPreview, notifyProblem, tidyButtons, type NotifyConfig } from "@/lib/purchase-notify";
 
-const base: NotifyConfig = { broadcast_on: false, group_on: false, text: "{name} bought {product}", group_chat: "", group_topic: "", buttons: [] };
+const base: NotifyConfig = { broadcast_on: false, group_on: false, text: "{name} bought {product}", group_chat: "", group_topic: "", channel_on: false, channel_chat: "", buttons: [] };
 
 describe("purchase notifications form", () => {
   it("can be saved switched off, and with one or two complete buttons", () => {
@@ -17,6 +17,12 @@ describe("purchase notifications form", () => {
     expect(notifyProblem({ ...base, group_on: true })).toBe("Enter the Group ID first");
     expect(notifyProblem({ ...base, group_on: true, group_chat: "-1001234567890", group_topic: "77" })).toBeNull();
     expect(notifyProblem({ ...base, group_chat: "my group" })).toMatch(/Group ID/);
+  });
+  it("needs a channel before the channel switch, taken as a name, an ID or a post link but not as an invite link", () => {
+    expect(notifyProblem({ ...base, channel_on: true })).toBe("Enter the channel first");
+    expect(notifyProblem({ ...base, channel_on: true, text: " ", channel_chat: "@my_sales" })).toBe("Write the purchase message first");
+    for (const channel_chat of ["@my_sales", "-1001234567890", "https://t.me/my_sales", "https://t.me/c/1234567890/15"]) expect(notifyProblem({ ...base, channel_on: true, channel_chat })).toBeNull();
+    for (const channel_chat of ["https://t.me/+AbCdEfGh", "my sales"]) expect(notifyProblem({ ...base, channel_on: true, channel_chat })).toMatch(/^Channel must look like/);
   });
   it("needs a username for a DM button and an https link for a custom link", () => {
     expect(notifyProblem({ ...base, buttons: [{ label: "Chat", kind: "dm", value: "" }] })).toMatch(/username/);

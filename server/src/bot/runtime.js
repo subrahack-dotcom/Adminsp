@@ -5,7 +5,8 @@ import { logEvent } from '../routes/bot-shop.js';
 import { idSchema } from '../validation.js';
 import { ALERT_MAX_AGE_MS, alertMessage, alertRecipients, savedAlerts, takeFreshAlert } from './alerts.js';
 import { checkDeposit, LATE_MINUTES } from './deposits.js';
-import { NOTICE_MAX_AGE_MS, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
+import { NOTICE_MAX_AGE_MS, channelHint, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
+import { loadNoticeImage, sendNoticeMessage } from './notice-image.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
 import { tgPremium } from './auto-emojis.js';
 import { fontButtons } from './fonts.js';
@@ -260,25 +261,30 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     }
   }
 
-  // Purchase notifications queued when a key was delivered: one message to a group, or the same message to every other customer of the bot.
+  // Purchase notifications queued when a key was delivered: one message to a group or a channel, or the same message to every other customer of the bot.
   async function sendNotice(n) {
     const bot = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [n.bot_id])).rows[0];
     const finish = state => pool.query('UPDATE bot_purchase_notices SET state=$2 WHERE id=$1', [n.id, state]);
     // Closed by the admin in the meantime, or too old to still be news: dropped without sending, and shown as not delivered.
     if (!bot || !bot.notify_allowed || Date.now() - new Date(n.created_at).getTime() > NOTICE_MAX_AGE_MS) return finish('failed');
     if (!bot.running) return;   // tried again on a later round
-    if (n.kind === 'group') {
-      try { await sendToGroup(id => call(bot, 'sendMessage', noticeMessage(id, n.body, n.buttons, n.topic)), n.chat); await finish('done'); }
+    // The owner's picture, when one is saved: read once here and shared by every message of this announcement.
+    const picture = await loadNoticeImage(pool, bot.id);
+    const send = (id, topic) => sendNoticeMessage(pool, (method, body) => call(bot, method, body), noticeMessage(id, n.body, n.buttons, topic), picture);
+    if (n.kind !== 'broadcast') {
+      const channel = n.kind === 'channel';
+      try { await sendToGroup(id => send(id, n.topic), n.chat); await finish('done'); }
       catch (error) {
-        if (!(error instanceof TelegramError) || !error.status) return;   // Telegram was not reached: tried again on a later round
+        // Telegram was not reached, or asks to go slower (many sales at once): tried again on a later round.
+        if (!(error instanceof TelegramError) || !error.status || error.status === 429) return;
         await finish('failed');
-        await logEvent(pool, bot.id, `Purchase notification could not be sent to the group: Telegram answered "${error.description.replace(/\s+/g, ' ').slice(0, 150)}". ${groupHint(error.description)}`);
+        await logEvent(pool, bot.id, `Purchase notification could not be sent to the ${channel ? 'channel' : 'group'}: Telegram answered "${error.description.replace(/\s+/g, ' ').slice(0, 150)}". ${(channel ? channelHint : groupHint)(error.description)}`);
       }
       return;
     }
     let cursor = n.cursor_id;
     // Goes out at a broadcast's speed (owner's rule: never slow).
-    const sendTo = paced(u => call(bot, 'sendMessage', noticeMessage(Number(u.tg_user_id), n.body, n.buttons)));
+    const sendTo = paced(u => send(Number(u.tg_user_id)));
     for (;;) {
       const started = Date.now();
       const users = (await pool.query('SELECT tg_user_id FROM bot_users WHERE bot_id=$1 AND is_banned=false AND tg_user_id<>$3 AND tg_user_id>$2 ORDER BY tg_user_id LIMIT $4', [bot.id, cursor, n.buyer, BROADCAST_AT_ONCE])).rows;
@@ -291,12 +297,12 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     }
     await finish('done');
   }
-  // Sends everything waiting, group messages first. One run at a time; a call while it runs joins that run.
+  // Sends everything waiting, group and channel messages first. One run at a time; a call while it runs joins that run.
   let noticing = null;
   async function drainNotices() {
     const seen = [];
     for (;;) {
-      const open = (await pool.query(`SELECT * FROM bot_purchase_notices WHERE state='queued' AND NOT (id = ANY($1::uuid[])) ORDER BY (kind='group') DESC,created_at LIMIT 20`, [seen])).rows;
+      const open = (await pool.query(`SELECT * FROM bot_purchase_notices WHERE state='queued' AND NOT (id = ANY($1::uuid[])) ORDER BY (kind='broadcast'),created_at LIMIT 20`, [seen])).rows;
       if (!open.length) break;
       for (const n of open) { seen.push(n.id); await sendNotice(n).catch(error => console.error(`bot_notice_failed ${n.id} ${error.message}`)); }
     }

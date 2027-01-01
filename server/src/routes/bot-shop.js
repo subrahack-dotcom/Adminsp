@@ -21,7 +21,8 @@ import { pricePresetRoutes } from '../bot/price-presets.js';
 import { asMargin, livePrices, ownerSave, planMarginInput, syncPrices } from '../bot/plan-margins.js';
 import { resellerEvent, sendRoleBanner } from '../bot/role-banner.js';
 import { MAX_OWNERS, cleanOwners, extraOwners } from '../bot/owners.js';
-import { BUTTON_COLORS, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
+import { BUTTON_COLORS, CARD_TEXT, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, channelHint, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
+import { MAX_CAPTION, cleanImage, dropNoticeImage, imageWarning, loadNoticeImage, noticeImageId, noticeImageView, saveNoticeImage, sendNoticeMessage } from '../bot/notice-image.js';
 import { hiddenPaymentKeys } from '../bot/deposits.js';
 import { userDetails } from '../bot/user-details.js';
 import { completePurchase, refundPurchase } from '../bot/purchases.js';
@@ -663,8 +664,8 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   });
 
   // A trial send goes to the bot admin's own Telegram only, so the owner sees a message exactly as customers would before anyone else gets it.
-  const sendToBotAdmin = async (bot, body, buttons) => {
-    try { await tgPremium(pool, fetcher, bot.bot_token, 'sendMessage', noticeMessage(Number(bot.admin_telegram_id), body, buttons), { botId: bot.id }); }
+  const sendToBotAdmin = async (bot, body, buttons, picture = null) => {
+    try { return await sendNoticeMessage(pool, (method, message) => tgPremium(pool, fetcher, bot.bot_token, method, message, { botId: bot.id }), noticeMessage(Number(bot.admin_telegram_id), body, buttons), picture); }
     catch (error) {
       if (!(error instanceof TelegramError) || !error.status) throw new ApiError(502, 'Telegram could not be reached. Try again.');
       throw new ApiError(400, `Telegram answered: ${error.description.replace(/\s+/g, ' ').slice(0, 150)}. Open your bot${bot.bot_username ? ` @${bot.bot_username}` : ''} in Telegram from the bot admin account (ID ${bot.admin_telegram_id}) and press Start once, then try again.`);
@@ -727,40 +728,64 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
       FROM bot_purchases p WHERE p.bot_id=$1 AND p.status='completed' ORDER BY p.settled_at DESC NULLS LAST LIMIT 1`, [id])).rows[0];
     return p ? { item: p.item, at: p.settled_at, sent: p.sent, old_server: p.old_server === true, note: table === 'bot_admin_alerts' ? '' : p.notice_note } : null;
   };
-  router.get('/ctl/notify', async (req, res) => res.json({ allowed: Boolean(req.bot.notify_allowed), ...savedNotify(req.bot), fields: NOTICE_FIELDS, max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, default_text: DEFAULT_TEXT, can_test_me: true, emoji_tokens: true,
+  router.get('/ctl/notify', async (req, res) => res.json({ allowed: Boolean(req.bot.notify_allowed), ...savedNotify(req.bot), fields: NOTICE_FIELDS, max_buttons: MAX_BUTTONS, button_colors: BUTTON_COLORS, default_text: DEFAULT_TEXT, card_text: CARD_TEXT, can_test_me: true, emoji_tokens: true, channels: true,
+    image_id: req.bot.notify_allowed ? await noticeImageId(pool, req.bot.id) : '', max_caption: MAX_CAPTION,
     ...(req.bot.notify_allowed ? { recent: await recent('bot_purchase_notices', req.bot.id), last_sale: await lastSale('bot_purchase_notices', req.bot.id) } : { recent: [] }) }));
   router.post('/ctl/notify', async (req, res) => {
     if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
-    const next = cleanNotify(req.body);
+    const next = cleanNotify(req.body, savedNotify(req.bot));
     await pool.query('UPDATE hosted_bots SET notify=$2::jsonb WHERE id=$1', [req.bot.id, JSON.stringify(next)]);
-    await logEvent(pool, req.bot.id, `Purchase notifications saved: broadcast ${next.broadcast_on ? 'on' : 'off'}, group ${next.group_on ? 'on' : 'off'}`);
+    await logEvent(pool, req.bot.id, `Purchase notifications saved: broadcast ${next.broadcast_on ? 'on' : 'off'}, group ${next.group_on ? 'on' : 'off'}, channel ${next.channel_on ? 'on' : 'off'}`);
     res.json({ ok: true });
   });
-  // Sends the saved message with a made-up buyer to the saved group right now, so the owner sees it arrive (or reads why Telegram refused it).
-  router.post('/ctl/notify/test', async (req, res) => {
+  // The picture above the message, saved at once when it is chosen and used for every destination. app.js lets this one request be larger.
+  router.get('/ctl/notify/image', async (req, res) => {
     if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
-    const cfg = savedNotify(req.bot);
-    if (!cfg.group_chat) throw new ApiError(400, 'Save a Group ID first');
+    res.json(await noticeImageView(pool, req.bot.id));
+  });
+  router.post('/ctl/notify/image', async (req, res) => {
+    if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
+    const id = await saveNoticeImage(pool, req.bot.id, cleanImage(req.body));
+    await logEvent(pool, req.bot.id, 'Purchase message image saved');
+    res.json({ ok: true, image_id: id });
+  });
+  router.delete('/ctl/notify/image', async (req, res) => {
+    if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
+    await dropNoticeImage(pool, req.bot.id);
+    await logEvent(pool, req.bot.id, 'Purchase message image removed');
+    res.json({ ok: true });
+  });
+  // Sends the saved message with a made-up buyer to the saved group or channel right now, so the owner sees it arrive (or reads why Telegram refused it).
+  const testIn = where => async (req, res) => {
+    if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
+    const cfg = savedNotify(req.bot); const channel = where === 'channel';
+    const field = channel ? 'channel_chat' : 'group_chat';
+    if (!cfg[field]) throw new ApiError(400, channel ? 'Save a channel first' : 'Save a Group ID first');
     if (!cfg.text) throw new ApiError(400, 'Save the purchase message first');
+    const picture = await loadNoticeImage(pool, req.bot.id);
+    let outcome = 'none';
     try {
-      const worked = await sendToGroup(id => tgPremium(pool, fetcher, req.bot.bot_token, 'sendMessage', noticeMessage(id, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot), cfg.group_topic)), cfg.group_chat);
+      const worked = await sendToGroup(async id => { outcome = await sendNoticeMessage(pool, (method, body) => tgPremium(pool, fetcher, req.bot.bot_token, method, body, { botId: req.bot.id }),
+        noticeMessage(id, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot), channel ? '' : cfg.group_topic), picture); }, cfg[field]);
       // The ID was typed without its minus or "-100": the spelling Telegram accepted is saved, so real purchases use it straight away.
-      if (worked !== cfg.group_chat) await pool.query(`UPDATE hosted_bots SET notify=jsonb_set(notify,'{group_chat}',to_jsonb($2::text)) WHERE id=$1`, [req.bot.id, worked]);
+      if (worked !== cfg[field]) await pool.query('UPDATE hosted_bots SET notify=jsonb_set(notify,ARRAY[$3::text],to_jsonb($2::text)) WHERE id=$1', [req.bot.id, worked, field]);
     }
     catch (error) {
-      const said = error instanceof TelegramError && error.status ? `Telegram answered: ${error.description.replace(/\s+/g, ' ').slice(0, 150)}` : 'Telegram could not be reached. Try again.';
-      throw new ApiError(400, `${said} ${error instanceof TelegramError && error.status ? groupHint(error.description) : ''}`.trim());
+      const said = error instanceof TelegramError && error.status ? `Telegram answered: ${error.description.replace(/\s+/g, ' ').slice(0, 150)}.` : 'Telegram could not be reached. Try again.';
+      throw new ApiError(400, `${said} ${error instanceof TelegramError && error.status ? (channel ? channelHint : groupHint)(error.description) : ''}`.trim());
     }
-    res.json({ ok: true, warning: notifyOffReason(cfg, 'group') });
-  });
+    res.json({ ok: true, warning: [imageWarning(outcome), notifyOffReason(cfg, where)].filter(Boolean).join(' ') });
+  };
+  router.post('/ctl/notify/test', testIn('group'));
+  router.post('/ctl/notify/test-channel', testIn('channel'));
 
   // The same sample, sent to the bot admin alone: how the "broadcast to all bot users" message looks in a private chat.
   router.post('/ctl/notify/test-me', async (req, res) => {
     if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
     const cfg = savedNotify(req.bot);
     if (!cfg.text) throw new ApiError(400, 'Save the purchase message first');
-    await sendToBotAdmin(req.bot, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot));
-    res.json({ ok: true, warning: notifyOffReason(cfg, 'me') });
+    const outcome = await sendToBotAdmin(req.bot, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot), await loadNoticeImage(pool, req.bot.id));
+    res.json({ ok: true, warning: [imageWarning(outcome), notifyOffReason(cfg, 'me')].filter(Boolean).join(' ') });
   });
 
   // ---- Admin alerts (closed until the shop admin opens them for this bot). The alert bot's token never goes back to the screen. ----

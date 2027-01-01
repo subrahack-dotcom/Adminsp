@@ -66,7 +66,7 @@ function telegram() {
     // f.refuse answers one call the way Telegram refuses it ({ error_code, description }); nothing set = every call goes through.
     const refused = f.refuse?.(method, calls.at(-1).body);
     if (refused) return { ok: false, status: refused.error_code, json: async () => ({ ok: false, ...refused }) };
-    return { ok: true, status: 200, json: async () => ({ ok: true, result: method === 'getMe' ? { is_bot: true, username: 'my_shop_bot' } : true }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: method === 'getMe' ? { is_bot: true, username: 'my_shop_bot' } : method === 'sendPhoto' && f.photoId ? { photo: [{ file_id: 'small' }, { file_id: f.photoId }] } : true }) };
   };
   f.calls = calls; f.of = method => calls.filter(c => c.method === method); f.gateway = gateway; f.fam = fam;
   return f;
@@ -1723,6 +1723,67 @@ test('purchase notifications stay closed until the admin opens them; then only a
   await t.as.post(`${base}/ctl/notify`, config).expect(403);
 });
 
+test('a delivered key is posted in the channel too, with the owner\'s image above the message; without the image it is a plain message', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const planId = t.product.plans[0].id; const CHANNEL = -1009876543210;
+  const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200000, 7)]).toString('base64');   // larger than the 64 KB every other request may be
+  const config = { broadcast_on: true, group_on: false, text: 'New sale: {product} for {price} to {user_id}', group_chat: '', group_topic: '', channel_on: true, channel_chat: 'https://t.me/c/9876543210/15', buttons: [{ label: 'Open bot', kind: 'bot', value: '' }] };
+  const buy = async () => {
+    await t.update(t.press(`payw:${planId}`)).expect(200);
+    await t.update(t.press(confirmButton(t.fetcher.of('editMessageText').at(-1).body))).expect(200);
+    await t.app.locals.botRuntime.notices();
+  };
+  const photos = () => t.fetcher.of('sendPhoto').map(c => c.body);
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 120, reseller_price: 100 }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  for (const id of [555000222, 555000333]) await t.update({ message: { message_id: 1, chat: { id, type: 'private' }, from: { id, first_name: 'Ravi' }, text: '/start' } }).expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  // Closed until the admin opens the feature, like the rest of it.
+  await t.as.post(`${base}/ctl/notify/image`, { image: JPG }).expect(403);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/notify`, { on: true }).expect(200);
+  await t.as.post(`${base}/ctl/notify`, { ...config, channel_chat: '' }).expect(400);
+  await t.as.post(`${base}/ctl/notify`, { ...config, channel_chat: 'https://t.me/+AbCdEf123' }).expect(400);
+  await t.as.post(`${base}/ctl/notify`, config).expect(200);
+  assert.equal((await t.as.get(`${base}/ctl/notify`).expect(200)).body.channel_chat, String(CHANNEL), 'the link of a post names the channel');
+  // A website from before channels saves without them: the channel stays.
+  const { channel_on: _on, channel_chat: _chat, ...older } = config;
+  await t.as.post(`${base}/ctl/notify`, older).expect(200);
+  assert.equal((await t.as.get(`${base}/ctl/notify`).expect(200)).body.channel_on, true);
+  // Only a real picture is taken.
+  await t.as.post(`${base}/ctl/notify/image`, { image: Buffer.from('<svg onload=alert(1)>').toString('base64') }).expect(400);
+  await t.as.post(`${base}/ctl/notify/image`, { image: JPG }).expect(200);
+  const shown = (await t.as.get(`${base}/ctl/notify`).expect(200)).body;
+  assert.match(shown.image_id, /^[0-9a-f-]{36}$/);
+  assert.equal((await t.as.get(`${base}/ctl/notify/image`).expect(200)).body.image, `data:image/jpeg;base64,${JPG}`);
+  // The test goes to the channel with the picture, and the picture is uploaded once: after that only its Telegram name is sent.
+  t.fetcher.photoId = 'PIC-1';
+  assert.equal((await t.as.post(`${base}/ctl/notify/test-channel`).expect(200)).body.warning, '');
+  assert.equal(photos().length, 1); assert.equal(photos()[0].chat_id, String(CHANNEL)); assert.ok(photos()[0].photo.size > 200000);
+  assert.equal(photos()[0].caption, 'New sale: Sample Product for ₹199.00 to 85****57');
+  await buy();
+  const sale = photos().slice(1);
+  assert.deepEqual(sale.map(p => p.chat_id).sort(), [CHANNEL, 555000222, 555000333].sort());
+  for (const p of sale) { assert.equal(p.photo, 'PIC-1'); assert.equal(p.caption, 'New sale: Windows Key for ₹120.00 to 55****11'); assert.equal(p.reply_markup.inline_keyboard[0][0].text, 'Open bot'); }
+  assert.equal(JSON.stringify(sale).includes('KEY-'), false);
+  // Telegram refuses the picture: the words still go out, to everyone.
+  await t.as.post(`${base}/ctl/notify/image`, { image: JPG }).expect(200);
+  t.fetcher.refuse = method => (method === 'sendPhoto' ? { error_code: 400, description: 'Bad Request: IMAGE_PROCESS_FAILED' } : null);
+  await buy();
+  const words = () => t.fetcher.of('sendMessage').filter(c => String(c.body.text).startsWith('New sale:')).map(c => c.body.chat_id);
+  assert.deepEqual(words().sort(), [CHANNEL, 555000222, 555000333].sort());
+  assert.match((await t.as.post(`${base}/ctl/notify/test-channel`).expect(200)).body.warning, /without the image/);
+  // Removed: a plain message again.
+  t.fetcher.refuse = null; const before = photos().length;
+  await t.as.del(`${base}/ctl/notify/image`).expect(200);
+  assert.equal((await t.as.get(`${base}/ctl/notify`).expect(200)).body.image_id, '');
+  await t.as.post(`${base}/ctl/notify/test-channel`).expect(200);
+  assert.equal(photos().length, before);
+  // The bot is not an admin of the channel: the owner is told what to do.
+  t.fetcher.refuse = method => (method === 'sendMessage' ? { error_code: 403, description: 'Forbidden: bot is not a member of the channel chat' } : null);
+  assert.match((await t.as.post(`${base}/ctl/notify/test-channel`).expect(400)).body.error, /administrator of the channel/);
+});
+
 test('a trial send reaches the bot admin alone: nothing is queued and no customer gets it', async () => {
   const t = await hostedBot();
   const base = `/api/me/hosting/bots/${t.bot.id}`;
@@ -1976,7 +2037,7 @@ test('a real purchase sends the group message, the broadcast and the admin alert
   await t.update(t.press(confirmButton(t.fetcher.of('editMessageText').at(-1).body))).expect(200);
   assert.ok(await until(() => alerts().length === 4), `${alerts().length} alerts after the second sale`);
   const quiet = await sold('/ctl/notify');
-  assert.equal(quiet.sent, false); assert.equal(quiet.old_server, false); assert.match(quiet.note, /both switched off/);
+  assert.equal(quiet.sent, false); assert.equal(quiet.old_server, false); assert.match(quiet.note, /all switched off/);
   assert.equal(sale().length, 2);
   // A sale delivered by a copy of the server that stamps no version (an older deployment on the same database) is named as such.
   await t.pool.query("UPDATE bot_purchases SET served_by='' WHERE bot_id=$1", [t.bot.id]);

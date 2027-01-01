@@ -160,6 +160,11 @@ select option { background: var(--card); color: var(--txt); }
   .btn.ghost:not(:disabled):hover, .ib:not(:disabled):hover { background: var(--card2); }
   button.sub:hover, button.kpi:hover { border-color: var(--line2); }
 }
+/* The banner above a bot's purchase message: whole in its own card, edge to edge on top of the preview. */
+.nimg { display: grid; place-items: center; min-height: 120px; margin-bottom: 10px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--card2); }
+.nimg img { display: block; width: 100%; max-height: 320px; object-fit: contain; }
+.nimg-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.nimg-top { display: block; width: calc(100% + 32px); max-width: none; max-height: 360px; margin: -18px -16px 12px; border-radius: 15px 15px 0 0; object-fit: cover; }
 .lnk { border: 0; background: none; padding: 4px 0; color: var(--acc); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .tog { position: relative; flex: none; width: 46px; height: 27px; border: 0; border-radius: 14px; background: var(--line2); transition: background-color .18s; }
 .tog::after { content: ""; position: absolute; top: 3px; left: 3px; width: 21px; height: 21px; border-radius: 50%; background: var(--txt); transition: transform .18s cubic-bezier(.2, .8, .2, 1); }

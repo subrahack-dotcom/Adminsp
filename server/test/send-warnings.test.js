@@ -17,7 +17,7 @@ test('a test alert warns when real alerts are off, have no kind on, or have no r
 test('a test purchase message warns when the switch it stands for is off', () => {
   const cfg = { broadcast_on: false, group_on: false };
   assert.match(notifyOffReason(cfg, 'group'), /"Send to a group or topic" is switched off/);
-  assert.match(notifyOffReason(cfg, 'me'), /both switched off/);
+  assert.match(notifyOffReason(cfg, 'me'), /all switched off/);
   assert.match(notifyOffReason({ broadcast_on: false, group_on: true }, 'me'), /go to your group only/);
   assert.equal(notifyOffReason({ broadcast_on: true, group_on: false }, 'me'), '');
   assert.equal(notifyOffReason({ broadcast_on: false, group_on: true }, 'group'), '');
