@@ -25,6 +25,7 @@ function telegram() {
   // Stands in for the bot owner's PanelPay account: remembers orders and reports the status the test sets.
   const gateway = { key: '', orders: new Map(), created: [], busy: new Set(), checks: 0, pages: 0, pageUpi: false };
   // Stands in for the bot owner's famgateway.in account.
+  const cloud = { calls: [], kept: new Map(), fail: false };
   const fam = { key: '', orders: new Map(), created: [], hooks: [], extraPaise: 0, checks: 0, fail: null, throws: null };   // `fail` = { status, body }: what a question about an order is answered with
   const f = async (url, init) => {
     if (String(url).startsWith('https://famgateway.in/')) {
@@ -60,6 +61,15 @@ function telegram() {
       gateway.checks += 1;
       return { ok: true, status: 200, json: async () => gateway.orders.get(String(url).split('/').pop()) };
     }
+    // Stands in for the owner's Cloudinary account: keeps what is uploaded and forgets what is erased.
+    if (String(url).startsWith('https://api.cloudinary.com/')) {
+      const sent = Object.fromEntries([...init.body]); const action = String(url).split('/').pop();
+      cloud.calls.push({ action, url: String(url), public_id: sent.public_id, signed: Boolean(sent.signature && sent.api_key === 'cloud-key' && sent.timestamp), secret: JSON.stringify(sent).includes('cloud-secret') });
+      if (cloud.fail) return { ok: false, status: 500, json: async () => ({ error: { message: 'Upload failed' } }) };
+      if (action === 'destroy') { cloud.kept.delete(sent.public_id); return { ok: true, status: 200, json: async () => ({ result: 'ok' }) }; }
+      cloud.kept.set(sent.public_id, sent.file.size);
+      return { ok: true, status: 200, json: async () => ({ public_id: sent.public_id, secure_url: `https://res.cloudinary.com/demo-cloud/image/upload/v1/${sent.public_id}.jpg` }) };
+    }
     if (String(url).startsWith('https://provider.example/') && f.provider) return f.provider(String(url), init);   // stands in for the real shop's API
     const method = String(url).split('/').pop();
     calls.push({ method, token: String(url).split('/bot')[1].split('/')[0], body: init?.body instanceof FormData ? Object.fromEntries([...init.body].map(([k, v]) => [k, k === 'reply_markup' ? JSON.parse(v) : v])) : init?.body ? JSON.parse(init.body) : null });
@@ -68,7 +78,7 @@ function telegram() {
     if (refused) return { ok: false, status: refused.error_code, json: async () => ({ ok: false, ...refused }) };
     return { ok: true, status: 200, json: async () => ({ ok: true, result: method === 'getMe' ? { is_bot: true, username: 'my_shop_bot' } : method === 'sendPhoto' && f.photoId ? { photo: [{ file_id: 'small' }, { file_id: f.photoId }] } : true }) };
   };
-  f.calls = calls; f.of = method => calls.filter(c => c.method === method); f.gateway = gateway; f.fam = fam;
+  f.calls = calls; f.of = method => calls.filter(c => c.method === method); f.gateway = gateway; f.fam = fam; f.cloud = cloud;
   return f;
 }
 // The newest message the bot sent the customer as a message of its own (results never edit the pressed bubble).
@@ -82,9 +92,9 @@ const signIn = async (api, username) => {
 // with no default gets no price at all (owner's rule 2026-12-31); that rule has its own test in bot-shop.test.js.
 const adminSetsBotDefaults = pool => pool.query(`CREATE FUNCTION test_bot_default() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.bot_price_paise := COALESCE(NEW.bot_price_paise,1); RETURN NEW; END';
   CREATE TRIGGER test_bot_default BEFORE INSERT ON product_plans FOR EACH ROW EXECUTE FUNCTION test_bot_default()`);
-async function hostedBot(name = 'Raj Keys') {
+async function hostedBot(name = 'Raj Keys', env = {}) {
   const fetcher = telegram();
-  const h = await harness({ fetcher, env: { PUBLIC_URL: BASE, SPIN_DELAY_MS: '0' } });
+  const h = await harness({ fetcher, env: { PUBLIC_URL: BASE, SPIN_DELAY_MS: '0', CLOUDINARY_URL: 'cloudinary://cloud-key:cloud-secret@demo-cloud', ...env } });
   await createUser(h.agent, 'bot_owner', { startingBalance: '10' });
   await adminSetsBotDefaults(h.pool);
   const product = await createProduct(h.agent, { price: '2.00', name: 'Windows Key' });
@@ -1755,11 +1765,20 @@ test('a delivered key is posted in the channel too, with the owner\'s image abov
   await t.as.post(`${base}/ctl/notify/image`, { image: JPG }).expect(200);
   const shown = (await t.as.get(`${base}/ctl/notify`).expect(200)).body;
   assert.match(shown.image_id, /^[0-9a-f-]{36}$/);
-  assert.equal((await t.as.get(`${base}/ctl/notify/image`).expect(200)).body.image, `data:image/jpeg;base64,${JPG}`);
+  // The picture is kept in Cloudinary, signed with the owner's key; the database only names where it is.
+  const row = async () => (await t.pool.query('SELECT image,image_url,image_public_id FROM bot_notice_images WHERE bot_id=$1', [t.bot.id])).rows[0];
+  const first = await row();
+  assert.equal(first.image, null);
+  assert.equal(first.image_public_id, `purchase-banners/${t.bot.id}-${shown.image_id}`);
+  assert.deepEqual([...t.fetcher.cloud.kept.keys()], [first.image_public_id]); assert.ok(t.fetcher.cloud.kept.get(first.image_public_id) > 200000);
+  assert.equal(t.fetcher.cloud.calls[0].url, 'https://api.cloudinary.com/v1_1/demo-cloud/image/upload');
+  assert.equal(t.fetcher.cloud.calls[0].signed, true); assert.equal(t.fetcher.cloud.calls[0].secret, false);
+  assert.equal((await t.as.get(`${base}/ctl/notify/image`).expect(200)).body.image, first.image_url);
+  assert.match(first.image_url, /^https:\/\/res\.cloudinary\.com\/demo-cloud\//);
   // The test goes to the channel with the picture, and the picture is uploaded once: after that only its Telegram name is sent.
   t.fetcher.photoId = 'PIC-1';
   assert.equal((await t.as.post(`${base}/ctl/notify/test-channel`).expect(200)).body.warning, '');
-  assert.equal(photos().length, 1); assert.equal(photos()[0].chat_id, String(CHANNEL)); assert.ok(photos()[0].photo.size > 200000);
+  assert.equal(photos().length, 1); assert.equal(photos()[0].chat_id, CHANNEL); assert.equal(photos()[0].photo, first.image_url);
   assert.equal(photos()[0].caption, 'New sale: Sample Product for ₹199.00 to 85****57');
   await buy();
   const sale = photos().slice(1);
@@ -1768,6 +1787,12 @@ test('a delivered key is posted in the channel too, with the owner\'s image abov
   assert.equal(JSON.stringify(sale).includes('KEY-'), false);
   // Telegram refuses the picture: the words still go out, to everyone.
   await t.as.post(`${base}/ctl/notify/image`, { image: JPG }).expect(200);
+  // A new picture takes the place of the old one, which is erased from Cloudinary.
+  assert.deepEqual([...t.fetcher.cloud.kept.keys()], [(await row()).image_public_id]); assert.notEqual((await row()).image_public_id, first.image_public_id);
+  // Cloudinary does not take a picture: the owner is told, and the saved one stays.
+  t.fetcher.cloud.fail = true; const kept = await row();
+  assert.equal((await t.as.post(`${base}/ctl/notify/image`, { image: JPG }).expect(502)).body.error, 'The image could not be saved. Try again.');
+  assert.deepEqual(await row(), kept); t.fetcher.cloud.fail = false;
   t.fetcher.refuse = method => (method === 'sendPhoto' ? { error_code: 400, description: 'Bad Request: IMAGE_PROCESS_FAILED' } : null);
   await buy();
   const words = () => t.fetcher.of('sendMessage').filter(c => String(c.body.text).startsWith('New sale:')).map(c => c.body.chat_id);
@@ -1777,11 +1802,40 @@ test('a delivered key is posted in the channel too, with the owner\'s image abov
   t.fetcher.refuse = null; const before = photos().length;
   await t.as.del(`${base}/ctl/notify/image`).expect(200);
   assert.equal((await t.as.get(`${base}/ctl/notify`).expect(200)).body.image_id, '');
+  assert.equal(t.fetcher.cloud.kept.size, 0, 'the removed picture is erased from Cloudinary too');
   await t.as.post(`${base}/ctl/notify/test-channel`).expect(200);
   assert.equal(photos().length, before);
   // The bot is not an admin of the channel: the owner is told what to do.
   t.fetcher.refuse = method => (method === 'sendMessage' ? { error_code: 403, description: 'Forbidden: bot is not a member of the channel chat' } : null);
   assert.match((await t.as.post(`${base}/ctl/notify/test-channel`).expect(400)).body.error, /administrator of the channel/);
+});
+
+test('without a Cloudinary account no picture is taken, and none is ever put in the database', async () => {
+  const t = await hostedBot('Raj Keys', { CLOUDINARY_URL: '' });
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000, 7)]).toString('base64');
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/notify`, { on: true }).expect(200);
+  assert.match((await t.as.post(`${base}/ctl/notify/image`, { image: JPG }).expect(503)).body.error, /not set up yet/);
+  assert.equal(Number((await t.pool.query('SELECT count(*) AS n FROM bot_notice_images')).rows[0].n), 0);
+  assert.equal(t.fetcher.cloud.calls.length, 0);
+});
+
+test('a picture saved in the database before Cloudinary is moved there when it is next read, and a deleted bot takes its picture along', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`;
+  const bytes = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000, 7)]);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/notify`, { on: true }).expect(200);
+  await t.pool.query("INSERT INTO bot_notice_images(bot_id,id,image,image_type) VALUES ($1,gen_random_uuid(),$2,'image/jpeg')", [t.bot.id, bytes]);
+  // Cloudinary is down: the old picture is shown from the database as before and stays there.
+  t.fetcher.cloud.fail = true;
+  assert.equal((await t.as.get(`${base}/ctl/notify/image`).expect(200)).body.image, `data:image/jpeg;base64,${bytes.toString('base64')}`);
+  t.fetcher.cloud.fail = false;
+  const shown = (await t.as.get(`${base}/ctl/notify/image`).expect(200)).body.image;
+  assert.match(shown, /^https:\/\/res\.cloudinary\.com\/demo-cloud\//);
+  const row = (await t.pool.query('SELECT image,image_url,image_public_id FROM bot_notice_images WHERE bot_id=$1', [t.bot.id])).rows[0];
+  assert.equal(row.image, null); assert.equal(row.image_url, shown); assert.equal(t.fetcher.cloud.kept.get(row.image_public_id), bytes.length);
+  await t.as.del(`/api/me/hosting/bots/${t.bot.id}?confirm=yes`).expect(204);
+  assert.equal(t.fetcher.cloud.kept.size, 0);
 });
 
 test('a trial send reaches the bot admin alone: nothing is queued and no customer gets it', async () => {

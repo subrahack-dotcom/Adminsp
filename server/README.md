@@ -50,6 +50,7 @@ Deploy the updated `server/` service to Railway before testing these controls. P
    | `ALLOWED_ORIGINS` | `*` allows every origin for bearer-token API requests without cookie credentials. Add exact HTTPS frontend origins, comma-separated without paths or trailing slashes, to permit cookie sessions for those origins only. |
    | `COOKIE_SAME_SITE` | `none` for cross-site frontend/API; `lax` is preferable with same-site custom domains |
    | `TRUST_REAL_IP` | `true` on Railway: limits are then counted for the caller's real address (`X-Real-IP`, which Railway's public address sets itself). Leave unset on a server people reach directly. |
+   | `CLOUDINARY_URL` | Needed for the image above a bot's purchase message: the one line Cloudinary shows as **API environment variable** (`cloudinary://<key>:<secret>@<cloud name>`). Images are kept in that account's `purchase-banners` folder, never in the database. Without it no image can be saved. |
    | `WEBSITE_KEY` | Optional, 32+ random characters, the same value as `WEBSITE_KEY` on the website. Limits are then counted for each website visitor instead of for the website as a whole. |
    | `TRUST_PROXY_HOPS` | Default `0` trusts no forwarded client address. Set a verified proxy-hop count only when your deployment topology is known. |
 

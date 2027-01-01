@@ -7,6 +7,7 @@ import { ALERT_MAX_AGE_MS, alertMessage, alertRecipients, savedAlerts, takeFresh
 import { checkDeposit, LATE_MINUTES } from './deposits.js';
 import { NOTICE_MAX_AGE_MS, channelHint, groupHint, noticeMessage, sendToGroup, takeFresh } from './notify.js';
 import { loadNoticeImage, sendNoticeMessage } from './notice-image.js';
+import { cloudinary } from '../cloudinary.js';
 import { buyAfterPayment, reconcilePurchase } from './purchases.js';
 import { tgPremium } from './auto-emojis.js';
 import { fontButtons } from './fonts.js';
@@ -47,6 +48,7 @@ function paced(send) {
 }
 
 export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pause = 1000, guard = createGuard() }) {
+  const cloud = cloudinary(env, fetcher);   // where purchase-message pictures are kept (null until CLOUDINARY_URL is set)
   const spinDelay = Number(env.SPIN_DELAY_MS ?? 2000) || 0;   // how long "Spinning...." stays on screen
   const base = publicUrl(env);
   const urlFor = bot => (base ? `${base}/api/telegram/${bot.id}` : '');
@@ -269,7 +271,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     if (!bot || !bot.notify_allowed || Date.now() - new Date(n.created_at).getTime() > NOTICE_MAX_AGE_MS) return finish('failed');
     if (!bot.running) return;   // tried again on a later round
     // The owner's picture, when one is saved: read once here and shared by every message of this announcement.
-    const picture = await loadNoticeImage(pool, bot.id);
+    const picture = await loadNoticeImage(pool, cloud, bot.id);
     const send = (id, topic) => sendNoticeMessage(pool, (method, body) => call(bot, method, body), noticeMessage(id, n.body, n.buttons, topic), picture);
     if (n.kind !== 'broadcast') {
       const channel = n.kind === 'channel';

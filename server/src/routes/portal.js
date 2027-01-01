@@ -168,7 +168,7 @@ export function portalRouter(pool, { fetcher = fetch, env = process.env } = {}) 
   // Creating a sub-seller stays in the shared seller routes below; everything else about them is here.
   router.use('/sub-sellers', subSellersRouter(pool));
   router.use('/sub-payments', subPaymentsRouter(pool, { fetcher }));
-  router.use('/hosting', hostingRouter(pool, { fetcher }));
+  router.use('/hosting', hostingRouter(pool, { fetcher, env }));
   router.use('/complaints', complaintsRouter(pool));
   router.use('/notifications', noticesRouter(pool));
   router.use(resellerRouter(pool, { portal: true, fetcher }));

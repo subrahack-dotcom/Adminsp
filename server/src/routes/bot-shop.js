@@ -22,7 +22,8 @@ import { asMargin, livePrices, ownerSave, planMarginInput, syncPrices } from '..
 import { resellerEvent, sendRoleBanner } from '../bot/role-banner.js';
 import { MAX_OWNERS, cleanOwners, extraOwners } from '../bot/owners.js';
 import { BUTTON_COLORS, CARD_TEXT, DEFAULT_TEXT, MAX_BUTTONS, NOTICE_FIELDS, channelHint, cleanButtons, cleanNotify, groupHint, noticeButtons, noticeMessage, notifyOffReason, sampleNotice, savedNotify, sendToGroup } from '../bot/notify.js';
-import { MAX_CAPTION, cleanImage, dropNoticeImage, imageWarning, loadNoticeImage, noticeImageId, noticeImageView, saveNoticeImage, sendNoticeMessage } from '../bot/notice-image.js';
+import { MAX_CAPTION, cleanImage, dropNoticeImage, imageWarning, loadNoticeImage, noticeImageId, noticeImagePlace, noticeImageView, saveNoticeImage, sendNoticeMessage } from '../bot/notice-image.js';
+import { cloudinary } from '../cloudinary.js';
 import { hiddenPaymentKeys } from '../bot/deposits.js';
 import { userDetails } from '../bot/user-details.js';
 import { completePurchase, refundPurchase } from '../bot/purchases.js';
@@ -193,7 +194,8 @@ async function refreshMainShop(pool, fetcher) {
 }
 
 // Manage My Shop for one hosted bot. Mounted under /hosting/bots/:id; every route checks the bot belongs to the signed-in seller.
-export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
+export function botShopRouter(pool, { fetcher = fetch, checkToken, env = process.env } = {}) {
+  const cloud = cloudinary(env, fetcher);   // where purchase-message pictures are kept; null until CLOUDINARY_URL is set
   const router = Router({ mergeParams: true });
   router.use(async (req, res, next) => {
     const id = idSchema.parse(req.params.id);
@@ -283,10 +285,12 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   router.delete('/', async (req, res) => {
     if (req.query.confirm !== 'yes') throw new ApiError(400, 'Type DELETE to confirm');
     await req.app.locals.botRuntime?.stop(req.bot, '');
+    const banner = await noticeImagePlace(pool, req.bot.id);
     await transaction(pool, async client => {
       await client.query('DELETE FROM hosted_bots WHERE id=$1', [req.bot.id]);
       await audit(client, req, 'hosted_bot_delete', 'hosted_bot', req.bot.id, { name: req.bot.name });
     });
+    if (banner) await cloud?.destroy(banner);   // its purchase-message picture goes with it
     res.status(204).end();
   });
 
@@ -741,17 +745,17 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
   // The picture above the message, saved at once when it is chosen and used for every destination. app.js lets this one request be larger.
   router.get('/ctl/notify/image', async (req, res) => {
     if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
-    res.json(await noticeImageView(pool, req.bot.id));
+    res.json(await noticeImageView(pool, cloud, req.bot.id));
   });
   router.post('/ctl/notify/image', async (req, res) => {
     if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
-    const id = await saveNoticeImage(pool, req.bot.id, cleanImage(req.body));
+    const id = await saveNoticeImage(pool, cloud, req.bot.id, cleanImage(req.body));
     await logEvent(pool, req.bot.id, 'Purchase message image saved');
     res.json({ ok: true, image_id: id });
   });
   router.delete('/ctl/notify/image', async (req, res) => {
     if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
-    await dropNoticeImage(pool, req.bot.id);
+    await dropNoticeImage(pool, cloud, req.bot.id);
     await logEvent(pool, req.bot.id, 'Purchase message image removed');
     res.json({ ok: true });
   });
@@ -762,7 +766,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     const field = channel ? 'channel_chat' : 'group_chat';
     if (!cfg[field]) throw new ApiError(400, channel ? 'Save a channel first' : 'Save a Group ID first');
     if (!cfg.text) throw new ApiError(400, 'Save the purchase message first');
-    const picture = await loadNoticeImage(pool, req.bot.id);
+    const picture = await loadNoticeImage(pool, cloud, req.bot.id);
     let outcome = 'none';
     try {
       const worked = await sendToGroup(async id => { outcome = await sendNoticeMessage(pool, (method, body) => tgPremium(pool, fetcher, req.bot.bot_token, method, body, { botId: req.bot.id }),
@@ -784,7 +788,7 @@ export function botShopRouter(pool, { fetcher = fetch, checkToken } = {}) {
     if (!req.bot.notify_allowed) throw new ApiError(403, NOTIFY_CLOSED);
     const cfg = savedNotify(req.bot);
     if (!cfg.text) throw new ApiError(400, 'Save the purchase message first');
-    const outcome = await sendToBotAdmin(req.bot, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot), await loadNoticeImage(pool, req.bot.id));
+    const outcome = await sendToBotAdmin(req.bot, sampleNotice(cfg, req.bot), noticeButtons(cfg, req.bot), await loadNoticeImage(pool, cloud, req.bot.id));
     res.json({ ok: true, warning: [imageWarning(outcome), notifyOffReason(cfg, 'me')].filter(Boolean).join(' ') });
   });
 

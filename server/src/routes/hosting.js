@@ -69,7 +69,7 @@ const openPlan = async (client, planId) => {
 };
 
 // A seller's own hosted bots. Every query is scoped to the signed-in user.
-export function hostingRouter(pool, { fetcher = fetch } = {}) {
+export function hostingRouter(pool, { fetcher = fetch, env = process.env } = {}) {
   const router = Router();
   router.get('/', async (req, res) => {
     const settings = await publicSettings(pool);
@@ -150,7 +150,7 @@ export function hostingRouter(pool, { fetcher = fetch } = {}) {
     res.json({ bot: one(await pool.query(`SELECT ${BOT} FROM hosted_bots WHERE id=$1`, [id])) });
   });
   // Restart, token, log, delete and Manage My Shop for one bot.
-  router.use('/bots/:id', botShopRouter(pool, { fetcher, checkToken: telegramUsername }));
+  router.use('/bots/:id', botShopRouter(pool, { fetcher, checkToken: telegramUsername, env }));
   return router;
 }
 
