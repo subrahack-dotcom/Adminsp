@@ -6,7 +6,7 @@ import { ApiError } from './errors.js';
 import { pricing } from './pricing.js';
 import { upstreamCall, upstreamConfig } from './upstream.js';
 import { BANTI, bantiBuy, bantiConfig, bantiConnected } from './banti.js';
-import { audit, balanceAfter, hiddenFrom, idSchema, one } from './validation.js';
+import { audit, balanceAfter, heldFromSub, hiddenFrom, idSchema, one } from './validation.js';
 import { systemNotice } from './notices.js';
 import { drainPush } from './push.js';
 
@@ -74,7 +74,9 @@ export async function placeOrder(pool, req, raw, fetcher = fetch, guard = null) 
     const product = one(await db.query('SELECT * FROM products WHERE id=$1', [plan.product_id]));
     // A product hidden from a seller is hidden from that seller's sub-sellers too.
     const hidden = await db.query('SELECT 1 FROM hidden_products WHERE product_id=$1 AND user_id IN ' + hiddenFrom('$2'), [product.id, req.user.id]);
-    if (!product.active || hidden.rows[0]) throw new ApiError(404, 'Record not found');
+    // A product new in the shop cannot be bought by a sub-seller before their seller shows it to them.
+    const held = await db.query(`SELECT 1 FROM products pr WHERE pr.id=$1 AND ${heldFromSub('$2', 'pr')}`, [product.id, req.user.id]);
+    if (!product.active || hidden.rows[0] || held.rows[0]) throw new ApiError(404, 'Record not found');
     if (product.disabled || plan.disabled) throw new ApiError(409, 'This product is disabled');
     const ownStock = product.source === 'stock';
     // "Your stock" on a supplier product (owner's rule 2026-12-29): the main admin can add keys of their own to any plan that delivers a key.

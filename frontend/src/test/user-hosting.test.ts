@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { botTag, leftText, priceText, rupee } from "@/components/hosting/shared";
+import { adminBotState } from "@/components/admin/more";
 import { noEmoji } from "@/components/hosting/emoji";
 
 describe("hosted bot card", () => {
@@ -14,6 +15,17 @@ describe("hosted bot card", () => {
   });
   it("asks for a new token before anything else", () => {
     expect(botTag({ ...bot, token_problem: true }, now).text).toBe("Change token");
+  });
+  it("shows OFF BY ADMIN before anything else while the admin keeps the bot off", () => {
+    expect(botTag({ ...bot, admin_off: true, token_problem: true }, now)).toEqual({ text: "Off by admin", kind: "r" });
+    expect(botTag({ ...bot, admin_off: false }, now).text).toBe("Running");
+  });
+  it("tells the admin why a bot is off: plan ended, owner banned, then the admin's own switch", () => {
+    expect(adminBotState({ ...bot, expires_at: "2026-12-13T00:00:00Z", owner_banned: true }, now)).toBe("Expired");
+    expect(adminBotState({ ...bot, running: false, owner_banned: true, admin_off: true }, now)).toBe("Off: owner is banned");
+    expect(adminBotState({ ...bot, running: false, admin_off: true }, now)).toBe("Off: switched off by admin");
+    expect(adminBotState(bot, now)).toBe("Running");
+    expect(adminBotState({ ...bot, running: false }, now)).toBe("Stopped");
   });
   it("counts the time left in days and hours, then hours and minutes, then minutes", () => {
     expect(leftText(24 * 86400 + 8 * 3600 + 120)).toBe("24d 8h left");

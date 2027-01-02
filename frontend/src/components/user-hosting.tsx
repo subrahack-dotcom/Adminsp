@@ -65,6 +65,7 @@ function BotCard({ bot, plans, onManage }: { bot: HostedBot; plans: Plan[]; onMa
     <div className="row" style={{ alignItems: "flex-start" }}><div style={{ minWidth: 0 }}><b style={{ fontSize: 15 }}>{bot.name}</b><div className="note">@{bot.bot_username || "-"} · admin ID {bot.admin_telegram_id}</div></div>
       <div style={{ flex: "none", textAlign: "right" }}><span className={`tag ${tag.kind}`}>{tag.text}</span><div className="note" style={{ marginTop: 4 }}>{leftText(secondsLeft(bot.expires_at))}</div></div></div>
     <div className="note" style={{ marginTop: 6 }}>Valid till {when(bot.expires_at)}</div>
+    {bot.admin_off ? <div className="note" style={{ color: "var(--bad)", marginTop: 6 }}>{em("⚠")} The admin switched this bot off. It stays offline until the admin switches it on again.</div> : null}
     {bot.last_error ? <div className="note" style={{ color: "var(--bad)", marginTop: 6 }}>{em("⚠")} {bot.last_error}</div> : null}
     <div className="row" style={{ marginTop: 10, flexWrap: "wrap" }}>
       <button className="btn sm" style={{ flex: "1 1 100%", margin: "0 0 6px" }} onClick={onManage}><Ic n="store" /> Manage my shop</button>

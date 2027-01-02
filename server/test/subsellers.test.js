@@ -18,6 +18,9 @@ async function family(start = 4) {
   await write(h.agent, 'put', '/api/admin/settings', { subseller_start_balance: start }).expect(200);
   const product = await createProduct(h.agent, { price: '5.00', keys: ['K-1', 'K-2', 'K-3'] });
   await mapUpstream(h.pool,product);
+  // These tests are about products that were in the shop before: a product new in the shop is held back from sub-sellers
+  // until their seller shows it (roles-access-devices.test.js), so the rule starts after this product.
+  await h.pool.query('UPDATE users SET sub_hold_from=now()');
   const as = asUser(h.api, (await login(h.api, parent.username)).token);
   const child = (await as.post('/api/me/sub-sellers', { username: 'fam_child', password: 'child-pass' }).expect(201)).body;
   const kid = asUser(h.api, (await login(h.api, 'fam_child', 'child-pass')).token);
@@ -183,8 +186,9 @@ test('every preset has a code: whoever pastes it gets a copy of their own, and t
 });
 
 test('one default margin, a percentage or dollars, prices every product for all sub-sellers', async () => {
-  const { as, kid, child, plan, agent } = await family();
+  const { as, kid, child, plan, agent, pool } = await family();
   await createProduct(agent, { price: '2.00', keys: ['S-1'], name: 'Second Product' });
+  await pool.query('UPDATE users SET sub_hold_from=now()');   // not a new product for this test
   const prices = async () => Object.fromEntries((await kid.get('/api/me/catalog').expect(200)).body.data.map(p => [p.name, p.plans[0].price_cents]));
   assert.deepEqual((await as.get('/api/me/sub-sellers/default-margin').expect(200)).body, { margin: null });
   // A margin is never negative and a percentage stops at 1000%.

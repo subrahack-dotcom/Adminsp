@@ -6,10 +6,11 @@ import { ApiError } from '../errors.js';
 import { marginSchema } from '../margins.js';
 import { pricing } from '../pricing.js';
 import { freeName, matchShared, readShareCode, relinkPresetPrices, shareInput, sharedPrices, withCodes } from '../preset-share.js';
-import { ownPrices, tellPriceChange } from '../shop-news.js';
+import { ownPrices, tellNewForSubs, tellPriceChange } from '../shop-news.js';
 import { hashPassword } from '../security.js';
 import { subPaymentSettingsRoutes, takeBackLimit } from '../sub-funds.js';
-import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, paged, pagination, passwordSchema, toCents } from '../validation.js';
+import { syncOwnerBots } from '../bot/online.js';
+import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, paged, pagination, passwordSchema, subShown, toCents } from '../validation.js';
 
 export const MAX_SUB_SELLERS = 50;
 const pricesSchema = z.object({ prices: z.array(z.object({ planId: idSchema, price: money.nullable() }).strict()).min(1).max(1000) }).strict();
@@ -93,6 +94,35 @@ export function subSellersRouter(pool) {
       await audit(client, req, 'sub_default_margin', 'user', req.me.id, { margin });
     });
     res.json({ margin });
+  });
+  // Products for sub-sellers (owner's rule 2027-01-02): a product new in the shop stays hidden from the seller's sub-sellers until the
+  // seller shows it here, after setting their margin or prices. `is_new` = the seller has not decided yet. Only the products the
+  // seller can see themselves are listed; the choice is the seller's own and never changes a price.
+  const subProducts = async (db, me) => (await db.query(`SELECT pr.id,pr.name,pr.disabled,${subShown('u', 'pr')} AS shown,
+      (x.product_id IS NULL AND pr.created_at > u.sub_hold_from) AS is_new
+    FROM products pr JOIN users u ON u.id=$1 LEFT JOIN sub_product_shows x ON x.user_id=u.id AND x.product_id=pr.id
+    WHERE pr.active=true AND pr.source IN ('upstream','stock','bantibhaiya')
+      AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id=$1)
+    ORDER BY is_new DESC,pr.name,pr.id`, [me.id])).rows;
+  router.get('/products', async (req, res) => res.json({ data: await subProducts(pool, req.me) }));
+  router.put('/products', async (req, res) => {
+    const { items } = z.object({ items: z.array(z.object({ productId: idSchema, shown: z.boolean() }).strict()).min(1).max(500) }).strict().parse(req.body);
+    const data = await transaction(pool, async client => {
+      await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [req.me.id]);
+      const mine = new Map((await subProducts(client, req.me)).map(p => [p.id, p]));
+      const opened = [];
+      for (const item of items) {
+        const product = mine.get(item.productId);
+        if (!product) throw new ApiError(404, 'Record not found');
+        await client.query(`INSERT INTO sub_product_shows(user_id,product_id,shown) VALUES ($1,$2,$3)
+          ON CONFLICT(user_id,product_id) DO UPDATE SET shown=$3,updated_at=now()`, [req.me.id, product.id, item.shown]);
+        if (item.shown && !product.shown && !product.disabled) opened.push(product.name);
+      }
+      await tellNewForSubs(client, req.me.id, [...new Set(opened)]);
+      await audit(client, req, 'sub_products_shown', 'user', req.me.id, { shown: items.filter(i => i.shown).length, hidden: items.filter(i => !i.shown).length });
+      return subProducts(client, req.me);
+    });
+    res.json({ data });
   });
   router.get('/default-prices', async (req, res) => res.json({ data: await listPrices(pool, req.me, 'sub_default_prices', req.me.id) }));
   router.put('/default-prices', async (req, res) => {
@@ -197,7 +227,7 @@ export function subSellersRouter(pool) {
   router.patch('/:id', async (req, res) => {
     const input = z.object({ status: z.enum(['active','banned']), banReason, apiEnabled: z.boolean(), canAddFunds: z.boolean(), useParentPrice: z.boolean() })
       .partial().strict().refine(value => Object.keys(value).length > 0).parse(req.body);
-    await transaction(pool, async client => {
+    const subId = await transaction(pool, async client => {
       const sub = await subOf(client, req, 'FOR UPDATE');
       const save = () => client.query('UPDATE users SET status=$2,api_enabled=$3,can_add_funds=$4,use_parent_price=$5,ban_reason=$6,updated_at=now() WHERE id=$1',
         [sub.id, input.status ?? sub.status, input.apiEnabled ?? sub.api_enabled, input.canAddFunds ?? sub.can_add_funds, input.useParentPrice ?? sub.use_parent_price, nextBanReason(input, sub)]);
@@ -208,7 +238,10 @@ export function subSellersRouter(pool) {
         await tellPriceChange(client, sub, before, await ownPrices(client, { ...sub, use_parent_price: input.useParentPrice }));
       } else await save();
       await audit(client, req, 'sub_seller_update', 'user', sub.id, { username: sub.username, ...input });
+      return sub.id;
     });
+    // A banned sub-seller's bots go offline at once; an unban brings them back.
+    if (input.status) await syncOwnerBots(req, pool, subId);
     res.json({ ok: true });
   });
   router.post('/:id/password', async (req, res) => {

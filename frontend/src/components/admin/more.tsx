@@ -223,13 +223,20 @@ export function SettingsPage() {
   );
 }
 
+/** One bot's state in the admin's list: why it is off comes first (plan ended, owner banned, the admin's own switch). */
+export function adminBotState(b: { running: boolean; expires_at: string; admin_off?: boolean | undefined; owner_banned?: boolean | undefined }, now: number): string {
+  if (new Date(b.expires_at).getTime() <= now) return "Expired";
+  if (b.owner_banned) return "Off: owner is banned";
+  if (b.admin_off) return "Off: switched off by admin";
+  return b.running ? "Running" : "Stopped";
+}
 type HostPlan = { id: string; label: string; days: number; price_cents: string; enabled: boolean };
 export function HostingPage() {
   const { call, toast, openModal } = useAdmin();
   const { run, busy } = useAction();
   const settings = useSettings();
   const plans = useAdminQuery<{ data: HostPlan[] }>("/hosting-plans");
-  const bots = useAdminQuery<Paged<{ id: string; name: string; bot_username: string; running: boolean; expires_at: string; username: string; direct_api: boolean; notify_allowed?: boolean; alerts_allowed?: boolean; famgateway?: boolean }>>("/hosted-bots", { limit: "100" });
+  const bots = useAdminQuery<Paged<{ id: string; name: string; bot_username: string; running: boolean; expires_at: string; username: string; direct_api: boolean; notify_allowed?: boolean; alerts_allowed?: boolean; famgateway?: boolean; admin_off?: boolean; owner_banned?: boolean }>>("/hosted-bots", { limit: "100" });
   const [form, setForm] = useState({ label: "", days: "", price: "" });
   // "Expired" is judged against the moment the page was opened; the list is re-read after every change anyway.
   const [openedAt] = useState(() => Date.now());
@@ -294,7 +301,10 @@ export function HostingPage() {
       {bots.data?.data.length ? bots.data.data.map((b) => (
         <div className="card" key={b.id} style={{ margin: "0 0 8px" }}>
           <div style={{ minWidth: 0, overflowWrap: "anywhere", marginBottom: 6 }}><b>{b.name}</b>{b.bot_username ? ` · @${b.bot_username}` : ""} · {b.username}<br />
-            <small>{new Date(b.expires_at).getTime() <= openedAt ? "Expired" : b.running ? "Running" : "Stopped"} · {when(b.expires_at)}</small></div>
+            <small>{adminBotState(b, openedAt)} · {when(b.expires_at)}</small></div>
+          {/* An older server sends no admin_off: then it has no such switch and none is shown. */}
+          {b.admin_off === undefined ? null : <div className="sw"><span>Bot active <small>({b.admin_off ? "switched off by you" : b.owner_banned ? "on, but its owner is banned" : "on"})</small></span>
+            <Toggle label={`Bot active for ${b.name}`} {...switches.bind(`bot|${b.id}|active`, !b.admin_off)} /></div>}
           <div className="sw"><span>Real Admin Shop API <small>({b.direct_api ? "open" : "closed"})</small></span>
             <Toggle label={`Real Admin Shop API for ${b.name}`} {...switches.bind(`bot|${b.id}|direct`, b.direct_api)} /></div>
           <div className="sw"><span>Purchase notifications <small>({b.notify_allowed ? "open" : "closed"})</small></span>

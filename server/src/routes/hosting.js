@@ -27,7 +27,7 @@ export function extendedExpiry(current, days, now = new Date()) {
   return new Date(from.getTime() + days * 86400000);
 }
 
-const BOT = 'id,name,bot_username,admin_telegram_id,running,expires_at,created_at,last_error,token_problem';
+const BOT = 'id,name,bot_username,admin_telegram_id,running,expires_at,created_at,last_error,token_problem,admin_off';
 const PAYMENT = 'id,bot_id,bot_name,plan_label,days,price_cents,credit_cents,kind,created_at';
 
 // Asks Telegram who the token belongs to. Nothing is charged unless Telegram accepts it.
@@ -145,6 +145,8 @@ export function hostingRouter(pool, { fetcher = fetch, env = process.env } = {})
   router.post('/bots/:id/running', async (req, res) => {
     const id = idSchema.parse(req.params.id);
     const { running } = z.object({ running: z.boolean() }).strict().parse(req.body);
+    const own = one(await pool.query('SELECT admin_off FROM hosted_bots WHERE id=$1 AND user_id=$2', [id, req.admin.id]));
+    if (running && own.admin_off) throw new ApiError(409, 'The admin switched this bot off. Only the admin can switch it on again.');
     one(await pool.query('UPDATE hosted_bots SET stopped=$3,running=(running AND $3=false) WHERE id=$1 AND user_id=$2 RETURNING id', [id, req.admin.id, !running]));
     await req.app.locals.botRuntime?.sync(id);
     res.json({ bot: one(await pool.query(`SELECT ${BOT} FROM hosted_bots WHERE id=$1`, [id])) });
@@ -162,9 +164,25 @@ export function adminHostedBotsRouter(pool, { readOld = readOldBot, fetcher = fe
   router.get('/', async (req, res) => {
     const p = pagination(req.query);
     const count = await pool.query('SELECT count(*) AS total FROM hosted_bots');
-    const result = await pool.query(`SELECT b.id,b.name,b.bot_username,b.running,b.expires_at,b.created_at,b.direct_api,b.notify_allowed,b.alerts_allowed,b.famgateway,u.username
+    const result = await pool.query(`SELECT b.id,b.name,b.bot_username,b.running,b.expires_at,b.created_at,b.direct_api,b.notify_allowed,b.alerts_allowed,b.famgateway,b.admin_off,u.status<>'active' AS owner_banned,u.username
       FROM hosted_bots b JOIN users u ON u.id=b.user_id ORDER BY b.created_at DESC,b.id LIMIT $1 OFFSET $2`, [p.limit, p.offset]);
-    res.json(paged(req.admin.role === 'admin' ? result.rows : result.rows.map(({ direct_api, notify_allowed, alerts_allowed, famgateway, ...row }) => row), count, p));
+    res.json(paged(req.admin.role === 'admin' ? result.rows : result.rows.map(({ direct_api, notify_allowed, alerts_allowed, famgateway, admin_off, ...row }) => row), count, p));
+  });
+  // The main admin's own switch for any bot: off = the bot goes offline at once and its owner cannot start it; on = it comes back
+  // when nothing else keeps it off (plan ended, owner banned, stopped by its owner).
+  router.post('/:id/active', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const { on } = z.object({ on: z.boolean() }).strict().parse(req.body);
+    if (req.admin.role !== 'admin') throw new ApiError(403, 'Only the main admin can change this');
+    await transaction(pool, async client => {
+      const before = one(await client.query('SELECT admin_off FROM hosted_bots WHERE id=$1 FOR UPDATE', [id]));
+      if (before.admin_off === !on) return;
+      await client.query('UPDATE hosted_bots SET admin_off=$2 WHERE id=$1', [id, !on]);
+      if (on) await logEvent(client, id, 'The admin switched this bot on again');
+      await audit(client, req, on ? 'hosted_bot_on' : 'hosted_bot_off', 'hosted_bot', id, {});
+    });
+    await req.app.locals.botRuntime?.sync(id);
+    res.json({ ok: true });
   });
   // The admin's own switch: opens (or closes) the "Real Admin Shop API" box in that bot's Manage My Shop. Only the bot's owner can then paste a token.
   router.post('/:id/direct', async (req, res) => {

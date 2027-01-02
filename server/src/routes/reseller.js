@@ -13,7 +13,7 @@ import { refuseUsed } from '../deposit-refs.js';
 import { addressOf, createGuard } from '../guard.js';
 import { upstreamCall, upstreamConfig } from '../upstream.js';
 import { orderResult, placeOrder } from '../orders.js';
-import { balanceAfter, hiddenFrom, idSchema, money, one, paged, pagination, passwordSchema, toCents, usernameSchema } from '../validation.js';
+import { balanceAfter, heldFromSub, hiddenFrom, idSchema, money, one, paged, pagination, passwordSchema, toCents, usernameSchema } from '../validation.js';
 
 // Seller operations shared by API tokens and the signed-in user's browser dashboard.
 export function resellerRouter(pool, { portal = false, fetcher = fetch, guard = createGuard() } = {}) {
@@ -51,7 +51,7 @@ export function resellerRouter(pool, { portal = false, fetcher = fetch, guard = 
   router.get('/balance', (req, res) => res.json({ username: req.user.username, balance_cents: String(req.user.balance_cents) }));
   router.get('/catalog', async (req, res) => {
     const products = await pool.query(`SELECT pr.id,pr.name,pr.badge,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock','bantibhaiya')
-      AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id IN ${hiddenFrom('$1')}) ORDER BY pr.created_at DESC,pr.id`, [req.user.id]);
+      AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id IN ${hiddenFrom('$1')}) AND NOT ${heldFromSub('$1', 'pr')} ORDER BY pr.created_at DESC,pr.id`, [req.user.id]);
     const plans = await pool.query(`SELECT pl.*,(SELECT count(*) FROM stock_keys s WHERE s.plan_id=pl.id AND s.sale_id IS NULL) AS stock
       FROM product_plans pl ORDER BY pl.position,pl.cost_cents,pl.created_at`);
     const { quote } = await pricing(pool, req.user);

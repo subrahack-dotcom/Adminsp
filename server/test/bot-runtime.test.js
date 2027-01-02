@@ -2480,3 +2480,47 @@ test('the colour chosen for all products beats each product\'s own, red is refus
   await t.as.post(`${ctl}/products/${t.product.id}/flags`, { maintenance: true }).expect(200);
   assert.equal((await button()).style, 'danger');
 });
+
+test("a banned owner's bot goes offline at once and answers nobody; an unban brings it back", async () => {
+  const t = await hostedBot();
+  const owner = (await t.pool.query("SELECT id FROM users WHERE username='bot_owner'")).rows[0].id;
+  const running = async () => (await t.pool.query('SELECT running FROM hosted_bots WHERE id=$1', [t.bot.id])).rows[0].running;
+  await write(t.agent, 'patch', `/api/admin/users/${owner}`, { status: 'banned', banReason: 'Spam' }).expect(200);
+  assert.equal(await running(), false);
+  assert.equal(t.fetcher.of('deleteWebhook').length, 1);
+  const quiet = t.fetcher.of('sendMessage').length;
+  await t.update(t.text('/start')).expect(200);
+  assert.equal(t.fetcher.of('sendMessage').length, quiet);
+  await t.app.locals.botRuntime.sweep();   // the periodic check does not restart it
+  assert.equal(t.fetcher.of('setWebhook').length, 1);
+  assert.equal((await t.pool.query("SELECT count(*) AS n FROM bot_events WHERE bot_id=$1 AND line LIKE '%account is banned%'", [t.bot.id])).rows[0].n, '1');
+  await write(t.agent, 'patch', `/api/admin/users/${owner}`, { status: 'active' }).expect(200);
+  assert.equal(await running(), true);
+  assert.equal(t.fetcher.of('setWebhook').length, 2);
+  await t.update(t.text('/start')).expect(200);
+  assert.ok(t.fetcher.of('sendMessage').length > quiet);
+});
+
+test('the main admin switches any bot off and on; while it is off its owner cannot start it', async () => {
+  const t = await hostedBot();
+  const listed = async () => (await t.agent.get('/api/admin/hosted-bots').expect(200)).body.data.find(b => b.id === t.bot.id);
+  assert.equal((await listed()).admin_off, false);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/active`, { on: false }).expect(200);
+  const off = await listed();
+  assert.equal(off.admin_off, true); assert.equal(off.running, false); assert.equal(off.owner_banned, false);
+  assert.equal(t.fetcher.of('deleteWebhook').length, 1);
+  const quiet = t.fetcher.of('sendMessage').length;
+  await t.update(t.text('/start')).expect(200);
+  assert.equal(t.fetcher.of('sendMessage').length, quiet);
+  // The owner sees why, and neither Start nor Restart nor the periodic check brings it back.
+  assert.equal((await t.as.get('/api/me/hosting').expect(200)).body.bots[0].admin_off, true);
+  assert.equal((await t.as.post(`/api/me/hosting/bots/${t.bot.id}/running`, { running: true }).expect(409)).body.error, 'The admin switched this bot off. Only the admin can switch it on again.');
+  await t.as.post(`/api/me/hosting/bots/${t.bot.id}/restart`).expect(200);
+  await t.app.locals.botRuntime.sweep();
+  assert.equal(t.fetcher.of('setWebhook').length, 1);
+  // The bot's owner cannot use the admin's switch.
+  await t.as.post(`/api/admin/hosted-bots/${t.bot.id}/active`, { on: true }).expect(r => assert.ok(r.status === 401 || r.status === 403));
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/active`, { on: true }).expect(200);
+  assert.equal((await listed()).running, true);
+  assert.equal(t.fetcher.of('setWebhook').length, 2);
+});

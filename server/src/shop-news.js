@@ -1,7 +1,7 @@
 import { transaction } from './db/pool.js';
 import { groupNotice } from './notices.js';
 import { pricing } from './pricing.js';
-import { priceFor, hiddenFrom } from './validation.js';
+import { priceFor, heldFromSub, hiddenFrom } from './validation.js';
 import { changeLines, fitBody } from './auto-load.js';
 
 // Shop news for every shop user (owner's rule, 2026-12-21): whatever moved a price (automatic Load, Load by hand, a preset,
@@ -10,8 +10,10 @@ import { changeLines, fitBody } from './auto-load.js';
 // Who is told about a price (owner's rules, 2026-12-21, second set):
 // - only the accounts whose own price moved: a user-price change reaches users, a reseller-price change resellers, a pro
 //   price change pro resellers (a role with no price of its own pays the next one down, so it moves with that one);
-// - a sub-seller is NEVER told by the shop: their price comes from their seller, and a shop notification would give the
-//   seller's buying price away. They are told only when their seller changes their price (tellPriceChange, subsellers.js);
+// - everybody is told the price THEY pay and no other (owner's rule 2027-01-02). A sub-seller's price comes from their seller,
+//   so a sub-seller is told only when their own price moved, with their own old and new price (pricing.js); the price their
+//   seller buys at is never written into their notification. They are also told when their seller changes their price
+//   (tellPriceChange, subsellers.js). A product their seller has not shown them yet is not mentioned at all;
 // - a special price set for one user is told to that user alone, worded like any other price update;
 // - an edit saved with "Silent update" tells nobody (markTold). Nothing is changed here; it only compares the shop with what was told last (plan_told_prices,
 // products.announced_at) and writes notifications. Only what a user can see in their shop is told: the sources of the
@@ -56,6 +58,12 @@ export async function announceShop(pool) {
       if (!hidden.has(h.user_id)) hidden.set(h.user_id, new Set());
       hidden.get(h.user_id).add(h.product_id);
     }
+    // A product new in the shop is hidden from a sub-seller until their seller shows it (heldFromSub).
+    for (const h of (await client.query(`SELECT me.id AS user_id,p.id AS product_id FROM users me JOIN products p ON p.id = ANY($1::uuid[])
+      WHERE me.parent_id IS NOT NULL AND ${heldFromSub('me.id', 'p')}`, [products])).rows) {
+      if (!hidden.has(h.user_id)) hidden.set(h.user_id, new Set());
+      hidden.get(h.user_id).add(h.product_id);
+    }
     // A product hidden from a seller is hidden from that seller's sub-sellers too.
     const hiddenFor = (u, id) => Boolean(hidden.get(u.id)?.has(id) || (u.parent_id && hidden.get(u.parent_id)?.has(id)));
     const special = new Set((await client.query('SELECT DISTINCT user_id FROM custom_prices WHERE plan_id = ANY($1::uuid[])', [moved.map(m => m.id)])).rows.map(r => r.user_id));
@@ -63,7 +71,6 @@ export async function announceShop(pool) {
     // plan, a sub-seller, an "at cost" user or one with a hidden product gets their own, worked out the way the shop charges them.
     const own = u => u.at_cost || u.parent_id || special.has(u.id) || hidden.has(u.id);
     const plain = users.filter(u => !own(u));
-    const sub = u => Boolean(u.parent_id);
     if (moved.length) {
       for (const tier of TIERS) {
         const ids = plain.filter(u => u.tier === tier).map(u => u.id);
@@ -74,7 +81,7 @@ export async function announceShop(pool) {
     if (fresh.length) await groupNotice(client, { title: 'New products', body: freshBody(fresh.map(p => p.name)), userIds: plain.map(u => u.id) });
     for (const u of users.filter(own)) {
       const shown = id => !hiddenFor(u, id);
-      const mine = sub(u) ? [] : moved.filter(m => shown(m.product_id));
+      const mine = moved.filter(m => shown(m.product_id));
       if (mine.length) {
         const { quote } = await pricing(client, u);
         const lines = priceLines(mine, plan => quote(plan).price);
@@ -101,7 +108,8 @@ export async function ownPrices(db, user, planIds = null) {
   const hidden = new Set((await db.query(`SELECT product_id FROM hidden_products WHERE user_id IN ${hiddenFrom('$1')}`, [user.id])).rows.map(r => r.product_id));
   const { quote } = await pricing(db, user);
   const plans = (await db.query(`SELECT pl.*,p.name FROM product_plans pl JOIN products p ON p.id=pl.product_id
-    WHERE ${SHOWN} AND NOT pl.disabled AND ($1::uuid[] IS NULL OR pl.id = ANY($1::uuid[])) ORDER BY p.name,pl.position,pl.cost_cents,pl.created_at`, [planIds])).rows;
+    WHERE ${SHOWN} AND NOT pl.disabled AND ($1::uuid[] IS NULL OR pl.id = ANY($1::uuid[])) AND NOT ${heldFromSub('$2', 'p')}
+    ORDER BY p.name,pl.position,pl.cost_cents,pl.created_at`, [planIds, user.id])).rows;
   return plans.filter(pl => !hidden.has(pl.product_id)).map(pl => ({ id: pl.id, name: pl.name, label: pl.label, cents: quote(pl).price }));
 }
 
@@ -117,4 +125,12 @@ export async function tellPriceChange(db, user, before, after) {
   if (!lines.length) return 0;
   await groupNotice(db, { title: 'Price update', body: priceBody(lines), userIds: [user.id] });
   return lines.length;
+}
+
+/** Tells a seller's sub-sellers that products are new for them, once their seller showed them. Only the names, never a price. */
+export async function tellNewForSubs(db, sellerId, names) {
+  if (!names.length) return 0;
+  const subs = (await db.query("SELECT id FROM users WHERE parent_id=$1 AND status='active'", [sellerId])).rows.map(r => r.id);
+  await groupNotice(db, { title: 'New products', body: freshBody([...names].sort((a, b) => a.localeCompare(b))), userIds: subs });
+  return subs.length;
 }

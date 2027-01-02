@@ -1,5 +1,6 @@
 // Keeps every hosted bot online: registers each bot's own webhook with Telegram, receives its updates,
 // stops bots whose plan ended, and sends queued broadcasts. One process serves all bots.
+import { BOT_WITH_OWNER, OFF_SQL, offReason } from './online.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { logEvent } from '../routes/bot-shop.js';
 import { idSchema } from '../validation.js';
@@ -92,13 +93,13 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     await pool.query("UPDATE hosted_bots SET running=false,webhook_url='',restart_requested_at=NULL WHERE id=$1", [bot.id]);
     if (reason) await logEvent(pool, bot.id, reason);
   }
-  // Brings one bot to the state it should be in: online while its plan is live and it is not switched off.
+  // Brings one bot to the state it should be in: online unless offReason (online.js) says it must be off.
   async function sync(id) {
-    const bot = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [id])).rows[0];
+    const bot = (await pool.query(`${BOT_WITH_OWNER} WHERE b.id=$1`, [id])).rows[0];
     if (!bot) return;
-    const live = new Date(bot.expires_at) > new Date();
-    if (bot.stopped || !live) {
-      if (bot.running || bot.webhook_url) await stop(bot, live ? 'Bot stopped by its owner' : 'Bot stopped: the hosting plan ended');
+    const off = offReason(bot);
+    if (off) {
+      if (bot.running || bot.webhook_url) await stop(bot, off);
       return;
     }
     if (bot.token_problem) return;
@@ -368,9 +369,9 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   // Runs at startup and every few seconds: starts, restarts and stops bots, then sends waiting broadcasts.
   // The running server does not wait for the broadcasts (waitBroadcasts: false), so a long one never delays the next check.
   async function sweep({ waitBroadcasts = true } = {}) {
-    const due = await pool.query(`SELECT id FROM hosted_bots WHERE
-      ((running OR webhook_url<>'') AND (stopped OR expires_at<=now()))
-      OR (NOT stopped AND expires_at>now() AND NOT token_problem AND (NOT running OR restart_requested_at IS NOT NULL OR webhook_url<>$1 || id::text))`, [base ? `${base}/api/telegram/` : '']);
+    const due = await pool.query(`SELECT b.id FROM hosted_bots b JOIN users u ON u.id=b.user_id WHERE
+      ((b.running OR b.webhook_url<>'') AND ${OFF_SQL})
+      OR (NOT ${OFF_SQL} AND NOT b.token_problem AND (NOT b.running OR b.restart_requested_at IS NOT NULL OR b.webhook_url<>$1 || b.id::text))`, [base ? `${base}/api/telegram/` : '']);
     for (const row of due.rows) await once(row.id).catch(error => console.error(`bot_sync_failed ${row.id} ${error.message}`));
     const out = broadcasts().catch(error => console.error(`bot_broadcasts_failed ${error.message}`));
     if (waitBroadcasts) await out;
@@ -390,10 +391,11 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     // A call that cannot be Telegram's (no bot id or no secret of the kind start() makes) is refused without asking the database.
     if (!id.success || !/^[0-9a-f]{48}$/.test(given ?? '')) return res.status(401).json({ error: 'Unauthorized' });
     guard.beforeLookUp(req, res, `${id.data}:${given}`);
-    const bot = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [id.data])).rows[0];
+    const bot = (await pool.query(`${BOT_WITH_OWNER} WHERE b.id=$1`, [id.data])).rows[0];
     if (!bot || !bot.webhook_secret || !safeEqual(given, bot.webhook_secret)) { guard.failed(req); return res.status(401).json({ error: 'Unauthorized' }); }
     guard.remember(`${id.data}:${given}`);
-    if (!bot.stopped && new Date(bot.expires_at) > new Date()) {
+    // A bot that must be off answers nobody, even when Telegram still holds its address (the owner was banned a moment ago).
+    if (!offReason(bot)) {
       // Answer 200 even on failure: Telegram would otherwise resend the same update for hours.
       try { await handleUpdate(pool, bot, req.body, (method, body) => call(bot, method, body), fetcher, { spinDelay, payBase: base }); }
       catch (error) { console.error(`bot_update_failed ${bot.id} ${error.message}`); }

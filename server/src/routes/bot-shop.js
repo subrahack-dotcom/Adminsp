@@ -6,7 +6,7 @@ import { transaction } from '../db/pool.js';
 import { ApiError } from '../errors.js';
 import { pricing } from '../pricing.js';
 import { publicSettings } from '../settings.js';
-import { audit, idSchema, one, hiddenFrom } from '../validation.js';
+import { audit, idSchema, one, heldFromSub, hiddenFrom } from '../validation.js';
 import { ALERT_KINDS, MAX_ALERT_IDS, alertDesign, alertEmojis, alertMessage, alertRecipients, alertsOffReason, cleanAlerts, sampleAlert, savedAlerts } from '../bot/alerts.js';
 import { DESIGN_COLORS, MAX_LABEL, SCREENS, cleanDesign, defaultDesign, designView } from '../bot/design.js';
 import { botCatalog, productLabel, productRows, shownColor, shownName } from '../bot/catalog.js';
@@ -126,7 +126,7 @@ export const logEvent = (db, botId, line) => db.query('INSERT INTO bot_events(bo
 export async function sellerCatalog(pool, userId) {
   const user = one(await pool.query('SELECT * FROM users WHERE id=$1', [userId]));
   const products = await pool.query(`SELECT pr.id,pr.name,pr.source,pr.disabled FROM products pr WHERE pr.active=true AND pr.source IN ('upstream','stock','bantibhaiya')
-    AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id IN ${hiddenFrom('$1')}) ORDER BY pr.name,pr.id`, [userId]);
+    AND NOT EXISTS (SELECT 1 FROM hidden_products h WHERE h.product_id=pr.id AND h.user_id IN ${hiddenFrom('$1')}) AND NOT ${heldFromSub('$1', 'pr')} ORDER BY pr.name,pr.id`, [userId]);
   const plans = await pool.query('SELECT * FROM product_plans ORDER BY position,cost_cents,created_at');
   const { quote } = await pricing(pool, user);
   // A seller only learns "own stock" or "API": which supplier a product comes from stays with the admin.

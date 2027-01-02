@@ -7,6 +7,7 @@ import { hashPassword } from '../security.js';
 import { dropHiddenSubGateway, dropOwnSubRate } from '../sub-funds.js';
 import { ownPrices, tellPriceChange } from '../shop-news.js';
 import { ACCESS_TOKEN_MS, tokenHash } from '../auth.js';
+import { syncOwnerBots } from '../bot/online.js';
 import { audit, balanceAfter, banReason, idSchema, money, nextBanReason, one, paged, pagination, passwordSchema, toCents, usernameSchema } from '../validation.js';
 
 // Seller records never include the password hash.
@@ -69,6 +70,8 @@ export function usersRouter(pool, allow) {
       const action = input.status ? (input.status === 'banned' ? 'user_ban' : 'user_unban') : input.depositRate ? 'deposit_rate' : input.apiRateLimit !== undefined ? 'api_limit' : 'user_access';
       await audit(client, req, action, 'user', id, { username: old.username, ...input });
     });
+    // A banned account's bots go offline at once; an unban brings them back.
+    if (input.status) await syncOwnerBots(req, pool, id);
     res.json(await getUser(pool, id));
   });
   router.post('/:id/password', async (req, res) => {
@@ -184,9 +187,14 @@ export function usersRouter(pool, allow) {
       // A sub-seller hears about prices from their seller only (shop-news.js), so the admin's change is never announced to them.
       const tell = !input.silent && !user.parent_id;
       const before = tell ? await ownPrices(client, user, [input.planId]) : [];
+      // A seller's special price moves what their sub-sellers pay: each of them is told their own old and new price, never the seller's.
+      const subs = input.silent ? [] : (await client.query("SELECT * FROM users WHERE parent_id=$1 AND status='active' ORDER BY id", [id])).rows;
+      const subBefore = new Map();
+      for (const sub of subs) subBefore.set(sub.id, await ownPrices(client, sub, [input.planId]));
       await client.query('DELETE FROM custom_prices WHERE user_id=$1 AND plan_id=$2', [id, input.planId]);
       if (input.price !== null) await client.query('INSERT INTO custom_prices(user_id,plan_id,price_cents) VALUES ($1,$2,$3)', [id, input.planId, toCents(input.price)]);
       await audit(client, req, 'custom_price', 'user', id, { username: user.username, planId: input.planId, price: input.price, ...(input.silent ? { silent: true } : {}) });
+      for (const sub of subs) await tellPriceChange(client, sub, subBefore.get(sub.id), await ownPrices(client, sub, [input.planId]));
       return tell ? tellPriceChange(client, user, before, await ownPrices(client, user, [input.planId])) : 0;
     });
     res.json({ ok: true, notified: told > 0 });

@@ -1,6 +1,7 @@
 import nodeTest, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { announceShop } from '../src/shop-news.js';
+import { sellerCatalog } from '../src/routes/bot-shop.js';
 import { createProduct, createUser, closeAll, harness, REAL, write } from './helper.js';
 
 // Owner's rules of 2026-12-21: who is told about a price, who a notification can be sent to, special prices on every
@@ -15,6 +16,7 @@ const signIn = async (api, username, password = 'seller-pass', headers = {}) =>
   bearer(api, (await api.post('/api/auth/login').set('X-Session-Mode', 'bearer').set(headers).send({ username, password }).expect(200)).body.token);
 const told = async user => (await user.get('/api/me/notifications').expect(200)).body.data.map(n => [n.title, n.body]);
 const price = async who => (await who.get('/api/me/catalog').expect(200)).body.data[0].plans[0].price_cents;
+const sellerCatalogNames = async (pool, userId) => (await sellerCatalog(pool, userId)).map(p => p.name).sort();
 const tier = (pool, name, value) => pool.query('UPDATE users SET tier=$2 WHERE username=$1', [name, value]);
 
 async function shop() {
@@ -31,31 +33,96 @@ async function withSub(h, parentName = 'the_seller') {
   return { parent, seller, child, sub };
 }
 
-test('a shop price change is never told to a sub-seller; their seller is told, and the sub-seller hears only from their seller', async () => {
+test('a shop price change is told to a sub-seller with the price THEY pay, never with the price their seller pays', async () => {
   const h = await shop();
-  const { seller, sub, child } = await withSub(h);
+  const { seller, sub, child, parent } = await withSub(h);
+  await tier(h.pool, parent.username, 'reseller');       // the seller buys at $4.00, the sub-seller at the normal $5.00
   await announceShop(h.pool);
   const start = (await told(sub)).length;
 
-  await h.pool.query('UPDATE product_plans SET price_cents=600 WHERE id=$1', [h.plan.id]);
+  await h.pool.query('UPDATE product_plans SET price_cents=600,reseller_price_cents=450 WHERE id=$1', [h.plan.id]);
   assert.deepEqual(await announceShop(h.pool), { moved: 1, fresh: 0 });
-  assert.equal((await told(seller))[0][0], 'Price update');
-  assert.equal(await price(sub), 600);                    // the sub-seller does pay more now…
-  assert.equal((await told(sub)).length, start);          // …but the shop tells them nothing
+  assert.deepEqual((await told(seller))[0], ['Price update', 'Your price changed for 1 plan(s) in the shop.\n▲ Test Product · 1 Day: $4.00 → $4.50']);
+  assert.equal(await price(sub), 600);
+  // The sub-seller reads their own old and new price; the seller's $4.00 and $4.50 are nowhere in it.
+  assert.deepEqual((await told(sub))[0], ['Price update', 'Your price changed for 1 plan(s) in the shop.\n▲ Test Product · 1 Day: $5.00 → $6.00']);
+  assert.equal((await told(sub)).length, start + 1);
+  assert.doesNotMatch((await told(sub)).map(n => n[1]).join(' '), /\$4\.00|\$4\.50/);
 
-  // The seller sets this sub-seller's price: only now is the sub-seller told, with their own old and new price.
+  // Only the seller's price moves: the sub-seller pays what they paid, so they are told nothing.
+  await h.pool.query('UPDATE product_plans SET reseller_price_cents=480 WHERE id=$1', [h.plan.id]);
+  assert.deepEqual(await announceShop(h.pool), { moved: 1, fresh: 0 });
+  assert.match((await told(seller))[0][1], /\$4\.50 → \$4\.80/);
+  assert.equal((await told(sub)).length, start + 1);
+
+  // The seller sets this sub-seller's price: the sub-seller is told, with their own old and new price.
   await seller.put(`/api/me/sub-sellers/${child.id}/prices`, { prices: [{ planId: h.plan.id, price: '7.50' }] }).expect(200);
   const news = await told(sub);
   assert.deepEqual(news[0], ['Price update', 'Your price changed for 1 plan(s) in the shop.\n▲ Test Product · 1 Day: $6.00 → $7.50']);
-  assert.equal(news.length, start + 1);
+  assert.equal(news.length, start + 2);
   // Saving the same price again tells nobody.
   await seller.put(`/api/me/sub-sellers/${child.id}/prices`, { prices: [{ planId: h.plan.id, price: '7.50' }] }).expect(200);
-  assert.equal((await told(sub)).length, start + 1);
+  assert.equal((await told(sub)).length, start + 2);
   // A new default price does not change what this sub-seller pays (their special price wins): nothing is told.
   await seller.put('/api/me/sub-sellers/default-prices', { prices: [{ planId: h.plan.id, price: '9.00' }] }).expect(200);
-  assert.equal((await told(sub)).length, start + 1);
-  // The seller's own buying price ($6.00) appears in no notification the sub-seller got after their price was set.
+  assert.equal((await told(sub)).length, start + 2);
+  // A shop move below their special price changes nothing for them either.
+  await h.pool.query('UPDATE product_plans SET price_cents=650 WHERE id=$1', [h.plan.id]);
+  await announceShop(h.pool);
+  assert.equal((await told(sub)).length, start + 2);
   assert.equal(news[0][1].includes('special'), false);
+});
+
+test("the admin's special price for a seller tells each sub-seller only the price that sub-seller pays", async () => {
+  const h = await shop();
+  const { seller, sub, parent } = await withSub(h);
+  await seller.put('/api/me/sub-sellers/default-margin', { margin: { kind: 'fixed', value: 1 } }).expect(200);   // sub-sellers pay the seller's price + $1.00
+  assert.equal(await price(sub), 600);
+  const start = (await told(sub)).length;
+  await write(h.agent, 'put', `/api/admin/users/${parent.id}/prices`, { planId: h.plan.id, price: '3.00' }).expect(200);
+  assert.deepEqual((await told(seller))[0], ['Price update', 'Your price changed for 1 plan(s) in the shop.\n▼ Test Product · 1 Day: $5.00 → $3.00']);
+  assert.deepEqual((await told(sub))[0], ['Price update', 'Your price changed for 1 plan(s) in the shop.\n▼ Test Product · 1 Day: $6.00 → $4.00']);
+  assert.equal((await told(sub)).length, start + 1);
+  assert.doesNotMatch((await told(sub)).map(n => n[1]).join(' '), /\$3\.00/);
+});
+
+test('a product new in the shop stays hidden from sub-sellers until their seller shows it', async () => {
+  const h = await shop();
+  const { seller, sub, child } = await withSub(h);
+  const names = async who => (await who.get('/api/me/catalog').expect(200)).body.data.map(p => p.name).sort();
+  const list = async () => (await seller.get('/api/me/sub-sellers/products').expect(200)).body.data.map(p => [p.name, p.shown, p.is_new]);
+  // What was in the shop before stays shown.
+  assert.deepEqual(await names(sub), ['Test Product']);
+  assert.deepEqual(await list(), [['Test Product', true, false]]);
+
+  const fresh = await createProduct(h.agent, { name: 'Brand New', price: '2.00' });
+  assert.deepEqual(await announceShop(h.pool), { moved: 0, fresh: 1 });
+  // The seller sees it, buys it and is told about it; the sub-seller sees nothing, is told nothing and cannot buy it.
+  assert.deepEqual(await names(seller), ['Brand New', 'Test Product']);
+  assert.equal((await told(seller))[0][1], '1 new product(s) in the shop.\n• Brand New');
+  assert.deepEqual(await names(sub), ['Test Product']);
+  assert.doesNotMatch((await told(sub)).map(n => n.join(' ')).join(' '), /Brand New/);
+  await sub.post('/api/me/purchase', { planId: fresh.plans[0].id }).expect(404);
+  await seller.post('/api/me/purchase', { planId: fresh.plans[0].id }).expect(201);
+  assert.deepEqual(await sellerCatalogNames(h.pool, child.id), ['Test Product']);
+  assert.deepEqual(await list(), [['Brand New', false, true], ['Test Product', true, false]]);
+  // A price move on it is not told to the sub-seller either.
+  await h.pool.query('UPDATE product_plans SET price_cents=250 WHERE id=$1', [fresh.plans[0].id]);
+  await announceShop(h.pool);
+  assert.doesNotMatch((await told(sub)).map(n => n.join(' ')).join(' '), /Brand New/);
+
+  // The seller sets their margin and shows it: now it is in the sub-seller's shop at the sub-seller's price, and they are told it is new.
+  await seller.put('/api/me/sub-sellers/default-margin', { margin: { kind: 'fixed', value: 1 } }).expect(200);
+  await seller.put('/api/me/sub-sellers/products', { items: [{ productId: fresh.id, shown: true }] }).expect(200);
+  assert.deepEqual(await names(sub), ['Brand New', 'Test Product']);
+  assert.deepEqual((await told(sub))[0], ['New products', '1 new product(s) in the shop.\n• Brand New']);
+  assert.equal((await sub.get('/api/me/catalog').expect(200)).body.data.find(p => p.name === 'Brand New').plans[0].price_cents, 350);
+  assert.deepEqual(await list(), [['Brand New', true, false], ['Test Product', true, false]]);
+  // The seller can hide any product from their sub-sellers again; only a seller can, and only their own products.
+  await seller.put('/api/me/sub-sellers/products', { items: [{ productId: h.product.id, shown: false }] }).expect(200);
+  assert.deepEqual(await names(sub), ['Brand New']);
+  await sub.put('/api/me/sub-sellers/products', { items: [{ productId: fresh.id, shown: true }] }).expect(403);
+  await seller.put('/api/me/sub-sellers/products', { items: [{ productId: '00000000-0000-4000-8000-00000000abcd', shown: true }] }).expect(404);
 });
 
 test('a default price set by the seller is told to each sub-seller it changes, and to nobody else', async () => {

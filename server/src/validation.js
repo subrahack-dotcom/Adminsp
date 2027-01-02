@@ -32,6 +32,11 @@ export async function audit(client, req, action, entityType, entityId, details =
 export function paged(rows, count, p) { return { data: rows, total: Number(count.rows[0].total), page: p.page, limit: p.limit }; }
 /** SQL: the accounts whose hidden products (hidden_products) count for one account: its own, and for a sub-seller also its seller's. */
 export const hiddenFrom = param => `(SELECT ${param}::uuid UNION SELECT parent_id FROM users WHERE id=${param}::uuid AND parent_id IS NOT NULL)`;
+/** SQL: does the seller row `seller` show the product row `product` to their sub-sellers? Their own choice (sub_product_shows),
+ *  else: everything that was in the shop before the rule started for them, and nothing that came after (owner's rule 2027-01-02). */
+export const subShown = (seller, product) => `COALESCE((SELECT x_.shown FROM sub_product_shows x_ WHERE x_.user_id=${seller}.id AND x_.product_id=${product}.id), ${product}.created_at <= ${seller}.sub_hold_from)`;
+/** SQL: true when the account `param` is a sub-seller whose seller has not shown them the product row `product`. */
+export const heldFromSub = (param, product) => `EXISTS (SELECT 1 FROM users me_ JOIN users s_ ON s_.id=me_.parent_id WHERE me_.id=${param}::uuid AND NOT ${subShown('s_', product)})`;
 // What a seller pays for a plan: their own special price when the admin set one (owner's rule 2026-12-21: on every
 // account type, also while "Original price" is on), else the original (supplier) price when the admin switched
 // "Original price" on for them and the plan has one, else the price of their role. A pro reseller pays the pro price,
