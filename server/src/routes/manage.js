@@ -153,7 +153,8 @@ export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
       const cfg = await upstreamConfig(client);
       const r = await syncCatalog(client, cfg, fetcher, { only: input.names ?? null });
       if (input.names && !r.total) throw new ApiError(404, 'The chosen products are no longer in the parent shop. Open Load again.');
-      await audit(client, req, 'upstream_sync', 'setting', 'upstream', { created: r.created, updated: r.updated, skipped: r.skipped, chosen: input.names ? input.names.length : 'all', ...(r.hidden.length ? { hidden: r.hidden.slice(0, 20) } : {}), ...(r.back.length ? { back: r.back.slice(0, 20) } : {}) });
+      await audit(client, req, 'upstream_sync', 'setting', 'upstream', { created: r.created, updated: r.updated, skipped: r.skipped, chosen: input.names ? input.names.length : 'all', ...(r.hidden.length ? { hidden: r.hidden.slice(0, 20) } : {}), ...(r.back.length ? { back: r.back.slice(0, 20) } : {}),
+        ...(r.renamed.length ? { renamed: r.renamed.slice(0, 20) } : {}), ...(r.skipped ? { skippedWhy: r.skippedWhy } : {}) });
       return r;
     });
     res.json(out);
@@ -189,7 +190,7 @@ export function sourcesRouter(pool, env = process.env, fetcher = fetch) {
       const cfg = await bantiConfig(client);
       const r = await bantiSync(client, cfg, fetcher, { only: input.names ?? null });
       if (input.names && !r.total) throw new ApiError(404, 'The chosen products are no longer in Bantibhaiya Shop. Open Load again.');
-      await audit(client, req, 'banti_sync', 'setting', 'banti', { created: r.created, updated: r.updated, skipped: r.skipped, chosen: input.names ? input.names.length : 'all' });
+      await audit(client, req, 'banti_sync', 'setting', 'banti', { created: r.created, updated: r.updated, skipped: r.skipped, chosen: input.names ? input.names.length : 'all', ...(r.skipped ? { skippedWhy: r.skippedWhy } : {}) });
       return r;
     });
     res.json(out);

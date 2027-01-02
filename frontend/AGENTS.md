@@ -30,6 +30,7 @@ use the editor.
 <!-- LOVABLE:END -->
 
 
+
 ## Project architecture
 - The website (TanStack Start) sits at the project root; the API server (plain Node + Express + PostgreSQL, with the Telegram bot runtime) sits in `server/` and is deployed outside Lovable (Railway). Why: the server needs a long-running process; Lovable builds and publishes only the root.
 - The website reaches the API server only from server functions via `BACKEND_URL` (`src/lib/admin-backend.server.ts`); the browser session is an encrypted HTTP-only cookie keyed by `SESSION_SECRET`. Why: backend tokens must never reach browser code.

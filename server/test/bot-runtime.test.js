@@ -2524,3 +2524,68 @@ test('the main admin switches any bot off and on; while it is off its owner cann
   assert.equal((await listed()).running, true);
   assert.equal(t.fetcher.of('setWebhook').length, 2);
 });
+
+// Owner's report (2027-01-02): the same purchase message arrived twice. Two copies of the server run on one database while Railway redeploys.
+test('two copies of the server on one database send a waiting purchase message, admin alert and broadcast only once', async () => {
+  const t = await hostedBot();
+  const first = t.app.locals.botRuntime;
+  const second = createBotRuntime({ pool: t.pool, fetcher: t.fetcher, env: { PUBLIC_URL: BASE }, pause: 0 });
+  const GROUP = -1001234567890, ADMIN = 8200000001, ALERT_TOKEN = '987654321:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
+  const texts = text => t.fetcher.of('sendMessage').filter(c => c.body.text === text).map(c => c.body.chat_id).sort();
+  await t.update(t.text('/start')).expect(200);
+  for (const id of [555000222, 555000333]) await t.update({ message: { message_id: 1, chat: { id, type: 'private' }, from: { id, first_name: 'Ravi' }, text: '/start' } }).expect(200);
+  const everyone = [555000111, 555000222, 555000333];
+  await t.pool.query('UPDATE hosted_bots SET notify_allowed=true,alerts_allowed=true,alerts=$2::jsonb WHERE id=$1', [t.bot.id, JSON.stringify({ on: true, token: ALERT_TOKEN, send_admin: true, extra_ids: [], events: {} })]);
+  const notice = (kind, body, chat = '') => t.pool.query(`INSERT INTO bot_purchase_notices(id,bot_id,purchase_id,kind,body,chat,buyer) VALUES (gen_random_uuid(),$1,gen_random_uuid(),$2,$3,$4,1) RETURNING id`, [t.bot.id, kind, body, chat]);
+  // Purchase messages: one to the group, one to every customer.
+  await notice('group', 'Once: group', String(GROUP)); await notice('broadcast', 'Once: everyone');
+  await Promise.all([first.notices(), second.notices(), first.notices(), second.notices()]);
+  assert.deepEqual(texts('Once: group'), [GROUP]);
+  assert.deepEqual(texts('Once: everyone'), everyone);
+  assert.deepEqual((await t.pool.query('SELECT state,claimed_by FROM bot_purchase_notices')).rows.map(r => [r.state, r.claimed_by]), [['done', null], ['done', null]]);
+  // An admin alert.
+  await t.pool.query("INSERT INTO bot_admin_alerts(id,bot_id,kind,ref,body) VALUES (gen_random_uuid(),$1,'purchase','once-1','Once: alert')", [t.bot.id]);
+  await Promise.all([first.alerts(), second.alerts(), first.alerts(), second.alerts()]);
+  assert.deepEqual(texts('Once: alert'), [ADMIN]);
+  // A broadcast.
+  await t.pool.query("INSERT INTO bot_broadcasts(id,bot_id,body,state,total) VALUES (gen_random_uuid(),$1,'Once: broadcast','running',3)", [t.bot.id]);
+  await Promise.all([first.broadcasts(), second.broadcasts(), first.broadcasts(), second.broadcasts()]);
+  assert.deepEqual(texts('Once: broadcast'), everyone);
+  assert.deepEqual((await t.pool.query("SELECT state,sent FROM bot_broadcasts WHERE body='Once: broadcast'")).rows[0], { state: 'done', sent: 3 });
+  // A message another copy is working on is left alone; once that copy has been silent for minutes (stopped mid-way), it is taken over.
+  const held = (await notice('group', 'Once: held', String(GROUP))).rows[0].id;
+  await t.pool.query('UPDATE bot_purchase_notices SET claimed_by=gen_random_uuid(),claimed_at=now() WHERE id=$1', [held]);
+  await Promise.all([first.notices(), second.notices()]);
+  assert.deepEqual(texts('Once: held'), []);
+  await t.pool.query("UPDATE bot_purchase_notices SET claimed_at=now()-interval '10 minutes' WHERE id=$1", [held]);
+  await Promise.all([first.notices(), second.notices()]);
+  assert.deepEqual(texts('Once: held'), [GROUP]);
+  // Telegram could not be reached: the message is let go and goes out, once, on a later round.
+  await notice('group', 'Once: later', String(GROUP));
+  t.fetcher.refuse = (method, body) => (body?.text === 'Once: later' ? { error_code: 429, description: 'Too Many Requests: retry after 1' } : null);
+  await Promise.all([first.notices(), second.notices()]);
+  t.fetcher.refuse = null;
+  const before = texts('Once: later').length;
+  await Promise.all([first.notices(), second.notices()]);
+  assert.equal(texts('Once: later').length, before + 1);
+});
+
+test('a group and a channel that are the same chat get a purchase message once', async () => {
+  const t = await hostedBot();
+  const base = `/api/me/hosting/bots/${t.bot.id}`, planId = t.product.plans[0].id, CHAT = -1001234567890;
+  const config = { broadcast_on: false, group_on: true, text: 'New sale: {product}', group_chat: '1001234567890', group_topic: '', channel_on: true, channel_chat: String(CHAT), buttons: [] };
+  await t.as.post(`${base}/ctl/plans/${planId}`, { price: 120, reseller_price: 100 }).expect(200);
+  await t.update(t.text('/start')).expect(200);
+  await t.pool.query('UPDATE bot_users SET wallet_paise=50000 WHERE bot_id=$1 AND tg_user_id=$2', [t.bot.id, t.from.id]);
+  await write(t.agent, 'post', `/api/admin/hosted-bots/${t.bot.id}/notify`, { on: true }).expect(200);
+  // Saving it is refused with words that say why; with one of the two switched off it is fine.
+  assert.match((await t.as.post(`${base}/ctl/notify`, config).expect(400)).body.error, /same chat/);
+  await t.as.post(`${base}/ctl/notify`, { ...config, channel_on: false }).expect(200);
+  // Saved like that before this rule existed: the purchase is still posted there only once.
+  await t.pool.query('UPDATE hosted_bots SET notify=$2::jsonb WHERE id=$1', [t.bot.id, JSON.stringify(config)]);
+  await t.update(t.press(`payw:${planId}`)).expect(200);
+  await t.update(t.press(confirmButton(t.fetcher.of('editMessageText').at(-1).body))).expect(200);
+  await t.app.locals.botRuntime.notices(); await t.app.locals.botRuntime.notices();
+  assert.deepEqual(t.fetcher.of('sendMessage').filter(c => String(c.body.text).startsWith('New sale:')).map(c => c.body.chat_id), [CHAT]);
+  assert.deepEqual((await t.pool.query('SELECT kind FROM bot_purchase_notices')).rows.map(r => r.kind), ['group']);
+});

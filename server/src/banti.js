@@ -5,7 +5,7 @@ import { readSettings, writeSetting } from './settings.js';
 import { neatDuration } from './durations.js';
 import { repricePlans } from './margins.js';
 import { planAgain, productAgain } from './deleted-products.js';
-import { loadGate, noteChange, previewRow, UNAVAILABLE } from './upstream.js';
+import { loadGate, noteChange, previewRow, skipList, UNAVAILABLE } from './upstream.js';
 
 // Bantibhaiya Shop: a second supplier beside the Parent Admin Shop. One local product per supplier product (PID), one plan per duration.
 // Its API key and master key are stored server-side only and never returned to any client.
@@ -93,14 +93,16 @@ export async function bantiSync(client, cfg, fetcher, { only = null, mode = 'cho
   const all = await priceList(cfg, fetcher);
   const wanted = only ? new Set([...only].map(name => String(name).trim().slice(0, 200))) : null;
   const items = wanted ? all.filter(item => wanted.has(itemName(item))) : all;
-  let created = 0, updated = 0, skipped = 0, waiting = 0;
-  const fresh = [];
+  let created = 0, updated = 0, waiting = 0;
+  const skip = skipList(), fresh = [];
   try {
     const gate = await loadGate(client, BANTI, mode, all.map(itemRef));
     for (const item of items) {
       const ref = itemRef(item), name = itemName(item), off = itemOff(item);
       let product = (await client.query('SELECT id,awaiting_margin FROM products WHERE source=$1 AND source_ref=$2', [BANTI, ref])).rows[0];
       if (!product && !gate.mayAdd(ref)) continue;
+      // Never a product without a plan: one whose every plan comes out at no cost is not made at all, only reported.
+      if (!product && !itemPlans(item).some(d => bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd) > 0)) { for (const d of itemPlans(item)) skip.add('no_price', name, neatDuration(d.label)); continue; }
       if (!product) {
         // Deleted before and loaded again: the same id and the margins it had (deleted-products.js).
         const { id, margins } = await productAgain(client, BANTI, ref);
@@ -110,13 +112,13 @@ export async function bantiSync(client, cfg, fetcher, { only = null, mode = 'cho
       await client.query('UPDATE products SET disabled=$2 WHERE id=$1', [product.id, off]);
       for (const d of itemPlans(item)) {
         const cost = bantiCostCents(d.credits, cfg.creditInr, cfg.inrPerUsd);
-        if (!(cost > 0)) { skipped++; continue; }
+        if (!(cost > 0)) { skip.add('no_price', name, neatDuration(d.label)); continue; }
         const plan = (await client.query('SELECT id FROM product_plans WHERE product_id=$1 AND source_plan_id=$2', [product.id, d.label])).rows[0];
         // The shown name is the tidy spelling ("7 DaYs" -> "7 Days"); source_plan_id keeps the supplier's own text, which a purchase sends back.
         // A plan still showing the supplier's raw text gets the tidy name too; a name the admin typed is never replaced.
         const label = neatDuration(d.label).slice(0, 60);
         if (plan) { await client.query('UPDATE product_plans SET cost_cents=$2,label=CASE WHEN label=source_plan_id THEN $3 ELSE label END WHERE id=$1', [plan.id, cost, label]); updated++; }
-        else if (!gate.priced && !product.awaiting_margin) skipped++;
+        else if (!gate.priced && !product.awaiting_margin) skip.add('no_margin', name, label);
         else {
           const old = await planAgain(client, BANTI, ref, d.label);
           await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,margins) VALUES ($1,$2,$3,$4,$4,$5,$6::jsonb)', [old.id, product.id, label, cost, d.label, old.margins]); created++;
@@ -129,7 +131,7 @@ export async function bantiSync(client, cfg, fetcher, { only = null, mode = 'cho
     if (error instanceof ApiError) throw error;
     throw new ApiError(500, `Load failed: ${error.code ?? ''} ${error.message ?? ''}`.trim().slice(0, 300));
   }
-  return { created, updated, skipped, total: items.length, fresh, waiting };
+  return { created, updated, skipped: skip.count, skippedWhy: skip.why, skippedPlans: skip.plans, total: items.length, fresh, waiting };
 }
 
 // Buys one key. Returns the key text, or throws: the caller keeps the order waiting for the admin, never refunds by itself.

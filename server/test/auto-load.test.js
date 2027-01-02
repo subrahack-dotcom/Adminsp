@@ -246,3 +246,43 @@ test('auto load: a lower cost never lowers a bot price or touches the saved mini
   await as.post(`${base}/ctl/products/load`, { pids: [product.id] }).expect(200);
   assert.deepEqual(await saved(), [6000, 5000, 6000, 5000, 20, 10]);
 });
+
+// Owner's rule (2027-01-02).
+test('a new plan of a product the bot already sells shows in the bot at once at the default price; nothing else is put on sale', async () => {
+  const { fetcher } = world();
+  const { api, agent, pool } = await harness({ fetcher });
+  await createUser(agent, 'shop_one', { startingBalance: '10' });
+  const product = await createProduct(agent, { price: '2.00' });
+  const unsold = await createProduct(agent, { price: '4.00', name: 'Not In Bot' });
+  const plan = (await write(agent, 'post', '/api/admin/hosting-plans', { label: '1 Day', days: 1, price: '1.00' }).expect(201)).body;
+  await write(agent, 'put', '/api/admin/settings', { hosting_enabled: true, hosting_max_bots: 2, inr_per_usd: 25 }).expect(200);
+  const as = await signIn(api, 'shop_one');
+  const made = (await as.post('/api/me/hosting/bots', { planId: plan.id, name: 'My Shop', token: TOKEN, adminId: '8200000001', idempotencyKey: 'auto-load-9' }).expect(201)).body.bot;
+  const base = `/api/me/hosting/bots/${made.id}`;
+  await as.post(`${base}/ctl/settings`, { values: { store_api_key: await ownKey(as) } }).expect(200);
+  await pool.query('DELETE FROM bot_plan_prices WHERE bot_id=$1 AND plan_id=$2', [made.id, unsold.plans[0].id]);
+  await as.post(`${base}/ctl/plans/${product.plans[0].id}`, { price: 90, reseller_price: 70 }).expect(200);
+  const bot = async () => (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [made.id])).rows[0];
+  const settings = await publicSettings(pool);
+  const plans = async id => Object.fromEntries((await as.get(`${base}/ctl/products`).expect(200)).body.products.find(p => p.pid === id).plans.map(pl => [pl.duration, [pl.price, pl.visible]]));
+  const addPlan = async (productId, label, cents, botPaise) => (await pool.query(`INSERT INTO product_plans(id,product_id,label,price_cents,bot_price_paise,position)
+    VALUES (gen_random_uuid(),$1,$2,$3,$4,5) RETURNING id`, [productId, label, cents, botPaise])).rows[0].id;
+  // The first look only remembers the plans that are there.
+  assert.deepEqual(await refreshBot(pool, fetcher, await bot(), settings), { changes: [], fresh: [] });
+  // The shop gets three new plans: one with a default bot price (₹150) and one without on the product the bot sells, one on a product it does not sell.
+  const week = await addPlan(product.id, '7 Days', 400, 15000);
+  await addPlan(product.id, '30 Days', 900, null);
+  await addPlan(unsold.id, '7 Days', 400, 15000);
+  const r = await refreshBot(pool, fetcher, await bot(), settings);
+  assert.deepEqual(r, { changes: [], fresh: [], newPlans: ['Test Product · 7 Days'] });
+  assert.deepEqual(await plans(product.id), { '1 Day': [90, true], '7 Days': [150, true], '30 Days': [0, false] });   // the owner's own price is untouched
+  assert.deepEqual(await plans(unsold.id), { '1 Day': [0, false], '7 Days': [0, false] });
+  const told = (await as.get('/api/me/notifications').expect(200)).body.data;
+  assert.deepEqual(told.map(n => n.title), ['New plans: My Shop']);
+  assert.match(told[0].body, /• Test Product · 7 Days/);
+  // Its owner takes the new plan off sale: no later round puts it back, and nothing is told twice.
+  await pool.query('UPDATE bot_plan_prices SET price_paise=0,reseller_price_paise=0,margin=NULL,reseller_margin=NULL,min_price_paise=NULL,reseller_min_price_paise=NULL WHERE bot_id=$1 AND plan_id=$2', [made.id, week]);
+  assert.deepEqual(await refreshBot(pool, fetcher, await bot(), settings), { changes: [], fresh: [] });
+  assert.deepEqual((await plans(product.id))['7 Days'], [0, false]);
+  assert.equal((await as.get('/api/me/notifications').expect(200)).body.data.length, 1);
+});

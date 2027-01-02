@@ -19,6 +19,7 @@ import { KEY_PROBLEMS, shopPayer } from './bot/shop-key.js';
 //     margins are never changed by the round. For the plans a bot already sells, its owner is told when the price they pay (by their
 //     own role: user, reseller or pro reseller) went up or down, and a product that is new in the shop is added to the bot hidden and marked new, with the admin's
 //     default price where one is set (never shown to customers by itself).
+//     A new plan of a product the bot already sells shows in the bot at once, at the admin's default price (owner's rule 2027-01-02).
 // A problem with one supplier or one bot is logged and never stops the others.
 export const AUTO_LOAD_MINUTES = 15;
 
@@ -119,6 +120,26 @@ export async function refreshBot(pool, fetcher, bot, settings) {
     // Its first load: the admin's default price where one is set, none otherwise. It stays hidden, so nothing is sold yet.
     if (added.length) await setDefaultPrices(client, bot, added.flatMap(p => p.plans.filter(pl => !pl.own)), settings.inr_per_usd, { onlyDefaults: true });
     const fresh = added.map(p => p.name);
+    // A new plan of a product this bot already sells (owner's rule 2027-01-02): it shows in the bot at once, at the admin's default bot
+    // price, never below what the bot owner pays. Where the admin set no default it gets no price, as on a Load by hand. Only a plan the
+    // bot has no saved row for counts, so a price its owner removed stays removed. The first look at a bot just remembers what is there.
+    const seenPlans = new Set((await client.query('SELECT plan_id FROM bot_seen_plans WHERE bot_id=$1', [bot.id])).rows.map(r => r.plan_id));
+    const shopPlans = catalog.flatMap(p => p.plans.filter(pl => !pl.own).map(pl => ({ p, pl })));
+    const unseenPlans = shopPlans.filter(x => !seenPlans.has(x.pl.id));
+    if (unseenPlans.length) await client.query('INSERT INTO bot_seen_plans(bot_id,plan_id) SELECT $1,unnest($2::uuid[]) ON CONFLICT DO NOTHING', [bot.id, unseenPlans.map(x => x.pl.id)]);
+    const sells = p => p.plans.some(pl => Number(prices.get(pl.id)?.price_paise) > 0);
+    const newPlans = seenPlans.size ? unseenPlans.filter(x => !prices.has(x.pl.id) && sells(x.p)) : [];
+    let shownPlans = [];
+    if (newPlans.length) {
+      await setDefaultPrices(client, bot, newPlans.map(x => x.pl), settings.inr_per_usd, { onlyDefaults: true });
+      const priced = new Set((await client.query('SELECT plan_id FROM bot_plan_prices WHERE bot_id=$1 AND price_paise>0 AND plan_id = ANY($2::uuid[])', [bot.id, newPlans.map(x => x.pl.id)])).rows.map(r => r.plan_id));
+      shownPlans = newPlans.filter(x => priced.has(x.pl.id)).map(x => `${x.p.name} · ${x.pl.label}`);
+    }
+    if (shownPlans.length) {
+      await systemNotice(client, { userId: bot.user_id, title: `New plans: ${bot.name}`.slice(0, NOTICE.titleMax),
+        body: fitBody(`${shownPlans.length} new plan(s) of products your bot sells are now on sale in it at the default price. Open Products to set your own margin.`, shownPlans.map(line => `• ${line}`)) });
+      await logEvent(client, bot.id, `Automatic load: ${shownPlans.length} new plan(s) put on sale at the default price`);
+    }
     if (changes.length) {
       await systemNotice(client, { userId: bot.user_id, title: `Price update: ${bot.name}`.slice(0, NOTICE.titleMax),
         body: fitBody(`The price you pay changed for ${changes.length} plan(s) your bot sells. A higher cost raised your bot's prices by the same amount; a lower cost left them as they were, so you earn more.`, lines) });
@@ -126,7 +147,7 @@ export async function refreshBot(pool, fetcher, bot, settings) {
     }
     if (fresh.length) await systemNotice(client, { userId: bot.user_id, title: `New products: ${bot.name}`.slice(0, NOTICE.titleMax),
       body: fitBody(`${fresh.length} new product(s) from the shop were added to your bot, hidden and marked New. Open Products, check your margins and tap Hidden to show them.`, fresh.map(name => `• ${name}`)) });
-    return { changes, fresh };
+    return { changes, fresh, ...(shownPlans.length ? { newPlans: shownPlans } : {}) };
   });
 }
 
@@ -139,7 +160,7 @@ export async function runAutoLoad(pool, fetcher = fetch) {
   }
   const settings = await publicSettings(pool);
   for (const bot of (await pool.query('SELECT * FROM hosted_bots WHERE expires_at>now() ORDER BY created_at,id')).rows) {
-    try { const r = await refreshBot(pool, fetcher, bot, settings); if (r.changes.length || r.fresh.length) bots++; }
+    try { const r = await refreshBot(pool, fetcher, bot, settings); if (r.changes.length || r.fresh.length || r.newPlans?.length) bots++; }
     catch (error) { failed++; console.warn(`Automatic load: bot ${bot.id} failed:`, error?.message ?? error); }
     // Keys whose plan came back under a new id join it by themselves (bot/kept-stock.js), for every bot, with or without an API key.
     try { await settleStock(pool, bot); }

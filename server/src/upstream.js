@@ -127,6 +127,55 @@ export async function hideGone(client, source, offered) {
   return { hidden: hid.rows.map(p => p.name), held: 0 };
 }
 
+/**
+ * What a Load left out, for the admin: `skipped` counts the plans, `skippedWhy` counts them by reason and `skippedPlans` names the
+ * first of them. Reasons: 'no_price' (the supplier sent no price, or 0: it could only be sold at a loss), 'no_margin' (a new plan of a
+ * product on sale while no default margin prices it) and 'incomplete' (the supplier's line has no id or no name).
+ * `loadedText` in src/components/admin/load-box.tsx puts the same reasons into words.
+ */
+export function skipList() {
+  const why = {}, plans = [];
+  return { why, plans, get count() { return Object.values(why).reduce((a, b) => a + b, 0); },
+    add(reason, name, label) { why[reason] = (why[reason] ?? 0) + 1; if (plans.length < 20) plans.push({ name: String(name || '(no name)').slice(0, 200), label: String(label || '').slice(0, 60), reason }); } };
+}
+
+/**
+ * The product a supplier's line belongs to, found by the supplier's product name; null when the shop has none under that name.
+ * Owner's report (2027-01-02): "a product loads, its plans do not". A plan is known by the supplier's own id for it and a product
+ * by its name, so when the supplier renamed a product the Load made a new, empty product under the new name and the plans stayed
+ * with the old one, which was then hidden as "no longer offered". The plan's old product is therefore looked at first:
+ *  - the supplier no longer offers a product under the old name (a rename): the old product takes the new name and keeps its id,
+ *    plans, margins and every bot's prices. An empty product a former Load left under the new name (or one this Load just made)
+ *    gives its plans to it and is removed;
+ *  - otherwise (the supplier moved one plan to another product it still offers) the plan itself moves, keeping its id and margins.
+ * `offered`: every product name in the supplier's answer. `added`: the product ids this Load made. `renamed` collects { from, to }.
+ */
+async function productOf(client, name, ref, offered, { added, fresh, renamed, productState }) {
+  const key = name.slice(0, 100);
+  const find = async () => (await client.query("SELECT id,awaiting_margin,gone_at FROM products WHERE source='upstream' AND source_ref=$1 ORDER BY created_at,id LIMIT 1", [key])).rows[0];
+  const product = await find();
+  const holder = (await client.query(`SELECT pl.id AS plan_id,p.id,p.name,p.source_ref FROM product_plans pl JOIN products p ON p.id=pl.product_id
+    WHERE p.source='upstream' AND pl.source_plan_id=$1 ORDER BY pl.created_at,pl.id LIMIT 1`, [ref])).rows[0];
+  if (!holder || holder.id === product?.id) return product ?? null;
+  const twinPlans = product ? Number((await client.query('SELECT count(*) AS n FROM product_plans WHERE product_id=$1', [product.id])).rows[0].n) : 0;
+  if (!offered.has(holder.source_ref) && (!product || !twinPlans || added.has(product.id))) {
+    if (product) {
+      await client.query('UPDATE product_plans SET product_id=$2 WHERE product_id=$1', [product.id, holder.id]);
+      // A margin set on the empty twin meanwhile is kept where the old product has none of its own.
+      await client.query('UPDATE products o SET margins=t.margins FROM products t WHERE o.id=$1 AND t.id=$2 AND o.margins IS NULL AND t.margins IS NOT NULL', [holder.id, product.id]);
+      await client.query('DELETE FROM products WHERE id=$1', [product.id]);
+      if (added.delete(product.id)) { const at = fresh.lastIndexOf(name); if (at >= 0) fresh.splice(at, 1); }
+      productState.delete(product.id);
+    }
+    // A name the admin typed over the supplier's stays; the supplier's own name follows the supplier.
+    await client.query('UPDATE products SET source_ref=$2,name=CASE WHEN left(name,100)=source_ref THEN $3 ELSE name END,updated_at=now() WHERE id=$1', [holder.id, key, name]);
+    renamed.push({ from: holder.name, to: name });
+    return find();
+  }
+  if (product) await client.query('UPDATE product_plans SET product_id=$2 WHERE id=$1', [holder.plan_id, product.id]);
+  return product ?? null;
+}
+
 // Pulls the parent catalog: one local product per product_name, one plan per parent product_id (duration). Only the supplier's price
 // (cost_cents) is written here; the selling prices follow from the margins (repricePlans) and no margin is ever touched.
 // only: the product names the admin chose; every other product is left exactly as it is. mode: see loadGate.
@@ -136,17 +185,21 @@ export async function syncCatalog(client, cfg, fetcher, { only = null, mode = 'c
   const all = await catalogItems(cfg, fetcher);
   const wanted = only ? new Set([...only].map(name => String(name).trim().slice(0, 200))) : null;
   const items = wanted ? all.filter(item => wanted.has(itemName(item))) : all;
-  let created = 0, updated = 0, skipped = 0;
+  let created = 0, updated = 0;
+  const skip = skipList(), renamed = [];
   const fresh = [], back = [], productState = new Map(); // product id -> true while every plan seen is disabled
+  const offered = new Set(all.map(item => itemName(item).slice(0, 100)).filter(Boolean));
   try {
     const gate = await loadGate(client, 'upstream', mode, all.filter(itemValid).map(item => itemName(item).slice(0, 100)));
     const added = new Set();
     for (const item of items) {
       const ref = String(item.product_id ?? '').slice(0, 100); const name = itemName(item);
       const cost = parentCostCents(item, cfg);
-      if (!ref || !name || !Number.isFinite(cost) || cost <= 0) { skipped++; continue; }
+      if (!ref || !name) { skip.add('incomplete', name, item?.duration ?? ref); continue; }
+      const label = neatDuration(String(item.duration ?? ref)).slice(0, 60) || ref;
+      if (!Number.isFinite(cost) || cost <= 0) { skip.add('no_price', name, label); continue; }
       const off = isDisabled(item);
-      let product = (await client.query("SELECT id,awaiting_margin,gone_at FROM products WHERE source='upstream' AND source_ref=$1", [name.slice(0, 100)])).rows[0];
+      let product = await productOf(client, name, ref, offered, { added, fresh, renamed, productState });
       if (!product && !gate.mayAdd(name.slice(0, 100))) continue;
       if (!product) {
         // Deleted before and loaded again: the same id and the margins it had (deleted-products.js).
@@ -157,21 +210,23 @@ export async function syncCatalog(client, cfg, fetcher, { only = null, mode = 'c
       // Hidden by hideGone and offered again: back on sale with the margins it had.
       if (product.gone_at) { if ((await client.query('UPDATE products SET active=true,gone_at=NULL,updated_at=now() WHERE id=$1 AND gone_at IS NOT NULL', [product.id])).rowCount) back.push(name); product.gone_at = null; }
       productState.set(product.id, (productState.get(product.id) ?? true) && off);
-      const label = neatDuration(String(item.duration ?? ref)).slice(0, 60) || ref;
-      const plan = (await client.query('SELECT pl.id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.source_plan_id=$2', ['upstream', ref])).rows[0];
-      if (plan) { await client.query('UPDATE product_plans SET label=$2,cost_cents=$3,disabled=$4,needs_guild_id=$5 WHERE id=$1', [plan.id, label, cost, off, item.needs_guild_id === true]); updated++; }
+      const plan = (await client.query('SELECT pl.id,pl.product_id FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source=$1 AND pl.source_plan_id=$2 ORDER BY pl.created_at,pl.id LIMIT 1', ['upstream', ref])).rows[0];
+      if (plan) {
+        // The plan follows its product (a product this Load just made for it, when the supplier split one off): never an empty product.
+        await client.query('UPDATE product_plans SET product_id=$6,label=$2,cost_cents=$3,disabled=$4,needs_guild_id=$5 WHERE id=$1', [plan.id, label, cost, off, item.needs_guild_id === true, product.id]); updated++;
+      }
       // A new plan of a product on sale needs a margin to be priced; repricePlans below replaces the cost it starts with.
-      else if (!gate.priced && !product.awaiting_margin) skipped++;
+      else if (!gate.priced && !product.awaiting_margin) skip.add('no_margin', name, label);
       else {
         const old = await planAgain(client, 'upstream', name.slice(0, 100), ref);
         await client.query('INSERT INTO product_plans(id,product_id,label,price_cents,cost_cents,source_plan_id,disabled,needs_guild_id,margins) VALUES ($1,$2,$3,$4,$4,$5,$6,$7,$8::jsonb)', [old.id, product.id, label, cost, ref, off, item.needs_guild_id === true, old.margins]); created++;
       }
     }
     for (const [id, off] of productState) await client.query('UPDATE products SET disabled=$2 WHERE id=$1', [id, off]);
-    const { hidden, held } = await hideGone(client, 'upstream', all.map(item => itemName(item).slice(0, 100)).filter(Boolean));
+    const { hidden, held } = await hideGone(client, 'upstream', [...offered]);
     await gate.remember();
     await repricePlans(client, { source: 'upstream' });
-    return { created, updated, skipped, total: items.length, fresh, waiting: gate.priced ? 0 : added.size, hidden, back, held };
+    return { created, updated, skipped: skip.count, skippedWhy: skip.why, skippedPlans: skip.plans, renamed, total: items.length, fresh, waiting: gate.priced ? 0 : added.size, hidden, back, held };
   } catch (error) {
     if (error instanceof ApiError) throw error;
     // Admin-only route: show the database reason so the owner can act on it.

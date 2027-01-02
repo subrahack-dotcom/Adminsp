@@ -123,3 +123,83 @@ test('a Load from the parent shop saves "DaYs" as "Days" by itself', async()=>{
   const labels=(await pool.query("SELECT pl.label FROM product_plans pl JOIN products p ON p.id=pl.product_id WHERE p.source='upstream' ORDER BY pl.cost_cents")).rows.map(r=>r.label);
   assert.deepEqual(labels,['1 Day','30 Days']);
 });
+
+// Owner's report (2027-01-02): "a product loads, but its plans do not".
+const parent = async products => {
+  const state = { products };
+  const fetcher = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { products: state.products } }) });
+  const h = await harness({ fetcher });
+  await write(h.agent, 'put', '/api/admin/sources/upstream', { url: 'https://provider.test', token: 'test' }).expect(200);
+  const shop = async () => (await h.pool.query(`SELECT p.id,p.name,p.active,p.gone_at IS NOT NULL AS gone,p.margins,
+    (SELECT coalesce(array_agg(pl.id ORDER BY pl.source_plan_id), '{}') FROM product_plans pl WHERE pl.product_id=p.id) AS plans FROM products p WHERE p.source='upstream' ORDER BY p.name`)).rows;
+  const load = async names => (await write(h.agent, 'post', '/api/admin/sources/upstream/sync', names ? { names } : {}).expect(200)).body;
+  return { ...h, state, fetcher, shop, load };
+};
+const line = (id, name, duration, usd = 2) => ({ product_id: id, product_name: name, duration, price_usd: usd });
+
+test('a product the supplier renames keeps its id, plans, margins and bot prices; no empty product is made', async () => {
+  const t = await parent([line(1, 'Alpha', '1 Day'), line(2, 'Alpha', '7 Days'), line(3, 'Beta', '1 Day')]);
+  await margins(t.agent);
+  await t.load();
+  const [alpha, beta] = await t.shop();
+  await t.pool.query(`UPDATE products SET margins='{"user":{"kind":"pct","value":50}}' WHERE id=$1`, [alpha.id]);
+  await t.pool.query(`UPDATE product_plans SET margins='{"user":{"kind":"fixed","value":3}}' WHERE id=$1`, [alpha.plans[0]]);
+  const prices = async () => (await t.pool.query('SELECT id,price_cents FROM product_plans WHERE product_id=$1 ORDER BY source_plan_id', [alpha.id])).rows.map(r => [r.id, Number(r.price_cents)]);
+  await t.load();
+  const before = await prices();
+  // The supplier renames Alpha and adds a plan to it at the same time.
+  t.state.products = [line(9, 'Alpha Pro', '30 Days', 9), line(1, 'Alpha Pro', '1 Day'), line(2, 'Alpha Pro', '7 Days'), line(3, 'Beta', '1 Day')];
+  const out = await t.load();
+  assert.deepEqual(out.renamed, [{ from: 'Alpha', to: 'Alpha Pro' }]);
+  assert.deepEqual([out.created, out.updated, out.hidden, out.fresh], [1, 3, [], []]);
+  const now = await t.shop();
+  assert.deepEqual(now.map(p => [p.id, p.name, p.active, p.gone, p.plans.length]), [[alpha.id, 'Alpha Pro', true, false, 3], [beta.id, 'Beta', true, false, 1]]);
+  assert.deepEqual(now[0].margins, { user: { kind: 'pct', value: 50 } });
+  assert.deepEqual((await prices()).slice(0, 2), before);   // same plan ids (every bot's prices hang on them) and the same selling prices
+  assert.deepEqual((await t.pool.query('SELECT margins FROM product_plans WHERE id=$1', [alpha.plans[0]])).rows[0].margins, { user: { kind: 'fixed', value: 3 } });
+  // The Load pop-up knows the renamed product as loaded.
+  assert.deepEqual((await t.agent.get('/api/admin/sources/upstream/catalog').expect(200)).body.products.map(p => [p.name, p.loaded]), [['Alpha Pro', true], ['Beta', true]]);
+  // A name the admin typed over the supplier's stays through a rename.
+  await t.pool.query("UPDATE products SET name='My Own Name' WHERE id=$1", [beta.id]);
+  t.state.products = t.state.products.map(p => (p.product_name === 'Beta' ? { ...p, product_name: 'Beta Two' } : p));
+  await syncCatalog(t.pool, { url: 'https://provider.test', token: 'test' }, t.fetcher, { mode: 'auto' });   // the automatic round does it too
+  assert.deepEqual((await t.shop()).map(p => [p.id, p.name, p.plans.length]), [[alpha.id, 'Alpha Pro', 3], [beta.id, 'My Own Name', 1]]);
+});
+
+test('an empty product a former Load left behind is filled again: its plans come back to one product on sale', async () => {
+  const t = await parent([line(1, 'Alpha', '1 Day'), line(2, 'Alpha', '7 Days')]);
+  await margins(t.agent);
+  await t.load();
+  const [old] = await t.shop();
+  // What the old Load did on a rename: a new product without plans, and the product that holds the plans hidden as "gone".
+  await t.pool.query("INSERT INTO products(id,name,sku,badge,source,source_ref,active,price_cents) VALUES (gen_random_uuid(),'Alpha Pro','up-empty','','upstream','Alpha Pro',true,0)");
+  await t.pool.query('UPDATE products SET active=false,gone_at=now() WHERE id=$1', [old.id]);
+  t.state.products = [line(1, 'Alpha Pro', '1 Day'), line(2, 'Alpha Pro', '7 Days')];
+  assert.deepEqual((await t.shop()).map(p => [p.name, p.plans.length]), [['Alpha', 2], ['Alpha Pro', 0]]);
+  const out = await syncCatalog(t.pool, { url: 'https://provider.test', token: 'test' }, t.fetcher, { mode: 'auto' });
+  assert.deepEqual([out.renamed, out.back, out.hidden, out.created, out.updated], [[{ from: 'Alpha', to: 'Alpha Pro' }], ['Alpha Pro'], [], 0, 2]);
+  assert.deepEqual((await t.shop()).map(p => [p.id, p.name, p.active, p.gone, p.plans]), [[old.id, 'Alpha Pro', true, false, old.plans]]);
+  // The supplier moves one plan to another product it still offers: the plan goes with it, id kept, and neither product is empty.
+  t.state.products = [line(1, 'Alpha Pro', '1 Day'), line(2, 'Gamma', '7 Days')];
+  await t.load();
+  const [pro, gamma] = await t.shop();
+  assert.deepEqual([pro.plans, gamma.name, gamma.plans], [[old.plans[0]], 'Gamma', [old.plans[1]]]);
+});
+
+test('a Load says how many plans it skipped and why', async () => {
+  const t = await parent([line(1, 'Alpha', '1 Day'), line(2, 'Alpha', '7 Days', 0), line(3, 'Free Only', '1 Day', 0), { product_id: 4, product_name: '', duration: '1 Day', price_usd: 1 }]);
+  await margins(t.agent);
+  let out = await t.load();
+  assert.deepEqual([out.created, out.skipped, out.skippedWhy], [1, 3, { no_price: 2, incomplete: 1 }]);
+  assert.deepEqual(out.skippedPlans.filter(p => p.reason === 'no_price'), [{ name: 'Alpha', label: '7 Days', reason: 'no_price' }, { name: 'Free Only', label: '1 Day', reason: 'no_price' }]);
+  assert.deepEqual((await t.shop()).map(p => [p.name, p.plans.length]), [['Alpha', 1]]);   // a product whose every plan has no price is not made at all
+  // The supplier prices the plan: the next Load fills it in.
+  t.state.products = [line(1, 'Alpha', '1 Day'), line(2, 'Alpha', '7 Days', 5)];
+  out = await t.load(['Alpha']);
+  assert.deepEqual([out.created, out.updated, out.skipped, out.skippedWhy, out.skippedPlans], [1, 1, 0, {}, []]);
+  // No default margin: a new plan of a product on sale cannot be priced, and the Load says so.
+  await t.pool.query("DELETE FROM settings WHERE key='margin_default'");
+  t.state.products = [...t.state.products, line(5, 'Alpha', '30 Days', 9)];
+  out = await t.load(['Alpha']);
+  assert.deepEqual([out.created, out.skipped, out.skippedWhy, out.skippedPlans], [0, 1, { no_margin: 1 }, [{ name: 'Alpha', label: '30 Days', reason: 'no_margin' }]]);
+});

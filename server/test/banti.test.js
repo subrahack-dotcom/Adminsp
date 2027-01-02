@@ -72,7 +72,7 @@ test('Load brings only the chosen products at credits x rate with the margins; m
   await margins(agent, { user: pct(10), reseller: pct(5), pro: fixed(0.1) });
   const before = (await agent.get('/api/admin/sources/banti/catalog').expect(200)).body.products;
   assert.deepEqual(before, [{ name: 'Alpha', plans: 2, loaded: false, off: false, up: 0, down: 0, changes: [] }, { name: 'Beta', plans: 1, loaded: false, off: false, up: 0, down: 0, changes: [] }]);
-  assert.deepEqual((await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Alpha'] }).expect(200)).body, { created: 2, updated: 0, skipped: 0, total: 1, fresh: ['Alpha'], waiting: 0 });
+  assert.deepEqual((await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Alpha'] }).expect(200)).body, { created: 2, updated: 0, skipped: 0, skippedWhy: {}, skippedPlans: [], total: 1, fresh: ['Alpha'], waiting: 0 });
   await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Gone'] }).expect(404);
   const products = (await pool.query('SELECT name,source,source_ref FROM products WHERE source=$1', [BANTI])).rows;
   assert.deepEqual(products, [{ name: 'Alpha', source: BANTI, source_ref: 'P1' }]);
@@ -115,7 +115,7 @@ test('a duration in odd capitals is shown tidy, while a purchase still sends the
   const [day, month] = await rows();
   await pool.query('UPDATE product_plans SET label=source_plan_id WHERE id=$1', [day.id]);
   await pool.query("UPDATE product_plans SET label='One month' WHERE id=$1", [month.id]);
-  assert.deepEqual((await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Odd'] }).expect(200)).body, { created: 0, updated: 3, skipped: 0, total: 1, fresh: [], waiting: 0 });
+  assert.deepEqual((await write(agent, 'post', '/api/admin/sources/banti/sync', { names: ['Odd'] }).expect(200)).body, { created: 0, updated: 3, skipped: 0, skippedWhy: {}, skippedPlans: [], total: 1, fresh: [], waiting: 0 });
   assert.deepEqual((await rows()).map(r => r.label), ['1 Day', 'One month', 'Lifetime']);
   const user = await createUser(agent, 'odd_buyer', { startingBalance: '10' });
   const result = await placeOrder(pool, { user: { id: user.id }, portal: true }, { planId: day.id, idempotency_key: 'odd-order-1' }, fetcher);

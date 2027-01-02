@@ -66,6 +66,7 @@ export function cleanNotify(input, before = { channel_on: false, channel_chat: '
   if (v.group_topic && !/^[1-9]\d{0,9}$/.test(v.group_topic)) throw new ApiError(400, 'Topic ID must be a number');
   if (v.group_on && !v.group_chat) throw new ApiError(400, 'Enter the Group ID first');
   if (v.channel_on && !channel) throw new ApiError(400, 'Enter the channel first');
+  if (v.group_on && v.channel_on && sameChat(v.group_chat, channel)) throw new ApiError(400, 'The group and the channel are the same chat, so every purchase would be posted there twice. Switch one of them off, or enter a different chat.');
   return { ...v, channel_chat: channel, buttons: checkButtons(v.buttons) };
 }
 function checkButtons(buttons) {
@@ -82,6 +83,13 @@ function checkButtons(buttons) {
 }
 /** The same button rules for a message that is not a purchase notification (a broadcast): at most MAX_BUTTONS, each complete. */
 export const cleanButtons = input => checkButtons(z.array(buttonSchema).max(MAX_BUTTONS, `At most ${MAX_BUTTONS} buttons`).parse(input ?? []));
+
+/** Whether two saved chats are one and the same Telegram chat, however each was typed (with or without the minus or "-100", @Name in any case). */
+export function sameChat(a, b) {
+  const spell = chat => groupChatTries(chat).map(id => String(id).toLowerCase());
+  const other = new Set(spell(b));
+  return Boolean(String(a).trim() && String(b).trim()) && spell(a).some(id => other.has(id));
+}
 
 /** What is saved for a bot, with every field present. A bot that never saved a message gets the starter text. */
 export function savedNotify(bot) {
@@ -182,7 +190,9 @@ export async function queueNotices(client, purchase) {
         ON CONFLICT(purchase_id,kind) DO NOTHING`, [randomUUID(), bot.id, purchase.id, kind, body, buttons, chat, topic, purchase.tg_user_id]);
       if (cfg.broadcast_on) queued += (await add('broadcast', '', null)).rowCount;
       if (cfg.group_on && cfg.group_chat) queued += (await add('group', cfg.group_chat, cfg.group_topic || null)).rowCount;
-      if (cfg.channel_on && cfg.channel_chat) queued += (await add('channel', cfg.channel_chat, null)).rowCount;
+      // One chat gets one message: a channel that is the very chat the group message goes to is not posted in a second time.
+      const twice = cfg.group_on && cfg.group_chat && sameChat(cfg.group_chat, cfg.channel_chat);
+      if (cfg.channel_on && cfg.channel_chat && !twice) queued += (await add('channel', cfg.channel_chat, null)).rowCount;
     }
     await client.query('RELEASE SAVEPOINT purchase_notice');
     if (queued) fresh = true;

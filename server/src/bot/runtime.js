@@ -1,5 +1,6 @@
 // Keeps every hosted bot online: registers each bot's own webhook with Telegram, receives its updates,
 // stops bots whose plan ended, and sends queued broadcasts. One process serves all bots.
+import { randomUUID } from 'node:crypto';
 import { BOT_WITH_OWNER, OFF_SQL, offReason } from './online.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { logEvent } from '../routes/bot-shop.js';
@@ -28,6 +29,8 @@ const CHECKS_AT_ONCE = 10;   // payments asked about at the same time
 // A broadcast goes out this many messages at the same time, once a second: Telegram lets one bot send about 30 messages a second,
 // and the rest is left for the bot's own answers to customers. Each bot has this speed for itself.
 const BROADCAST_AT_ONCE = 25;
+/** How long a copy of the server may be silent on a message it took before another copy may take it over. */
+export const CLAIM_MINUTES = 3;
 const BROADCAST_TRIES = 4;   // a message Telegram put off ("too many requests") is sent again after the rest it asked for
 const restSeconds = error => { const m = /retry after (\d+)/i.exec(error.description); return m ? Math.min(Number(m[1]), 60) : 1; };
 const NO_ADDRESS = 'The server has no public address yet; ask the admin';
@@ -126,10 +129,23 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
     await logEvent(pool, bot.id, 'Another copy of the shop server keeps taking this bot over, so some purchases send no purchase message and no admin alert. Tell the admin: an old server is still running on the same database and must be stopped.');
   }
 
-  async function broadcast(job) {
-    if (sending.has(job.id)) return;
-    sending.add(job.id);
+  // Sent once (owner's report 2027-01-02: the same purchase message arrived twice). While Railway redeploys, two copies of this
+  // server run on one database for a short time, and each has its own timers. A waiting purchase message, admin alert or broadcast is
+  // therefore taken in the database before anything is sent: one UPDATE that only one copy can win. The other copy leaves the row alone
+  // until this one finished it, let it go (`release`: it is tried again on a later round) or went silent for CLAIM_MINUTES (it was
+  // stopped in the middle; a long list goes on from its saved place). A long list keeps its claim fresh with every group it sends.
+  const me = randomUUID();
+  const FREE = `(claimed_by IS NULL OR claimed_by=$2 OR claimed_at<now()-interval '${CLAIM_MINUTES} minutes')`;
+  const claim = async (table, id, state) => (await pool.query(`UPDATE ${table} SET claimed_by=$2,claimed_at=now() WHERE id=$1 AND state=$3 AND ${FREE} RETURNING *`, [id, me, state])).rows[0];
+  const release = (table, id) => pool.query(`UPDATE ${table} SET claimed_by=NULL,claimed_at=NULL WHERE id=$1 AND claimed_by=$2`, [id, me]).catch(() => {});
+
+  async function broadcast(waiting) {
+    if (sending.has(waiting.id)) return;
+    sending.add(waiting.id);
+    let job = null;
     try {
+      job = await claim('bot_broadcasts', waiting.id, 'running');
+      if (!job) return;   // another copy of the server is sending it
       const bot = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1 AND running=true', [job.bot_id])).rows[0];
       if (!bot) return;
       let cursor = job.cursor_id;
@@ -145,13 +161,14 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
         const done = await Promise.all(users.map(sendTo));
         const count = what => done.filter(d => d === what).length;
         cursor = users.at(-1).tg_user_id;
-        await pool.query('UPDATE bot_broadcasts SET sent=sent+$2,failed=failed+$3,blocked=blocked+$4,cursor_id=$5 WHERE id=$1', [job.id, count('sent'), count('failed'), count('blocked'), cursor]);
+        const mine = await pool.query('UPDATE bot_broadcasts SET sent=sent+$2,failed=failed+$3,blocked=blocked+$4,cursor_id=$5,claimed_at=now() WHERE id=$1 AND claimed_by=$6', [job.id, count('sent'), count('failed'), count('blocked'), cursor, me]);
+        if (!mine.rowCount) return;   // taken over by another copy after a long silence here: it goes on from the saved place
         if (users.length < BROADCAST_AT_ONCE) break;
         await wait(Math.max(0, pause - (Date.now() - started)));   // one group a second: stays under Telegram's sending limit
       }
       await pool.query("UPDATE bot_broadcasts SET state='done' WHERE id=$1", [job.id]);
       await logEvent(pool, bot.id, 'Broadcast finished');
-    } finally { sending.delete(job.id); }
+    } finally { sending.delete(waiting.id); if (job) await release('bot_broadcasts', job.id); }
   }
 
   // famgateway.in's own rule (its documentation): an order is asked about at most every 3 seconds, and faster asking is answered 429.
@@ -265,7 +282,12 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   }
 
   // Purchase notifications queued when a key was delivered: one message to a group or a channel, or the same message to every other customer of the bot.
-  async function sendNotice(n) {
+  async function sendNotice(waiting) {
+    const n = await claim('bot_purchase_notices', waiting.id, 'queued');
+    if (!n) return;   // another copy of the server has it
+    try { await deliverNotice(n); } finally { await release('bot_purchase_notices', n.id); }
+  }
+  async function deliverNotice(n) {
     const bot = (await pool.query('SELECT * FROM hosted_bots WHERE id=$1', [n.bot_id])).rows[0];
     const finish = state => pool.query('UPDATE bot_purchase_notices SET state=$2 WHERE id=$1', [n.id, state]);
     // Closed by the admin in the meantime, or too old to still be news: dropped without sending, and shown as not delivered.
@@ -294,7 +316,8 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
       if (!users.length) break;
       await Promise.all(users.map(sendTo));
       cursor = users.at(-1).tg_user_id;
-      await pool.query('UPDATE bot_purchase_notices SET cursor_id=$2 WHERE id=$1', [n.id, cursor]);
+      const mine = await pool.query('UPDATE bot_purchase_notices SET cursor_id=$2,claimed_at=now() WHERE id=$1 AND claimed_by=$3', [n.id, cursor, me]);
+      if (!mine.rowCount) return;
       if (users.length < BROADCAST_AT_ONCE) break;
       await wait(Math.max(0, pause - (Date.now() - started)));   // stay under Telegram's sending limit
     }
@@ -305,7 +328,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   async function drainNotices() {
     const seen = [];
     for (;;) {
-      const open = (await pool.query(`SELECT * FROM bot_purchase_notices WHERE state='queued' AND NOT (id = ANY($1::uuid[])) ORDER BY (kind='broadcast'),created_at LIMIT 20`, [seen])).rows;
+      const open = (await pool.query(`SELECT * FROM bot_purchase_notices WHERE state='queued' AND NOT (id = ANY($1::uuid[])) AND ${FREE} ORDER BY (kind='broadcast'),created_at LIMIT 20`, [seen, me])).rows;
       if (!open.length) break;
       for (const n of open) { seen.push(n.id); await sendNotice(n).catch(error => console.error(`bot_notice_failed ${n.id} ${error.message}`)); }
     }
@@ -316,7 +339,12 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
 
   // Admin alerts queued by the bots: sent through the owner's own alert bot to the bot admin and the Telegram IDs the owner added, nobody else.
   const alertLogged = new Map();   // bot + recipient -> when the owner's log last said this one cannot be reached
-  async function sendAlert(a) {
+  async function sendAlert(waiting) {
+    const a = await claim('bot_admin_alerts', waiting.id, 'queued');
+    if (!a) return;   // another copy of the server has it
+    try { await deliverAlert(a); } finally { await release('bot_admin_alerts', a.id); }
+  }
+  async function deliverAlert(a) {
     const bot = (await pool.query('SELECT id,admin_telegram_id,alerts_allowed,alerts FROM hosted_bots WHERE id=$1', [a.bot_id])).rows[0];
     const finish = state => pool.query("UPDATE bot_admin_alerts SET state=$2,body='' WHERE id=$1", [a.id, state]);
     const cfg = savedAlerts(bot);
@@ -344,7 +372,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   async function drainAlerts() {
     const seen = [];
     for (;;) {
-      const open = (await pool.query("SELECT * FROM bot_admin_alerts WHERE state='queued' AND NOT (id = ANY($1::uuid[])) ORDER BY created_at LIMIT 20", [seen])).rows;
+      const open = (await pool.query(`SELECT * FROM bot_admin_alerts WHERE state='queued' AND NOT (id = ANY($1::uuid[])) AND ${FREE} ORDER BY created_at LIMIT 20`, [seen, me])).rows;
       if (!open.length) break;
       for (const a of open) { seen.push(a.id); await sendAlert(a).catch(error => console.error(`bot_alert_failed ${a.id} ${error.message}`)); }
     }
@@ -362,7 +390,7 @@ export function createBotRuntime({ pool, fetcher = fetch, env = process.env, pau
   // Every waiting broadcast, each bot's own at the same time: one bot's long list never holds another bot's message back.
   // A broadcast that is already going out is left alone, so this is safe to call every few seconds.
   async function broadcasts() {
-    const jobs = await pool.query("SELECT * FROM bot_broadcasts WHERE state='running' ORDER BY created_at LIMIT 50");
+    const jobs = await pool.query(`SELECT * FROM bot_broadcasts WHERE state='running' AND (claimed_by IS NULL OR claimed_by=$1 OR claimed_at<now()-interval '${CLAIM_MINUTES} minutes') ORDER BY created_at LIMIT 50`, [me]);
     await Promise.all(jobs.rows.map(job => broadcast(job).catch(error => console.error(`bot_broadcast_failed ${job.id} ${error.message}`))));
   }
 
